@@ -1,0 +1,465 @@
+<script>
+/* ==========================================================================
+   模組 7：可靠性：放著跑也不出事
+   ========================================================================== */
+defineTerms({
+  '冪等': { en: 'idempotent', def: '同一個操作做一次和做很多次，結果都一樣。可以放心重跑、重試的腳本，一定要冪等。', example: '`mkdir -p reports` 跑十次還是一個資料夾；`echo x >> log` 跑十次會多十行。', lesson: '7-1' },
+  '重試': { en: 'retry', def: '操作失敗後，等一段時間再做一次。只適合暫時性的失敗，例如網路逾時、伺服器忙碌。', example: '收到 HTTP 503，等 2 秒再送一次。', lesson: '7-2' },
+  '指數退避': { en: 'exponential backoff', def: '每次重試前的等待時間加倍：1 秒、2 秒、4 秒……並設上限，讓忙碌的服務有時間恢復。', example: '`min(30, 1 × 2^(n-1))` 秒。', lesson: '7-2' },
+  '抖動': { en: 'jitter', def: '在退避的等待時間裡加入隨機成分，讓很多同時失敗的程式不會在同一秒一起重試。', example: '在 0 到 8 秒之間隨機挑一個時間。', lesson: '7-2' },
+  '日誌': { en: 'log', def: '程式執行時寫下的紀錄：什麼時間、做了什麼、成功或失敗、處理了幾筆。出事時靠它還原經過。', example: '`2026-11-26T01:00:03Z INFO backup end exit=0`', lesson: '7-3' },
+  '心跳監控': { en: 'heartbeat monitoring', def: '排程每次跑完都向監控服務報到一次；超過預期時間沒報到，監控服務就發警報。用來抓「根本沒跑」的失敗。', example: '每天 09:00 的備份，到 10:00 還沒報到就寄信。', lesson: '7-3' },
+});
+
+defineSources({
+  'm7-stripe-idem': { title: 'Stripe API：Idempotent requests（Idempotency-Key）', url: 'https://docs.stripe.com/api/idempotent_requests' },
+  'm7-py-replace': { title: 'Python 文件：os.replace', url: 'https://docs.python.org/3/library/os.html#os.replace' },
+  'm7-claude-errors': { title: 'Claude API：Errors（429、529、x-should-retry、retry-after、SDK 預設重試）', url: 'https://platform.claude.com/docs/en/api/errors' },
+  'm7-pwsh-irm': { title: 'Microsoft Learn：Invoke-RestMethod（-MaximumRetryCount、-RetryIntervalSec）', url: 'https://learn.microsoft.com/en-us/powershell/module/microsoft.powershell.utility/invoke-restmethod' },
+  'm7-aws-jitter': { title: 'AWS Architecture Blog：Exponential Backoff And Jitter', url: 'https://aws.amazon.com/blogs/architecture/exponential-backoff-and-jitter/' },
+  'm7-hc-docs': { title: 'Healthchecks.io 文件：checks、period、grace time', url: 'https://healthchecks.io/docs/' },
+  'm7-hc-api': { title: 'Healthchecks.io：Pinging API（/start、/fail、/<exit-status>）', url: 'https://healthchecks.io/docs/http_api/' },
+  'm7-hc-pricing': { title: 'Healthchecks.io：Pricing（免費方案 20 個 checks）', url: 'https://healthchecks.io/pricing/' },
+});
+
+/* 圖用的小工具：方框、箭頭 */
+function m7Box(x, y, w, h, color, title, sub) {
+  const look = color ? `style="fill:var(--${color})" class="stroke-ink"` : 'class="fill-surface stroke-ink"';
+  const ink = color ? ' class="on-color"' : '';
+  const ty = sub ? y + h / 2 - 4 : y + h / 2 + 7;
+  return `<rect x="${x}" y="${y}" width="${w}" height="${h}" ${look} stroke-width="3"/>`
+    + `<text x="${x + w / 2}" y="${ty}" text-anchor="middle" font-size="19" font-weight="900"${ink}>${title}</text>`
+    + (sub ? `<text x="${x + w / 2}" y="${y + h / 2 + 20}" text-anchor="middle" font-size="18"${ink}>${sub}</text>` : '');
+}
+function m7Marker(id) {
+  return `<defs><marker id="${id}" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" class="fill-ink"/></marker></defs>`;
+}
+function m7Line(d, id) { return `<path d="${d}" class="stroke-ink" stroke-width="3" fill="none" marker-end="url(#${id})"/>`; }
+
+/* 7-2 長條圖：第 n 次重試前的等待上限（base 1 秒、cap 30 秒） */
+const M7_WAITS = [1, 2, 4, 8, 16, 30];
+
+const M7_IMPORT_PY = `"""把今天下載的訂單併進 ledger.csv：同一張訂單只會有一列。
+用法：python import_orders.py orders-2026-11-25.csv ledger.csv
+"""
+import csv
+import os
+import sys
+import tempfile
+
+FIELDS = ["order_id", "date", "amount"]
+
+
+def load(path: str) -> dict:
+    if not os.path.exists(path):
+        return {}
+    with open(path, newline="", encoding="utf-8") as f:
+        return {row["order_id"]: row for row in csv.DictReader(f)}
+
+
+def save_atomic(path: str, rows: dict) -> None:
+    folder = os.path.dirname(os.path.abspath(path))
+    fd, tmp = tempfile.mkstemp(dir=folder, suffix=".tmp")
+    with os.fdopen(fd, "w", newline="", encoding="utf-8") as f:
+        writer = csv.DictWriter(f, fieldnames=FIELDS)
+        writer.writeheader()
+        for order_id in sorted(rows):
+            writer.writerow(rows[order_id])
+    os.replace(tmp, path)  # 整檔替換：只會看到舊檔或新檔
+
+
+def main(incoming: str, ledger: str) -> None:
+    rows = load(ledger)
+    before = len(rows)
+    for row in load(incoming).values():
+        rows[row["order_id"]] = {key: row[key] for key in FIELDS}  # 有就覆寫，沒有就新增
+    save_atomic(ledger, rows)
+    print(f"ledger：{before} → {len(rows)} 列")
+
+
+if __name__ == "__main__":
+    main(sys.argv[1], sys.argv[2])
+`;
+
+const M7_RETRY_PY = `"""呼叫 API，遇到暫時性錯誤時用指數退避加抖動重試；最後仍失敗就通知。
+金鑰與通知網址從環境變數讀取：SHOP_API_TOKEN、ALERT_WEBHOOK_URL。
+用法：python fetch_orders.py https://api.example.com/v1/orders
+"""
+import json
+import os
+import random
+import sys
+import time
+import urllib.error
+import urllib.request
+
+RETRYABLE = {408, 429, 500, 502, 503, 504, 529}
+MAX_ATTEMPTS = 6
+BASE_SECONDS = 1
+CAP_SECONDS = 30
+
+
+def backoff(attempt: int) -> float:
+    """第 attempt 次失敗後的等待秒數：0 到 min(cap, base × 2^(attempt-1)) 之間隨機。"""
+    return random.uniform(0, min(CAP_SECONDS, BASE_SECONDS * 2 ** (attempt - 1)))
+
+
+def fetch(url: str) -> dict:
+    token = os.environ["SHOP_API_TOKEN"]
+    request = urllib.request.Request(url, headers={"Authorization": f"Bearer {token}"})
+    for attempt in range(1, MAX_ATTEMPTS + 1):
+        try:
+            with urllib.request.urlopen(request, timeout=20) as response:
+                return json.load(response)
+        except urllib.error.HTTPError as error:
+            if error.code not in RETRYABLE or attempt == MAX_ATTEMPTS:
+                raise
+            retry_after = error.headers.get("Retry-After", "")
+            wait = float(retry_after) if retry_after.isdigit() else backoff(attempt)
+            reason = f"HTTP {error.code}"
+        except (urllib.error.URLError, TimeoutError) as error:
+            if attempt == MAX_ATTEMPTS:
+                raise
+            wait, reason = backoff(attempt), str(error)
+        print(f"第 {attempt} 次失敗（{reason}），{wait:.1f} 秒後重試", file=sys.stderr)
+        time.sleep(wait)
+    raise RuntimeError("重試迴圈意外結束")
+
+
+def notify(message: str) -> None:
+    hook = os.environ.get("ALERT_WEBHOOK_URL")
+    if not hook:
+        return
+    body = json.dumps({"content": message}).encode("utf-8")  # Discord 格式；Slack 用 "text"
+    request = urllib.request.Request(hook, data=body, headers={"Content-Type": "application/json"})
+    urllib.request.urlopen(request, timeout=10)
+
+
+if __name__ == "__main__":
+    target = sys.argv[1]
+    try:
+        orders = fetch(target)
+    except Exception as error:
+        notify(f"訂單同步失敗：{target}：{error}")
+        print(f"放棄：{error}", file=sys.stderr)
+        sys.exit(1)
+    print(f"取得 {len(orders)} 筆")
+`;
+
+const M7_WRAP_SH = `#!/usr/bin/env bash
+# 用法：./run-with-log.sh；心跳網址的 UUID 放在環境變數 HC_UUID
+set -uo pipefail
+LOG_DIR="$HOME/automation/logs"
+mkdir -p "$LOG_DIR"
+LOG="$LOG_DIR/$(date +%F).log"
+PING="https://hc-ping.com/$HC_UUID"
+
+log() { printf '%s %s %s\\n' "$(date -u +%FT%TZ)" "$1" "$2" >> "$LOG"; }
+
+curl -fsS -m 10 --retry 3 "$PING/start" > /dev/null || log WARN "心跳 start 送不出去"
+log INFO "backup start"
+SECONDS=0
+python3 backup.py >> "$LOG" 2>&1
+code=$?
+if [ "$code" -eq 0 ]; then level=INFO; else level=ERROR; fi
+log "$level" "backup end exit=$code seconds=$SECONDS"
+curl -fsS -m 10 --retry 3 "$PING/$code" > /dev/null || log WARN "心跳送不出去"
+exit "$code"
+`;
+
+const M7_WRAP_PS = `# 用法：pwsh run-with-log.ps1；心跳網址的 UUID 放在環境變數 HC_UUID
+$logDir = Join-Path $HOME 'automation/logs'
+New-Item -ItemType Directory -Force -Path $logDir | Out-Null
+$log = Join-Path $logDir ('{0:yyyy-MM-dd}.log' -f (Get-Date))
+$ping = "https://hc-ping.com/$env:HC_UUID"
+
+function Write-Log([string]$level, [string]$message) {
+  $stamp = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
+  Add-Content -Path $log -Value "$stamp $level $message" -Encoding utf8
+}
+
+try { Invoke-RestMethod "$ping/start" -TimeoutSec 10 | Out-Null } catch { Write-Log 'WARN' "心跳 start 送不出去：$_" }
+Write-Log 'INFO' 'backup start'
+$watch = [Diagnostics.Stopwatch]::StartNew()
+py backup.py *>> $log
+$code = $LASTEXITCODE
+$level = if ($code -eq 0) { 'INFO' } else { 'ERROR' }
+Write-Log $level "backup end exit=$code seconds=$([int]$watch.Elapsed.TotalSeconds)"
+try { Invoke-RestMethod "$ping/$code" -TimeoutSec 10 | Out-Null } catch { Write-Log 'WARN' "心跳送不出去：$_" }
+exit $code
+`;
+
+defineLessons({
+  '7-1': {
+    goals: [
+      '說出冪等是什麼，判斷一支腳本重跑會不會出事',
+      '把「附加」改寫成「依鍵值覆寫」，讓匯入可以重跑',
+      '用「先寫暫存檔再改名」與「完成標記」處理跑到一半當掉',
+    ],
+    analogy: {
+      text: ['電梯的樓層按鈕按一次和按十次，電梯都只會停一次 5 樓。自動販賣機不一樣：投了錢按兩次，就掉出兩罐。前者是[[冪等]]，後者不是。', '排程的腳本會被重跑：網路斷了自動[[重試]]、你手動補跑一次、排程器因為睡眠喚醒多觸發一次。腳本要像電梯按鈕，不能像販賣機。'],
+      limit: ['電梯天生就是冪等的；腳本要靠寫法才做得到。同一件事（「把訂單寫進帳本」）可以寫成冪等，也可以寫成不冪等，差別只在幾行程式。'],
+    },
+    model: {
+      svg: `<svg viewBox="0 0 560 300" role="img" aria-label="冪等與不冪等的比較：冪等的腳本從狀態 A 跑一次變成 B，再跑一次還是 B；不冪等的腳本從 A 跑一次變 B，再跑一次變成 C，多了重複的資料">
+        ${m7Marker('m7a1')}
+        <text x="10" y="30" font-size="18" font-weight="900">冪等：跑幾次都停在 B</text>
+        ${m7Box(10, 44, 140, 80, '', '狀態 A', '3 列')}
+        ${m7Box(210, 44, 140, 80, 'm3', '狀態 B', '5 列')}
+        ${m7Box(410, 44, 140, 80, 'm3', '狀態 B', '5 列')}
+        ${m7Line('M150 84 H208', 'm7a1')}${m7Line('M350 84 H408', 'm7a1')}
+        <text x="180" y="146" text-anchor="middle" font-size="18">跑一次</text>
+        <text x="380" y="146" text-anchor="middle" font-size="18">再跑一次</text>
+        <text x="10" y="186" font-size="18" font-weight="900">不冪等：每跑一次就多一份</text>
+        ${m7Box(10, 200, 140, 80, '', '狀態 A', '3 列')}
+        ${m7Box(210, 200, 140, 80, 'm3', '狀態 B', '5 列')}
+        ${m7Box(410, 200, 140, 80, 'm7', '狀態 C', '7 列，重複')}
+        ${m7Line('M150 240 H208', 'm7a1')}${m7Line('M350 240 H408', 'm7a1')}
+      </svg>`,
+      caption: '數學寫法是 f(f(x)) = f(x)：做兩次和做一次的結果相同。',
+    },
+    define: [
+      { term: '冪等', en: 'idempotent', def: '做一次和做很多次，結果相同。', example: '`mkdir -p`。' },
+    ],
+    examples: {
+      blocks: [
+        { type: 'table', head: ['動作', '不冪等的寫法', '冪等的寫法'], rows: [
+          ['建資料夾', '`mkdir reports`（第二次報錯）', '`mkdir -p reports`；`New-Item -Force`'],
+          ['寫檔', '`>>` 附加一行', '`>` 整檔覆寫，或寫完再替換'],
+          ['匯入資料', '每筆都新增一列', '依唯一鍵（訂單編號）覆寫或新增'],
+          ['計數', '`count = count + 1`', '重新算一次總數'],
+          ['寄信、付款', '跑一次寄一次', '先查「已寄出」紀錄，沒有才寄，寄完寫紀錄'],
+          ['搬檔案', '`mv a b`（第二次找不到 a）', '先檢查 b 是否已存在'],
+        ], caption: '規則：用「設定成某個狀態」取代「在現況上加一點」。' },
+        { type: 'heading', id: 'worked', text: '完整範例：每天匯入訂單，重跑也不會重複' },
+        '情境：每天早上排程從商店後台下載前一天的訂單 [[CSV]]，併進自己的 `ledger.csv` 做月報。舊版腳本用 `>>` 把新檔附加上去；某天網路斷線，排程重跑一次，月營收就多算了一天。',
+        { type: 'code', lang: 'python', title: 'import_orders.py', code: M7_IMPORT_PY },
+        '兩個關鍵：第一，`rows` 是以 `order_id` 為鍵的字典，同一張訂單寫第二次只會覆蓋自己。第二，`save_atomic` 先寫到同一個資料夾的暫存檔，寫完才用 `os.replace` 整檔換掉；腳本在寫到一半時當掉，`ledger.csv` 仍然是上一個完整版本。',
+        { type: 'code', lang: 'text', title: '連跑兩次的輸出', code: '$ python3 import_orders.py orders-2026-11-25.csv ledger.csv\nledger：120 → 135 列\n$ python3 import_orders.py orders-2026-11-25.csv ledger.csv\nledger：135 → 135 列' },
+        '下面的模擬器用三張訂單比較兩種寫法。試試看：先按「跑到第 2 筆就當掉」，再按「跑一次」補跑，看兩個版本的帳本差在哪。',
+        { type: 'widget', name: 'm7idem', props: { orders: [{ id: 'A1001', amount: 1200 }, { id: 'A1002', amount: 860 }, { id: 'A1003', amount: 2450 }] } },
+        { type: 'heading', id: 'shell', text: '殼層腳本的冪等寫法' },
+        { type: 'widget', name: 'rosetta', props: { tasks: [
+          { label: '建資料夾', pwsh: 'New-Item -ItemType Directory -Force -Path reports | Out-Null', bash: 'mkdir -p reports', cmd: 'if not exist reports mkdir reports', note: '已經存在時不報錯，也不會清空裡面的檔案。' },
+          { label: '覆寫而不是附加', pwsh: '(Get-Date).ToUniversalTime().ToString("o") | Set-Content last-run.txt', bash: 'date -u +%FT%TZ > last-run.txt', cmd: 'echo %date% %time% > last-run.txt', note: '一個 `>` 是覆寫，兩個 `>>` 是附加；PowerShell 的 `Set-Content` 是覆寫、`Add-Content` 是附加。' },
+          { label: '不存在才複製', pwsh: "if (-not (Test-Path 'dst/a.pdf')) { Copy-Item 'src/a.pdf' 'dst/' }", bash: '[ -e dst/a.pdf ] || cp src/a.pdf dst/', cmd: 'if not exist dst\\a.pdf copy src\\a.pdf dst\\', note: '先檢查再動作。macOS 的 `cp -n` 也能做到，但 GNU coreutils 新版對 `-n` 的回傳值有變動，用明確的檢查比較一致。' },
+          { label: '副作用只做一次', pwsh: '$mark = "sent/$(Get-Date -Format yyyy-MM-dd).done"\nif (-not (Test-Path $mark)) {\n  ./send-report.ps1\n  if ($LASTEXITCODE -eq 0) { New-Item -Force $mark | Out-Null }\n}', bash: 'mark="sent/$(date +%F).done"\nif [ ! -e "$mark" ]; then\n  ./send-report.sh && touch "$mark"\nfi', cmd: null, note: '寄信、付款這種無法收回的動作，做完立刻留下完成標記；重跑時看到標記就跳過。成功之後才寫標記，失敗時下次會再試。' },
+        ] } },
+        { type: 'svg', svg: `<svg viewBox="0 0 560 290" role="img" aria-label="跑到一半當掉的兩種結果：直接覆寫原檔，當掉時原檔只寫了一半，資料損毀；先寫暫存檔再改名，當掉時原檔不受影響，只留下可刪除的暫存檔">
+          ${m7Marker('m7a2')}
+          <text x="10" y="28" font-size="18" font-weight="900">直接寫原檔</text>
+          ${m7Box(10, 42, 160, 76, '', '寫 ledger', '開始寫入')}
+          ${m7Box(200, 42, 160, 76, 'm7', '當掉', '只寫了一半')}
+          ${m7Box(390, 42, 160, 76, 'm7', '帳本損毀', '下次讀不了')}
+          ${m7Line('M170 80 H198', 'm7a2')}${m7Line('M360 80 H388', 'm7a2')}
+          <text x="10" y="168" font-size="18" font-weight="900">先寫暫存檔，再整檔替換</text>
+          ${m7Box(10, 182, 160, 76, '', '寫 .tmp', '原檔不動')}
+          ${m7Box(200, 182, 160, 76, 'm4', '當掉', '.tmp 不完整')}
+          ${m7Box(390, 182, 160, 76, 'm3', '帳本完好', '重跑即可')}
+          ${m7Line('M170 220 H198', 'm7a2')}${m7Line('M360 220 H388', 'm7a2')}
+        </svg>`, caption: '`os.replace`、`mv` 在同一個磁碟內是整檔替換；跨磁碟搬移會變成「複製再刪除」，就沒有這個保證。' },
+        { type: 'heading', id: 'deep', text: '深入：「至少一次」是常態' },
+        '自動化世界裡，訊息與工作通常保證「至少送達一次」，而不是「恰好一次」：排程器可能補跑、[[Webhook]] 送方沒收到回應會重送（4-2）、重試會在「其實已經成功、只是回應沒傳回來」時再送一次。要做到恰好一次，成本很高；實務上的做法是讓接收端冪等，「至少一次＋冪等」就等於「效果上恰好一次」。',
+        '呼叫別人的 [[API]] 建立資料時，很多服務提供冪等鍵（idempotency key）。以 Stripe 為例：請求帶 `Idempotency-Key` 標頭，同一個鍵在 24 小時內重送，伺服器直接回傳第一次的結果，不會再扣一次款；參數不同則回錯誤。鍵用隨機的 UUID，或由業務資料組成，例如 `order-A1001-refund`。',
+        { type: 'table', head: ['做法', '適合', '限制'], rows: [
+          ['依唯一鍵覆寫（upsert）', '匯入、同步資料', '資料要有穩定的唯一鍵；沒有的話用多個欄位組合'],
+          ['完成標記檔', '寄信、產報表這類副作用', '標記和動作之間仍有空窗：寄完、還沒寫標記就當掉，會再寄一次'],
+          ['冪等鍵', '呼叫支援的 API（付款、建立訂單）', '要看服務是否支援，以及鍵保留多久'],
+          ['整檔重算', '報表、統計', '資料量大時慢；適合每天幾萬筆以內'],
+        ] },
+      ],
+    },
+    mistakes: [
+      { wrong: '匯入腳本用 `>>` 或 `INSERT` 把新資料接在後面。', why: '重跑或重試一次，資料就重複，報表的總數跟著錯。', right: '用唯一鍵覆寫：同一筆資料寫幾次都只有一列。' },
+      { wrong: '直接覆寫正在使用的檔案。', why: '寫到一半當掉，檔案就只剩一半，下一次執行讀到壞資料。', right: '寫到同資料夾的暫存檔，完成後用 `os.replace` 或 `mv` 整檔替換。' },
+      { wrong: '寄完信才去建資料夾、寫紀錄，順序隨便排。', why: '中途當掉時，下一次不知道信寄過沒有，只好再寄。', right: '不可逆的動作放最後，成功後立刻寫完成標記；重跑先檢查標記。' },
+    ],
+    practice: [
+      { level: '深入思考', type: 'reveal', q: ['一支腳本每天把 `Downloads` 裡的發票 PDF 搬到 `發票/年/月/`，並在 Google 試算表新增一列（檔名、金額）。它偶爾會被跑兩次。哪幾個步驟不冪等？請一步一步改。'], answer: ['搬檔案：第二次跑時來源已經不在，`mv` 會報錯；如果同名檔案又出現，可能覆蓋掉舊的。改成：先算目的地路徑，目的地已存在且內容相同（比對雜湊）就刪來源；不同就加後綴並記錄警告。', '試算表新增一列：不冪等，每跑一次多一列。改成以檔名（或發票號碼）當唯一鍵，先查表裡有沒有，有就更新、沒有才新增。', '順序：先寫試算表、再搬檔案，或反過來？讓「可以安全重做」的步驟放前面。搬檔案用檢查就能重做；試算表用唯一鍵也能重做。兩步都冪等之後，順序就不再重要，這是冪等最大的好處。'] },
+    ],
+    keypoints: [
+      '冪等：做一次和做很多次結果相同，排程與重試的腳本都要冪等。',
+      '用「設定成某個狀態」取代「在現況上加一點」：唯一鍵覆寫、整檔替換。',
+      '不可逆的副作用放最後，做完立刻留完成標記；能用冪等鍵的 API 就用。',
+    ],
+    sources: ['m7-stripe-idem', 'm7-py-replace'],
+  },
+
+  '7-2': {
+    goals: [
+      '分辨哪些錯誤值得重試、哪些要立刻停下',
+      '寫出有上限、有指數退避與抖動的重試迴圈',
+      '在重試用完時送出通知，並避免通知洪水',
+    ],
+    analogy: {
+      text: ['打電話給客服遇到忙線，你會隔一下再打；連續幾次忙線，就隔久一點。如果號碼根本是空號，再打一百次也沒用。這就是[[重試]]的兩個判斷：這個錯誤會不會自己好？要等多久？', '每次等待時間加倍叫做[[指數退避]]；再加一點隨機叫做[[抖動]]，避免整個城市的人在同一秒一起重撥，又把線路塞爆。'],
+      limit: ['打電話時你知道對方有沒有接起來；程式送出請求後若是逾時，常常不知道對方到底做了沒有。所以重試前要確定這個動作是冪等的（7-1），否則可能重複扣款。'],
+    },
+    model: {
+      svg: `<svg viewBox="0 0 560 340" role="img" aria-label="重試的決策流程：請求失敗後，先判斷是不是暫時性錯誤；不是就立刻失敗並通知；是的話再看還有沒有剩餘次數，有就依指數退避加抖動等待後重試，用完就失敗並通知">
+        ${m7Marker('m7a3')}
+        ${m7Box(10, 20, 160, 70, 'm7', '請求失敗', '')}
+        ${m7Box(200, 20, 170, 70, 'm2', '暫時性錯誤？', '')}
+        ${m7Box(400, 20, 150, 70, 'm1', '立刻失敗', '通知人')}
+        ${m7Box(200, 130, 170, 70, 'm2', '還有次數？', '')}
+        ${m7Box(200, 240, 170, 80, 'm6', '等待後重試', '退避＋抖動')}
+        ${m7Box(400, 130, 150, 70, 'm1', '放棄', '通知人')}
+        ${m7Line('M170 55 H198', 'm7a3')}${m7Line('M370 55 H398', 'm7a3')}
+        ${m7Line('M285 90 V128', 'm7a3')}${m7Line('M370 165 H398', 'm7a3')}${m7Line('M285 200 V238', 'm7a3')}
+        ${m7Line('M200 280 H90 V92', 'm7a3')}
+        <text x="384" y="46" text-anchor="middle" font-size="18">否</text>
+        <text x="300" y="116" font-size="18">是</text>
+        <text x="384" y="156" text-anchor="middle" font-size="18">否</text>
+        <text x="300" y="226" font-size="18">是</text>
+      </svg>`,
+      caption: '兩個出口都要通知人；只有「暫時性而且還有次數」才回到迴圈。',
+    },
+    define: [
+      { term: '重試', en: 'retry', def: '失敗後等一下再做一次。', example: '503 後重送。' },
+      { term: '指數退避', en: 'exponential backoff', def: '每次重試的等待時間加倍，並設上限。', example: '1、2、4、8 秒。' },
+      { term: '抖動', en: 'jitter', def: '等待時間加上隨機成分。', example: '0 到 8 秒隨機。' },
+    ],
+    examples: {
+      blocks: [
+        { type: 'table', head: ['[[HTTP 狀態碼]]', '意思', '要重試嗎'], rows: [
+          ['400、422', '請求本身有錯（格式、欄位）', '不要：改了請求才會成功'],
+          ['401、403', '金鑰錯誤或沒有權限', '不要：通知人換金鑰或改權限'],
+          ['404', '找不到', '不要'],
+          ['408、逾時、連線中斷', '網路或對方暫時沒回應', '要；但先確認動作冪等'],
+          ['429', '超過[[速率限制]]', '要；有 `Retry-After` 就照它等'],
+          ['500、502、503、504', '對方伺服器暫時出錯', '要'],
+          ['529（Claude API）', '服務暫時過載', '要'],
+        ], caption: 'Claude API 另外有 `x-should-retry` 標頭：值是 `false` 時不要重試。月度花費上限造成的 429 沒有 `Retry-After`，會一直失敗到額度恢復，重試次數要設上限。' },
+        { type: 'heading', id: 'worked', text: '完整範例：抓訂單 API，失敗會重試、放棄會通知' },
+        { type: 'code', lang: 'python', title: 'fetch_orders.py（只用標準函式庫）', code: M7_RETRY_PY },
+        '讀法：`RETRYABLE` 列出值得重試的狀態碼，不在裡面的（例如 401）直接往外拋，不浪費時間。`backoff` 是「全抖動」：等待時間在 0 到上限之間隨機，上限每次加倍、最多 30 秒。伺服器有給 `Retry-After`（秒數）就照它，因為對方最清楚自己什麼時候恢復。',
+        '最外層只做一件事：所有重試都失敗後，送一則 [[Webhook]] 通知（4-2），並以 exit 1 結束，讓排程器與心跳監控（7-3）都知道這次失敗了。通知網址和 API token 都從環境變數讀，不寫進程式（8-1）。',
+        { type: 'svg', svg: `<svg viewBox="0 0 560 290" role="img" aria-label="長條圖：base 1 秒、上限 30 秒時，第 1 到第 6 次重試前的等待上限分別是 1、2、4、8、16、30 秒；第 6 次原本是 32 秒，被上限截在 30 秒">
+          <text x="10" y="26" font-size="18" font-weight="900">每次重試前的等待上限（秒）</text>
+          ${M7_WAITS.map((w, i) => `<rect x="${60 + i * 80}" y="${250 - w * 6.5}" width="56" height="${w * 6.5}" style="fill:var(--${i === 5 ? 'm7' : 'm2'})" class="stroke-ink" stroke-width="3"/><text x="${88 + i * 80}" y="${242 - w * 6.5}" text-anchor="middle" font-size="18" font-weight="900">${w}</text><text x="${88 + i * 80}" y="276" text-anchor="middle" font-size="18">第 ${i + 1} 次</text>`).join('')}
+          <path d="M40 250 H540" class="stroke-ink" stroke-width="3" data-free-ends="基準線"/>
+        </svg>`, caption: '六次重試的等待上限加起來 61 秒；加了全抖動後，平均只等一半左右。第 6 次被上限 30 秒截住，沒有變成 32。' },
+        '下面模擬 5 個排程在同一秒失敗後的重試時間點。先播放「不加抖動」：每一次重試，5 個點都疊在同一個位置，伺服器每次都同時被打。再切到「加全抖動」，看點怎麼散開。',
+        { type: 'widget', name: 'm7retry', props: { clients: 5 } },
+        { type: 'heading', id: 'pwsh', text: 'PowerShell 7 的內建重試' },
+        { type: 'code', lang: 'pwsh', title: 'Invoke-RestMethod 的內建重試（PowerShell 7）', code: '$headers = @{ Authorization = "Bearer $env:SHOP_API_TOKEN" }\nInvoke-RestMethod -Uri "https://api.example.com/v1/orders" -Headers $headers `\n  -MaximumRetryCount 4 -RetryIntervalSec 5 -TimeoutSec 20' },
+        '方便，但要知道它的規則：官方文件寫明，收到 400 到 599 之間任何狀態碼（以及 304）都會重試，間隔固定，不會加倍；只有 429 帶 `Retry-After` 時照標頭等。也就是說，401 金鑰錯誤它也會重試 4 次。對外部 API 用，最好像上面的 Python 一樣自己分類狀態碼。',
+        { type: 'heading', id: 'notify', text: '失敗通知：通知一次就好' },
+        { type: 'list', items: [
+          '**只在放棄時通知**，不是每次重試都通知；重試成功的那幾次寫進[[日誌]]就好。',
+          '連續失敗只通知第一次，恢復時再通知一次「已恢復」；用一個狀態檔記下「目前是否處於失敗」。',
+          '通知內容寫：哪個工作、哪個輸入、最後的錯誤訊息、日誌在哪裡。看到通知的人不用登入主機就知道從哪裡查。',
+        ] },
+        { type: 'heading', id: 'deep', text: '深入：不要重試兩層，也不要忘了 SDK 已經在重試' },
+        'Anthropic 官方 SDK 預設就會重試 2 次：對連線錯誤、逾時，以及 408、409、429 和 500 以上的狀態碼；有 `Retry-After` 就照它等，沒有就用 0.5 到 8 秒的指數退避。在 SDK 外面再包一層自己的重試，失敗時實際的請求數是兩層次數相乘。',
+        '重試會放大負載：三層服務各重試 3 次，最底層在故障時最多收到 4 × 4 × 4 = 64 倍的請求，原本只是忙一下的服務會被打垮。原則是只在一層重試（通常是最外層或最靠近錯誤的那一層），其他層把錯誤往上傳。',
+        '抖動的好處來自 AWS 的模擬比較：全抖動（0 到上限之間隨機）在總完成時間與請求數之間取得不錯的平衡，實作也最簡單。重試總時間要小於下一次排程的間隔，例如每 10 分鐘一次的工作，重試總和不要超過 5 分鐘，否則兩次執行會疊在一起。',
+      ],
+    },
+    mistakes: [
+      { wrong: '`while True:` 失敗就立刻再送一次，直到成功。', why: '沒有等待也沒有上限：對方故障時你在打它，額度用完也一直重送。', right: '設最多次數、指數退避、上限與抖動；用完就通知人。' },
+      { wrong: '收到 401 或 400 也重試。', why: '請求本身有錯，重試一百次結果都一樣，還會延後通知。', right: '只重試暫時性錯誤：逾時、429、5xx；其他立刻失敗並通知。' },
+      { wrong: '重試建立訂單或付款的請求，但 API 不冪等。', why: '第一次其實成功、只是回應沒傳回來時，重試會建立第二筆。', right: '先讓動作冪等：帶冪等鍵，或重試前查詢是否已建立（7-1）。' },
+    ],
+    practice: [
+      { level: '深入思考', type: 'reveal', q: ['你有 200 支門市的排程，每天 09:00 整同時上傳營業額到總部 API。某天總部 API 掛了 3 分鐘。用本課的觀念，預測恢復那一刻會發生什麼，並提出兩個改法。'], answer: ['預測：200 支排程在 09:00 同時失敗，如果都用固定間隔（例如 5 秒）重試，就會每 5 秒整齊地同時打一次；API 恢復的那一刻立刻收到 200 個請求，很可能又被打掛，形成反覆崩潰。', '改法一：重試加全抖動，讓 200 個請求在時間上散開，恢復時的負載是平滑的。', '改法二：排程本身就不要全部定在 09:00 整，給每支門市一個固定的隨機分鐘數（例如依門市編號錯開 0–10 分鐘），從源頭把尖峰攤平。', '補充：上傳要冪等（以門市＋日期當唯一鍵），因為逾時重送時，總部可能已經收到第一次的資料。'] },
+    ],
+    keypoints: [
+      '只重試暫時性錯誤：逾時、429、5xx；400、401、404 立刻失敗。',
+      '重試要有次數上限、指數退避、等待上限與抖動，伺服器給 `Retry-After` 就照它。',
+      '重試用完才通知，同一段失敗只通知一次；SDK 已經會重試，不要再包一層。',
+    ],
+    sources: ['m7-claude-errors', 'm7-pwsh-irm', 'm7-aws-jitter'],
+  },
+
+  '7-3': {
+    goals: [
+      '寫出有時間、等級、筆數的日誌，並定期清掉舊的',
+      '用心跳監控抓到「排程根本沒跑」的失敗',
+      '把日誌、失敗通知、心跳組成一個完整的監控方式',
+    ],
+    analogy: {
+      text: ['孩子第一次自己搭車去外婆家。你請他每換一次車就傳一則訊息，這是[[日誌]]：事後可以知道他幾點到哪裡。你也說好「到了一定要打電話，十點還沒消息我就去找」，這是[[心跳監控]]。', '傳訊息靠孩子記得傳；但如果他手機沒電、或根本沒出門，你一則訊息也收不到，只有「十點還沒消息」這條規則會發現。'],
+      limit: ['孩子沒消息時，家長會打電話問；心跳監控只知道「沒報到」，不知道原因。看到警報後，還是要靠日誌查是哪一步出了問題。'],
+    },
+    model: {
+      svg: `<svg viewBox="0 0 560 330" role="img" aria-label="三種失敗與發現它的方式：腳本報錯有說出來，用失敗通知；結果不對但沒報錯，靠日誌與數量檢查；根本沒有執行，只有心跳監控會發現">
+        ${m7Box(10, 10, 260, 50, '', '失敗的樣子', '')}
+        ${m7Box(290, 10, 260, 50, '', '誰會發現', '')}
+        ${m7Box(10, 76, 260, 70, 'm7', '報錯了', 'exit 1、例外')}
+        ${m7Box(290, 76, 260, 70, 'm2', '失敗通知', '7-2')}
+        ${m7Box(10, 162, 260, 70, 'm4', '沒報錯但結果不對', '只匯入 0 筆')}
+        ${m7Box(290, 162, 260, 70, 'm5', '日誌＋數量檢查', '筆數異常就報錯')}
+        ${m7Box(10, 248, 260, 70, 'm1', '根本沒有執行', '電腦關機、排程被停')}
+        ${m7Box(290, 248, 260, 70, 'm3', '心跳監控', '沒報到就警報')}
+      </svg>`,
+      caption: '最危險的是第三列：沒有執行就不會報錯，也不會寫日誌，只有外部的心跳監控會發現。',
+    },
+    define: [
+      { term: '日誌', en: 'log', def: '程式執行時寫下的紀錄。', example: '`… INFO backup end exit=0`。' },
+      { term: '心跳監控', en: 'heartbeat monitoring', def: '排程定時報到，沒報到就警報。', example: 'Healthchecks.io。' },
+    ],
+    examples: {
+      blocks: [
+        { type: 'table', head: ['每一行日誌要有', '例子', '用途'], rows: [
+          ['時間（[[UTC]] 或帶時區）', '`2026-11-26T01:00:03Z`', '跨機器、跨時區對得起來（2-3）'],
+          ['等級', '`INFO`、`WARN`、`ERROR`', '用 `grep ERROR` 快速找問題'],
+          ['工作名稱與步驟', '`backup start`、`backup end`', '知道卡在哪一步'],
+          ['數量與耗時', '`rows=135 seconds=42`', '數量突然變 0、時間突然變十倍，都是警訊'],
+          ['結束代碼', '`exit=0`', '和排程器的紀錄對照'],
+          ['不能寫', '金鑰、密碼、token、完整的個資', '日誌常被分享、上傳，見 8-1'],
+        ] },
+        { type: 'heading', id: 'worked', text: '完整範例：幫任何排程加上日誌與心跳' },
+        '做法是寫一支「包裝腳本」：排程器不直接跑 `backup.py`，而是跑包裝腳本，由它負責寫日誌、計時、送心跳。原本的工作不用改。心跳服務以 Healthchecks.io 為例：建立一個 check 會拿到一個專屬網址，工作開始時打 `/start`，結束時打 `/<結束代碼>`，0 代表成功、其他數字代表失敗。',
+        { type: 'code', lang: 'bash', title: 'run-with-log.sh（macOS／Linux）', code: M7_WRAP_SH },
+        { type: 'code', lang: 'pwsh', title: 'run-with-log.ps1（Windows）', code: M7_WRAP_PS },
+        { type: 'code', lang: 'text', title: 'logs/2026-11-26.log 的內容', code: '2026-11-26T01:00:01Z INFO backup start\n已複製 1,284 個檔案，略過 12 個未變更\n2026-11-26T01:00:43Z INFO backup end exit=0 seconds=42' },
+        '三個細節：心跳送不出去只記 `WARN`，不讓監控本身的問題弄壞工作；`curl -m 10` 與 `-TimeoutSec 10` 限制等待時間；心跳網址的 UUID 放環境變數，因為知道它的人都能假冒你的工作報到。',
+        { type: 'heading', id: 'states', text: '心跳的四種狀態' },
+        { type: 'svg', svg: `<svg viewBox="0 0 560 250" role="img" aria-label="心跳監控的狀態變化：新建立，收到第一次心跳後變成正常；超過預期時間沒有心跳變成遲到；再超過寬限時間變成當機並發出警報；收到心跳又回到正常">
+          ${m7Marker('m7a4')}
+          ${m7Box(10, 60, 110, 76, 'neutral', '新建立', '')}
+          ${m7Box(150, 60, 110, 76, 'success', '正常', '準時報到')}
+          ${m7Box(290, 60, 110, 76, 'warning', '遲到', '寬限中')}
+          ${m7Box(430, 60, 120, 76, 'danger', '當機', '發警報')}
+          ${m7Line('M120 98 H148', 'm7a4')}${m7Line('M260 98 H288', 'm7a4')}${m7Line('M400 98 H428', 'm7a4')}
+          <text x="135" y="40" text-anchor="middle" font-size="18">第一次心跳</text>
+          <text x="275" y="40" text-anchor="middle" font-size="18">超過週期</text>
+          <text x="415" y="40" text-anchor="middle" font-size="18">再過寬限</text>
+          ${m7Line('M490 136 V190 H205 V138', 'm7a4')}
+          <text x="347" y="222" text-anchor="middle" font-size="18">再收到心跳：回到正常，發「已恢復」</text>
+        </svg>`, caption: '週期（period）是預期多久報到一次；寬限（grace）吸收「今天比較慢」的正常誤差。寬限設太短會一直誤報，太長會晚發現。' },
+        '下面播放一個每小時報到一次、寬限 2 小時的工作。切換「第 4 小時起停掉」後播放，看警報在第幾小時才響。',
+        { type: 'widget', name: 'm7heartbeat', props: { hours: 10, grace: 2, stops: [null, 4, 7] } },
+        { type: 'heading', id: 'cleanup', text: '日誌要清：先列出，再刪除' },
+        '每天一個檔，一年就 365 個。保留 30 天是常見的起點。刪除前先用 [[dry-run]] 看會刪到哪些檔，確認無誤再真的刪（8-2）。',
+        { type: 'code', lang: 'bash', title: '刪除 30 天前的日誌（macOS／Linux）', code: '# 先列出\nfind "$HOME/automation/logs" -name "*.log" -mtime +30 -print\n# 確認後再刪\nfind "$HOME/automation/logs" -name "*.log" -mtime +30 -delete' },
+        { type: 'code', lang: 'pwsh', title: '刪除 30 天前的日誌（Windows）', code: '$old = Get-ChildItem "$HOME/automation/logs" -Filter *.log |\n  Where-Object LastWriteTime -lt (Get-Date).AddDays(-30)\n$old | Remove-Item -WhatIf   # 先預覽\n$old | Remove-Item           # 確認後再刪' },
+        { type: 'heading', id: 'deep', text: '深入：監控本身也會壞' },
+        '心跳監控是放在你的電腦**外面**的服務，這是重點：電腦關機、排程被停用、包裝腳本本身壞掉，都只能由外部發現。Healthchecks.io 的免費方案（Hobbyist）可以監控 20 個工作、每個保留 100 筆事件，查證於 2026-11-26；它也是開放原始碼，可以自己架。自己架的話，監控主機也要有人監控它。',
+        '除了「有沒有跑」，還要抓「跑了但結果不對」。在包裝腳本或工作本身加數量檢查：今天匯入 0 筆、檔案大小只有平常的一成、耗時是平常的十倍，就以非 0 結束，讓心跳收到失敗。這種檢查用一兩行就能寫，抓到的問題常常比錯誤訊息還多。',
+        { type: 'table', head: ['機制', '抓得到', '抓不到'], rows: [
+          ['日誌', '事後還原經過', '沒人看就沒用；沒執行就沒有日誌'],
+          ['失敗通知（7-2）', '有報錯的失敗', '沒報錯的錯誤結果、根本沒執行'],
+          ['數量檢查', '結果異常（0 筆、太小）', '數量正常但內容錯'],
+          ['心跳監控', '沒執行、卡住、跑太久', '原因（要回去看日誌）'],
+        ], caption: '四種一起用才完整；只有日誌，等於出事後才知道。' },
+      ],
+    },
+    mistakes: [
+      { wrong: '日誌只寫「開始」「完成」，沒有時間和數量。', why: '出事時不知道是幾點、處理了幾筆，無法判斷從哪裡補。', right: '每行都有 UTC 時間、等級、步驟、數量與結束代碼。' },
+      { wrong: '工作失敗時才發通知，就以為監控做完了。', why: '電腦沒開機、排程被停用時，工作根本沒執行，不會有任何失敗通知。', right: '加心跳監控：沒在預期時間報到就警報。' },
+      { wrong: '直接 `-delete` 或 `Remove-Item` 清日誌，路徑變數寫錯也照刪。', why: '變數是空的時候，路徑可能變成整個家目錄。', right: '先用 `-print` 或 `-WhatIf` 預覽，確認清單再刪；路徑變數先檢查不是空的。' },
+    ],
+    practice: [
+      { level: '深入思考', type: 'reveal', q: ['你的筆電每天 02:00 跑備份，設定了心跳監控（每天一次、寬限 1 小時）。某天你帶筆電出國，蓋上螢幕一週。這一週監控會發生什麼？你要怎麼調整，才不會被警報淹沒又不漏掉真正的問題？'], answer: ['發生的事：第一天 03:00 沒報到，狀態變成當機並發一次警報；之後一直維持當機，大部分服務不會每天重發（要看設定）。回國開機後，launchd 或工作排程器可能補跑一次，心跳恢復，收到「已恢復」。', '調整一：出國前在監控服務把這個 check 暫停（paused），回來再恢復，這段期間不會警報。', '調整二：如果備份對你很重要，表示「筆電不在家就沒有備份」本身就是問題，應該改用不依賴筆電開機的方式，例如雲端備份服務，或讓桌機負責。', '不要做的：把寬限調成 7 天。這樣平常備份壞掉，也要一週後才知道。'] },
+    ],
+    keypoints: [
+      '日誌每行都要有時間、等級、步驟、數量、結束代碼，不寫秘密，並定期清理。',
+      '心跳監控放在電腦外面，抓「根本沒跑」的失敗；開始打 /start，結束回報結束代碼。',
+      '失敗通知、數量檢查、心跳、日誌各抓不同的失敗，要一起用。',
+    ],
+    sources: ['m7-hc-docs', 'm7-hc-api', 'm7-hc-pricing'],
+  },
+});
+</script>

@@ -1,0 +1,495 @@
+<script>
+/* ==========================================================================
+   模組 1：腳本：自動化的基本功
+   ========================================================================== */
+defineTerms({
+  '腳本': { en: 'script', def: '把要執行的指令照順序存成一個文字檔，之後用一個指令就能從頭跑到尾。', example: 'PowerShell 的 `.ps1`、bash 的 `.sh`、Python 的 `.py`。', lesson: '1-1' },
+  '執行原則': { en: 'execution policy', def: 'Windows 上 PowerShell 決定能不能執行腳本的設定。Windows 用戶端預設是 Restricted（不能跑腳本），常改成 RemoteSigned。它是防止誤執行的護欄，不是安全邊界。', example: '`Set-ExecutionPolicy -Scope CurrentUser RemoteSigned`。', lesson: '1-1' },
+  'shebang': { en: 'shebang（#!）', def: '腳本第一行以 `#!` 開頭的那一行，告訴系統要用哪個程式來執行這個檔案。只在直接執行檔案（`./x.sh`）時有作用。', example: '`#!/usr/bin/env bash`。', lesson: '1-1' },
+  '參數': { en: 'parameter／argument', def: '執行腳本時從外面傳進去的值，讓同一支腳本可以處理不同的資料。', example: '`./rename.sh ~/Pictures --apply` 的 `~/Pictures` 與 `--apply`。', lesson: '1-2' },
+  '批次處理': { en: 'batch processing', def: '用同一套規則一次處理一大批資料，而不是一筆一筆手動處理。', example: '一次把 300 張照片改名。', lesson: '1-2' },
+  'subprocess': { en: 'subprocess', def: 'Python 的標準模組，用來啟動其他程式（例如 git）、傳參數給它、收回它的輸出與結束代碼。', example: '`subprocess.run(["git", "status"], check=True)`。', lesson: '1-3' },
+  '編碼': { en: 'character encoding', def: '文字和位元組之間的對照規則。同一個字在不同編碼下存成不同的位元組，用錯規則讀就會變成亂碼。', example: '「中」在 UTF-8 是 E4 B8 AD，在 Big5 是 A4 A4。', lesson: '1-4' },
+  '換行字元': { en: 'line ending', def: '文字檔每一行結尾的看不見的字元。Windows 慣用 CR LF（`\\r\\n`），macOS 與 Linux 用 LF（`\\n`）。', example: 'Windows 存的 `.sh` 在 Mac 上出現 `$\'\\r\': command not found`。', lesson: '1-4' },
+  'BOM': { en: 'byte order mark', def: '放在檔案最前面、宣告「這是 UTF-8」的 3 個位元組 EF BB BF。Windows PowerShell 5.1 需要它才認得 UTF-8，bash 卻會被它弄壞 shebang。', example: '含中文、要給 PowerShell 5.1 執行的 .ps1 存成 UTF-8 with BOM。', lesson: '1-4' },
+});
+
+defineSources({
+  'm1-ps-exec': { title: 'Microsoft Learn｜about_Execution_Policies（PowerShell 7.6，2026-08-31 更新）', url: 'https://learn.microsoft.com/en-us/powershell/module/microsoft.powershell.core/about/about_execution_policies' },
+  'm1-ps-scripts': { title: 'Microsoft Learn｜about_Scripts', url: 'https://learn.microsoft.com/en-us/powershell/module/microsoft.powershell.core/about/about_scripts' },
+  'm1-apple-zsh': { title: 'Apple 支援｜Use zsh as the default shell on your Mac', url: 'https://support.apple.com/en-us/102360' },
+  'm1-bash-manual': { title: 'GNU｜Bash Reference Manual', url: 'https://www.gnu.org/software/bash/manual/bash.html' },
+  'm1-ps-rename': { title: 'Microsoft Learn｜Rename-Item', url: 'https://learn.microsoft.com/en-us/powershell/module/microsoft.powershell.management/rename-item' },
+  'm1-google-shell': { title: 'Google｜Shell Style Guide（When to use Shell）', url: 'https://google.github.io/styleguide/shellguide.html' },
+  'm1-py-windows': { title: 'Python 文件｜Using Python on Windows（Python install manager）', url: 'https://docs.python.org/3/using/windows.html' },
+  'm1-py-mac': { title: 'Python 文件｜Using Python on macOS', url: 'https://docs.python.org/3/using/mac.html' },
+  'm1-py315': { title: 'python.org｜Python 3.15.0（2026-10-09 發佈）', url: 'https://www.python.org/downloads/release/python-3150/' },
+  'm1-subprocess': { title: 'Python 文件｜subprocess — Subprocess management', url: 'https://docs.python.org/3/library/subprocess.html' },
+  'm1-pep686': { title: 'PEP 686｜Make UTF-8 mode default（Python 3.15）', url: 'https://peps.python.org/pep-0686/' },
+  'm1-ps-encoding': { title: 'Microsoft Learn｜about_Character_Encoding', url: 'https://learn.microsoft.com/en-us/powershell/module/microsoft.powershell.core/about/about_character_encoding' },
+  'm1-ps-joinpath': { title: 'Microsoft Learn｜Join-Path（AdditionalChildPath 自 PowerShell 6.0 起）', url: 'https://learn.microsoft.com/en-us/powershell/module/microsoft.powershell.management/join-path' },
+  'm1-gitattributes': { title: 'Git 文件｜gitattributes（text、eol）', url: 'https://git-scm.com/docs/gitattributes' },
+});
+
+/* 1-2 互動：迴圈一次處理一個檔案 */
+const M1_PHOTOS = [
+  { name: 'IMG_2041.jpg', date: '2026-11-20' },
+  { name: '2026-11-02_IMG_1980.jpg', date: '2026-11-02' },
+  { name: 'IMG_2042.jpg', date: '2026-11-20' },
+  { name: 'my photo.jpg', date: '2026-11-21' },
+  { name: '2026-11-21_IMG_2050.jpg', date: '2026-11-21' },
+];
+
+defineLessons({
+  '1-1': {
+    goals: [
+      '寫出並執行一支 PowerShell 腳本（.ps1）和一支 bash 腳本（.sh）',
+      '通過「腳本不能執行」的兩道關卡：執行原則與執行權限',
+      '用結束代碼讓腳本告訴別人成功或失敗',
+    ],
+    analogy: {
+      text: [
+        '[[腳本]]是一份寫給電腦的食譜：把你平常在終端機一行一行打的指令，照順序存進一個檔案。之後只要說「照這份食譜做」，電腦就從第一行做到最後一行。',
+        '食譜最上面常寫「需要的廚具」。bash 腳本的第一行 [[shebang]]（`#!/usr/bin/env bash`）做的就是這件事：告訴系統要用哪個程式來讀這份食譜。終端機的基本操作見《終端機指令》，這裡不重教。',
+      ],
+      limit: ['人看食譜會跳過明顯的錯字，電腦不會。更麻煩的是，腳本中間某一行失敗，它預設還會繼續往下做，除非你叫它停（本課後段）。'],
+    },
+    model: {
+      svg: `<svg viewBox="0 0 600 330" role="img" aria-label="一支 bash 腳本的解剖：第一行 shebang 指定用誰執行；第二行註解說明用途；第三行讀取參數；第四行是實際的動作；最後一行 exit 0 回報成功">
+        <rect x="10" y="10" width="330" height="310" class="fill-surface stroke-ink" stroke-width="4"/>
+        <text x="26" y="52" font-size="18" class="mono">#!/usr/bin/env bash</text>
+        <text x="26" y="114" font-size="18" class="mono"># 說明這支腳本</text>
+        <text x="26" y="176" font-size="18" class="mono">name="$1"</text>
+        <text x="26" y="238" font-size="18" class="mono">echo "你好 $name"</text>
+        <text x="26" y="300" font-size="18" class="mono">exit 0</text>
+        <rect x="360" y="22" width="230" height="44" style="fill:var(--m2)" class="stroke-ink" stroke-width="3"/>
+        <text x="475" y="51" text-anchor="middle" font-size="20" class="on-color">用哪個程式執行</text>
+        <rect x="360" y="84" width="230" height="44" style="fill:var(--m5)" class="stroke-ink" stroke-width="3"/>
+        <text x="475" y="113" text-anchor="middle" font-size="20" class="on-color">註解：給人看</text>
+        <rect x="360" y="146" width="230" height="44" style="fill:var(--m3)" class="stroke-ink" stroke-width="3"/>
+        <text x="475" y="175" text-anchor="middle" font-size="20" class="on-color">讀第一個參數</text>
+        <rect x="360" y="208" width="230" height="44" style="fill:var(--m1)" class="stroke-ink" stroke-width="3"/>
+        <text x="475" y="237" text-anchor="middle" font-size="20" class="on-color">動作</text>
+        <rect x="360" y="270" width="230" height="44" style="fill:var(--m4)" class="stroke-ink" stroke-width="3"/>
+        <text x="475" y="299" text-anchor="middle" font-size="20" class="on-color">回報：0 是成功</text>
+      </svg>`,
+      caption: 'PowerShell 腳本在 Windows 上靠副檔名 `.ps1` 決定用誰執行，不需要 shebang；其他部分一樣：註解、參數、動作、結束代碼。',
+    },
+    define: [
+      { term: '腳本', en: 'script', def: '把指令照順序存成文字檔，一個指令就能從頭跑到尾。', example: '`hello.ps1`、`hello.sh`。' },
+      { term: '執行原則', en: 'execution policy', def: 'Windows 上 PowerShell 能不能跑腳本的設定。用戶端預設 Restricted；設成 RemoteSigned 後，自己寫的可以跑，網路下載的要有簽章或先解除封鎖。', example: '`Get-ExecutionPolicy -List`。' },
+      { term: 'shebang', en: 'shebang（#!）', def: '腳本第一行的 `#!…`，指定用哪個程式執行這個檔案。', example: '`#!/usr/bin/env bash`。' },
+    ],
+    examples: {
+      blocks: [
+        '同一件事寫兩次：一支「早安腳本」，印出今天的日期與下載資料夾裡的檔案數量。',
+        { type: 'tabs', label: '早安腳本', tabs: [
+          { label: 'PowerShell', blocks: [{ type: 'code', lang: 'powershell', title: 'hello.ps1', code: '# hello.ps1：印出日期與下載資料夾的檔案數\n$today = Get-Date -Format \'yyyy-MM-dd\'\n$count = (Get-ChildItem "$HOME\\Downloads" -File).Count\nWrite-Output "今天是 $today，下載資料夾有 $count 個檔案"\nexit 0' }] },
+          { label: 'bash／zsh', blocks: [{ type: 'code', lang: 'bash', title: 'hello.sh', code: '#!/usr/bin/env bash\n# hello.sh：印出日期與下載資料夾的檔案數\ntoday=$(date +%F)\ncount=$(find ~/Downloads -maxdepth 1 -type f | wc -l | tr -d \' \')\necho "今天是 $today，下載資料夾有 $count 個檔案"\nexit 0' }] },
+        ] },
+        { type: 'callout', variant: 'tip', title: '含中文的 .ps1 要存成 UTF-8 with BOM', body: ['Windows 內建的 PowerShell 5.1 讀到沒有 BOM 的 UTF-8 檔，會把中文讀成亂碼；用 PowerShell 7 執行就沒有這個問題。原因在 1-4。'] },
+        '存檔之後，兩邊第一次執行都會碰到一道關卡。先看 Windows：',
+        { type: 'widget', name: 'term', props: { shell: 'pwsh', title: '第一次執行 .ps1', steps: [
+          { cmd: '.\\hello.ps1', out: '.\\hello.ps1 : 因為這個系統上已停用指令碼執行，所以無法載入 C:\\Users\\you\\hello.ps1。', err: true, note: 'Windows 用戶端的預設[[執行原則]]是 Restricted：可以打指令，不能跑腳本，連自己寫的也不行。' },
+          { cmd: 'Get-ExecutionPolicy -List', out: '        Scope ExecutionPolicy\n        ----- ---------------\nMachinePolicy       Undefined\n   UserPolicy       Undefined\n      Process       Undefined\n  CurrentUser       Undefined\n LocalMachine       Undefined', note: '五個範圍都是 Undefined。官方文件寫明：全部未設定時，Windows 用戶端實際生效的是 Restricted。' },
+          { cmd: 'Set-ExecutionPolicy -Scope CurrentUser RemoteSigned', out: '', note: '只改自己這個帳號，不需要系統管理員。系統會先問一次是否確定，按 Y。' },
+          { cmd: '.\\hello.ps1', out: '今天是 2026-11-26，下載資料夾有 37 個檔案', note: '成功。前面的 `.\\` 表示「目前資料夾裡的」；PowerShell 刻意不從目前資料夾找腳本，避免同名檔案冒充指令。' },
+        ] } },
+        '再看 macOS：',
+        { type: 'widget', name: 'term', props: { shell: 'zsh', title: '第一次執行 .sh', steps: [
+          { cmd: './hello.sh', out: 'zsh: permission denied: ./hello.sh', err: true, note: '新建的檔案沒有「可執行」權限，系統不讓你把它當程式跑。' },
+          { cmd: 'chmod +x hello.sh', out: '', note: '加上執行權限，同一個檔案只要做一次。' },
+          { cmd: './hello.sh', out: '今天是 2026-11-26，下載資料夾有 37 個檔案', note: '[[shebang]] 告訴系統用 bash 讀這個檔案。也可以不加權限，直接 `bash hello.sh`。' },
+        ] } },
+        { type: 'svg', svg: `<svg viewBox="0 0 600 270" role="img" aria-label="兩個系統的關卡對照：Windows 的 PowerShell 關卡是執行原則，預設 Restricted，改成 RemoteSigned，用點反斜線執行；macOS 的 zsh 關卡是執行權限，新檔案沒有 x 權限，chmod 加 x 一次，用點斜線執行">
+          <rect x="10" y="10" width="285" height="250" class="fill-surface stroke-ink" stroke-width="4"/>
+          <rect x="10" y="10" width="285" height="54" style="fill:var(--info)" class="stroke-ink" stroke-width="4"/>
+          <text x="152" y="45" text-anchor="middle" font-size="22" font-weight="900" class="on-color">Windows</text>
+          <text x="30" y="104" font-size="20">關卡：執行原則</text>
+          <text x="30" y="146" font-size="20">預設 Restricted</text>
+          <text x="30" y="188" font-size="20">改成 RemoteSigned</text>
+          <text x="30" y="230" font-size="20" class="mono">.\\hello.ps1</text>
+          <rect x="305" y="10" width="285" height="250" class="fill-surface stroke-ink" stroke-width="4"/>
+          <rect x="305" y="10" width="285" height="54" style="fill:var(--m3)" class="stroke-ink" stroke-width="4"/>
+          <text x="447" y="45" text-anchor="middle" font-size="22" font-weight="900" class="on-color">macOS</text>
+          <text x="325" y="104" font-size="20">關卡：執行權限</text>
+          <text x="325" y="146" font-size="20">新檔案沒有 x 權限</text>
+          <text x="325" y="188" font-size="20">chmod +x 一次</text>
+          <text x="325" y="230" font-size="20" class="mono">./hello.sh</text>
+        </svg>`, caption: '兩道關卡都只要過一次。注意方向：Windows 是 `.\\`，macOS 是 `./`；PowerShell 7 其實兩種都接受。' },
+        '四件常做的事，在不同 shell 裡的寫法：',
+        { type: 'widget', name: 'rosetta', props: { tasks: [
+          { label: '執行目前資料夾的腳本', pwsh: '.\\hello.ps1', bash: './hello.sh', cmd: 'hello.bat', note: 'cmd 會直接在目前資料夾找；PowerShell 和 bash 都要寫出路徑。' },
+          { label: '讀第一個參數', pwsh: 'param([string]$Name)\n# 執行：.\\hi.ps1 -Name Amy', bash: 'name="$1"\n# 執行：./hi.sh Amy', cmd: 'set name=%1\nREM 執行：hi.bat Amy', note: 'PowerShell 的參數有名字，也可以照順序傳：`.\\hi.ps1 Amy`。下一課會大量用到。' },
+          { label: '看上一個指令成功沒', pwsh: '$?              # True 或 False\n$LASTEXITCODE   # 外部程式的結束代碼', bash: 'echo $?   # 0 是成功，其他是失敗', cmd: 'echo %ERRORLEVEL%', note: '結束代碼是排程器、CI 與其他腳本判斷成敗的依據。' },
+          { label: '遇到錯誤就停', pwsh: '$ErrorActionPreference = \'Stop\'', bash: 'set -euo pipefail', cmd: null, note: '放在腳本開頭。bash 的 `-e` 遇錯就停、`-u` 用到未設定的變數就停、`pipefail` 讓管線中任何一段失敗都算失敗。' },
+        ] } },
+        { type: 'heading', id: 'm1-where', text: '腳本放哪裡：用「腳本自己的位置」找檔案' },
+        '手動執行時，你通常先 `cd` 到腳本所在的資料夾；但排程器（第 2 部）啟動腳本時，目前資料夾可能是系統資料夾或家目錄。腳本裡寫 `./data.csv` 這種相對路徑，手動跑正常、排程一跑就找不到檔案，是自動化最常見的第一個坑。',
+        '解法是用「腳本自己所在的資料夾」當起點：',
+        { type: 'tabs', label: '腳本所在的資料夾', tabs: [
+          { label: 'PowerShell', blocks: [{ type: 'code', lang: 'powershell', title: '$PSScriptRoot', code: '# $PSScriptRoot：這支 .ps1 所在的資料夾，不受目前位置影響\n$data = Join-Path $PSScriptRoot \'data.csv\'\nGet-Content $data -TotalCount 3' }] },
+          { label: 'bash／zsh', blocks: [{ type: 'code', lang: 'bash', title: 'dirname "$0"', code: '#!/usr/bin/env bash\n# script_dir：這支 .sh 所在的資料夾，不受目前位置影響\nscript_dir="$(cd "$(dirname "$0")" && pwd)"\nhead -n 3 "$script_dir/data.csv"' }] },
+        ] },
+        { type: 'table', caption: '讓腳本好找、好維護的慣例', head: ['慣例', '為什麼'], rows: [
+          ['所有自動化腳本放在同一個資料夾，例如 `~/scripts`', '要排程、備份、搬到新電腦時，一次處理一個地方'],
+          ['檔名用英文小寫加連字號：`rename-photos.ps1`', '避免空白與中文在不同 shell 的引號問題'],
+          ['開頭註解寫用途、用法、需要的參數', '半年後的自己就是別人'],
+          ['放進 git', '改壞了可以回到上一版，兩台電腦也能同步'],
+        ] },
+        { type: 'heading', id: 'm1-exit', text: '結束代碼：腳本怎麼說「我成功了」' },
+        '每個程式結束時都會交出一個數字：0 代表成功，其他數字代表失敗。排程器、CI、其他腳本都靠這個數字決定要不要通知你，所以 `exit 0` 和 `exit 1` 不是裝飾。',
+        '預設情況下，bash 腳本中間某一行失敗，它會繼續跑下一行，最後的結束代碼只看最後一個指令。所以一支「中間其實壞了」的腳本，可能照樣回報成功；開頭加 `set -euo pipefail` 就能避免。',
+        { type: 'heading', id: 'm1-deep-policy', text: '深入：執行原則不是防毒，shebang 也不是魔法' },
+        'Microsoft 文件直接寫明，執行原則不是安全邊界，而是防止「不小心」執行腳本的護欄：有心人把腳本內容貼到命令列就能繞過。在 RemoteSigned 下，它真正擋的是帶有「來自網際網路」標記的檔案；下載來的腳本確認來源後，可以用 `Unblock-File` 解除封鎖。',
+        '[[shebang]] 只在「把檔案當程式直接執行」（`./hello.sh`）時有作用；用 `bash hello.sh` 執行時，系統已經知道要用 bash，第一行只是一行註解。寫 `#!/usr/bin/env bash` 而不是 `#!/bin/bash`，是讓系統從 PATH 找 bash，在不同電腦上比較不會找錯位置。',
+        '在 macOS 與 Linux 上，PowerShell 7 的執行原則固定是 Unrestricted 而且不能改；這道關卡只存在 Windows。反過來，macOS 從 Catalina（10.15）起預設 shell 是 zsh，但 `/bin/bash` 仍然在，所以本書的 `.sh` 腳本一律用 bash 執行，在兩邊行為一致。',
+      ],
+    },
+    mistakes: [
+      { wrong: '遇到執行原則錯誤，就用系統管理員把整台電腦改成 Unrestricted 或 Bypass。', why: '影響所有使用者，下載來的腳本也不再有任何提醒。', right: '`Set-ExecutionPolicy -Scope CurrentUser RemoteSigned`：只改自己的帳號，不用系統管理員。' },
+      { wrong: '在 PowerShell 打 `hello.ps1`，出現「無法辨識」。', why: 'PowerShell 不會從目前資料夾找腳本，這是防止同名檔案冒充指令的安全設計。', right: '加上路徑：`.\\hello.ps1`。' },
+      { wrong: 'bash 腳本中間失敗了，最後還是回報成功。', why: '預設遇錯繼續，結束代碼只看最後一個指令。', right: '開頭加 `set -euo pipefail`，結尾明確寫 `exit 0`。' },
+    ],
+    keypoints: [
+      '腳本＝把指令照順序存進檔案；bash 用 shebang 指定由誰執行。',
+      'Windows 的關卡是執行原則，macOS 的關卡是執行權限。',
+      '用結束代碼回報成敗：0 是成功，其他是失敗。',
+    ],
+    sources: ['m1-ps-exec', 'm1-ps-scripts', 'm1-apple-zsh', 'm1-bash-manual'],
+  },
+
+  '1-2': {
+    goals: [
+      '用參數讓同一支腳本處理不同的資料夾',
+      '用迴圈加條件，一次處理一百個檔案並跳過不該動的',
+      '先預演，確認後才真的改名',
+    ],
+    analogy: {
+      text: [
+        '把一百張照片改名，像在郵局分信：手上一疊信是清單，一封一封拿起來是迴圈，看地址決定放哪一格是條件，寫在每一封上的編號就是變數。分信的規則只要說一次，剩下的都是重複。',
+        '這種「同一套規則套到很多筆資料」的工作叫[[批次處理]]，是腳本最划算的用途：寫一次規則，處理一百筆和處理一筆的成本幾乎一樣。',
+      ],
+      limit: ['分信員看到奇怪的信會停下來問；迴圈不會。規則沒考慮到的檔案（檔名有空白、已經改過名），它照樣處理，所以要先預演。'],
+    },
+    model: {
+      svg: `<svg viewBox="0 0 600 390" role="img" aria-label="迴圈的結構：從清單取下一個檔案放進變數；檢查檔名是否已經有日期，是就跳過，否就改名或預演；處理完回到取下一個；清單空了就結束">
+        <rect x="130" y="10" width="260" height="56" class="fill-surface stroke-ink" stroke-width="4"/>
+        <text x="260" y="45" text-anchor="middle" font-size="20">清單：所有 .jpg 檔</text>
+        <rect x="130" y="100" width="260" height="56" style="fill:var(--m1)" class="stroke-ink" stroke-width="4"/>
+        <text x="260" y="135" text-anchor="middle" font-size="20" class="on-color">取下一個，放進 $f</text>
+        <rect x="130" y="190" width="260" height="56" style="fill:var(--m3)" class="stroke-ink" stroke-width="4"/>
+        <text x="260" y="225" text-anchor="middle" font-size="20" class="on-color">檔名已經有日期？</text>
+        <rect x="130" y="280" width="260" height="56" style="fill:var(--m2)" class="stroke-ink" stroke-width="4"/>
+        <text x="260" y="315" text-anchor="middle" font-size="20" class="on-color">改名（預演只印出）</text>
+        <rect x="460" y="100" width="130" height="56" class="fill-surface stroke-ink" stroke-width="4"/>
+        <text x="525" y="135" text-anchor="middle" font-size="20">結束</text>
+        <rect x="460" y="190" width="130" height="56" style="fill:var(--m5)" class="stroke-ink" stroke-width="4"/>
+        <text x="525" y="225" text-anchor="middle" font-size="20" class="on-color">跳過</text>
+        <path d="M260 68 V88 M260 158 V178 M260 248 V268 M392 128 H448 M392 218 H448" class="stroke-ink" stroke-width="4" fill="none"/>
+        <path d="M252 88 L260 98 L268 88 Z M252 178 L260 188 L268 178 Z M252 268 L260 278 L268 268 Z M448 120 L458 128 L448 136 Z M448 210 L458 218 L448 226 Z" class="fill-ink"/>
+        <path d="M128 308 H40 V128 H118" class="stroke-ink" stroke-width="4" fill="none"/>
+        <path d="M118 120 L128 128 L118 136 Z" class="fill-ink"/>
+        <g data-free-ends="併入回到下一個的線">
+          <path d="M525 248 V370 H40 V310" class="stroke-ink" stroke-width="4" fill="none"/>
+        </g>
+        <text x="405" y="112" font-size="20">空了</text>
+        <text x="404" y="204" font-size="20">已有</text>
+        <text x="272" y="266" font-size="20">沒有</text>
+        <text x="150" y="360" font-size="18">處理完，回到下一個</text>
+      </svg>`,
+      caption: '每一圈只處理一個檔案，條件決定這一圈做什麼；清單空了，迴圈就結束。',
+    },
+    define: [
+      { term: '參數', en: 'parameter／argument', def: '執行腳本時從外面傳進去的值。', example: '`./rename.sh ~/Pictures --apply`。' },
+      { term: '批次處理', en: 'batch processing', def: '用同一套規則一次處理一大批資料。', example: '300 張照片一次改名。' },
+      { term: '迴圈', en: 'loop', def: '對清單裡的每一項重複執行同一段程式；每一圈裡，變數代表「目前這一項」。', example: '`foreach ($f in $files) { … }`。' },
+    ],
+    examples: {
+      blocks: [
+        '任務：資料夾裡有一堆手機照片，檔名像 `IMG_2041.jpg`。想改成 `2026-11-20_IMG_2041.jpg`，把修改日期放前面，這樣按檔名排序就是按時間排序；已經改過的要跳過。',
+        '腳本接受兩個[[參數]]：要處理的資料夾，以及「真的要改」的開關。不加開關時只印出會怎麼改，這就是 [[dry-run]]（預演）。',
+        { type: 'tabs', label: '照片改名腳本', tabs: [
+          { label: 'PowerShell', blocks: [{ type: 'code', lang: 'powershell', title: 'rename-photos.ps1', code: '# rename-photos.ps1：在 .jpg 檔名前加上修改日期\nparam(\n  [string]$Folder = \'.\',\n  [switch]$Apply          # 沒加 -Apply 就只預演\n)\n$ErrorActionPreference = \'Stop\'\n$renamed = 0; $skipped = 0\n\nforeach ($file in Get-ChildItem -Path $Folder -Filter \'*.jpg\' -File) {\n  if ($file.Name -match \'^\\d{4}-\\d{2}-\\d{2}_\') {   # 已經有日期\n    $skipped++\n    continue\n  }\n  $date = $file.LastWriteTime.ToString(\'yyyy-MM-dd\')\n  $newName = "${date}_$($file.Name)"\n  if ($Apply) {\n    Rename-Item -LiteralPath $file.FullName -NewName $newName\n  } else {\n    Write-Output "預演：$($file.Name) → $newName"\n  }\n  $renamed++\n}\nWrite-Output "處理 $renamed 個，跳過 $skipped 個"' }] },
+          { label: 'bash／zsh', blocks: [{ type: 'code', lang: 'bash', title: 'rename-photos.sh', code: '#!/usr/bin/env bash\n# rename-photos.sh：在 .jpg 檔名前加上修改日期\nset -euo pipefail\nfolder="${1:-.}"\napply="${2:-}"            # 第二個參數是 --apply 才真的改名\nrenamed=0; skipped=0\n\nfor file in "$folder"/*.jpg; do\n  [ -e "$file" ] || continue          # 沒有任何 .jpg 時跳過\n  name=$(basename "$file")\n  if [[ "$name" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}_ ]]; then\n    skipped=$((skipped + 1))\n    continue\n  fi\n  date=$(date -r "$file" +%F)          # 檔案的修改日期\n  if [ "$apply" = "--apply" ]; then\n    mv -n "$file" "$folder/${date}_$name"\n  else\n    echo "預演：$name → ${date}_$name"\n  fi\n  renamed=$((renamed + 1))\ndone\necho "處理 $renamed 個，跳過 $skipped 個"' }] },
+        ] },
+        '執行時先預演，確認沒問題才加開關：',
+        { type: 'widget', name: 'term', props: { shell: 'zsh', title: '預演、執行、再跑一次', cwd: '~/projects', steps: [
+          { cmd: './rename-photos.sh ~/Pictures/trip', out: '預演：IMG_2041.jpg → 2026-11-20_IMG_2041.jpg\n預演：IMG_2042.jpg → 2026-11-20_IMG_2042.jpg\n預演：my photo.jpg → 2026-11-21_my photo.jpg\n處理 3 個，跳過 1 個', note: '沒加 `--apply`，只印出會做什麼。檔名有空白的 `my photo.jpg` 也正確，因為每個變數都包了雙引號。' },
+          { cmd: './rename-photos.sh ~/Pictures/trip --apply', out: '處理 3 個，跳過 1 個', note: '確認預演結果沒問題，才加 `--apply`。' },
+          { cmd: './rename-photos.sh ~/Pictures/trip --apply', out: '處理 0 個，跳過 4 個', note: '再跑一次：全部都已經有日期，所以全部跳過。跑兩次和跑一次結果一樣，這個性質叫[[冪等]]（7-1）。' },
+        ] } },
+        { type: 'heading', id: 'm1-loop-sim', text: '一圈一圈看迴圈在做什麼' },
+        '下面把迴圈放慢：每按一次「下一步」，迴圈拿出一個檔案，變數 `$f` 換成它，條件決定跳過還是改名。切換「預演／真的改名」，看同一圈的輸出有什麼不同。',
+        { type: 'widget', name: 'm1loop', props: { files: M1_PHOTOS } },
+        { type: 'table', caption: '變數、條件、迴圈的寫法對照', head: ['要做的事', 'PowerShell', 'bash／zsh'], rows: [
+          ['設定變數', '`$count = 3`', '`count=3`（等號兩邊不能有空格）'],
+          ['讀變數', '`$count`', '`"$count"`（加雙引號）'],
+          ['條件', '`if ($n -gt 3) { … }`', '`if [ "$n" -gt 3 ]; then … fi`'],
+          ['迴圈', '`foreach ($f in $list) { … }`', '`for f in "${list[@]}"; do … done`'],
+          ['跳過這一圈', '`continue`', '`continue`'],
+          ['讀參數', '`param([string]$Folder)`', '`"$1"`、`"$2"`'],
+        ] },
+        { type: 'svg', svg: `<svg viewBox="0 0 600 250" role="img" aria-label="引號的差別：不加引號時，my photo.jpg 被空白拆成 my 與 photo.jpg 兩個字，兩個都找不到檔案；加雙引號時，my photo.jpg 是一個完整的檔名">
+          <text x="10" y="38" font-size="20" font-weight="900">不加引號：$f 被空白拆開</text>
+          <rect x="10" y="56" width="140" height="56" style="fill:var(--danger)" class="stroke-ink" stroke-width="4"/>
+          <text x="80" y="91" text-anchor="middle" font-size="20" class="on-color mono">my</text>
+          <rect x="170" y="56" width="220" height="56" style="fill:var(--danger)" class="stroke-ink" stroke-width="4"/>
+          <text x="280" y="91" text-anchor="middle" font-size="20" class="on-color mono">photo.jpg</text>
+          <text x="410" y="91" font-size="20">✗ 兩個都找不到</text>
+          <text x="10" y="164" font-size="20" font-weight="900">加雙引號："$f" 是一個值</text>
+          <rect x="10" y="182" width="380" height="56" style="fill:var(--success)" class="stroke-ink" stroke-width="4"/>
+          <text x="200" y="217" text-anchor="middle" font-size="20" class="on-color mono">my photo.jpg</text>
+          <text x="410" y="217" font-size="20">✓ 正確</text>
+        </svg>`, caption: 'bash 會在空白處把沒加引號的變數拆開；PowerShell 的變數不會被拆，但傳給外部程式時同樣要注意。' },
+        { type: 'heading', id: 'm1-deep-batch', text: '深入：一百個檔案才會出現的問題' },
+        '只處理一個檔案時不會遇到的事，批次時一定會遇到。第一是檔名裡的空白與特殊字元：bash 的變數不加雙引號，`my photo.jpg` 會被拆成兩個字；PowerShell 用 `-LiteralPath`，避免檔名裡的 `[` `]` 被當成萬用字元。',
+        '第二是撞名：兩個檔案改完變成同一個名字，後面那個可能蓋掉前面那個。bash 的 `mv -n` 遇到同名就不動；PowerShell 的 `Rename-Item` 遇到同名會報錯，搭配 `Stop` 讓腳本停下。第三是一個檔案都沒有：bash 找不到 `*.jpg` 時會把 `*.jpg` 這幾個字原樣交給迴圈，zsh 則直接報錯 `no matches found`，所以迴圈第一行先檢查檔案存在。',
+        '最後是中途失敗：處理到第 57 個時出錯，前 56 個已經改了。因為已改過的會被跳過，修好問題後直接重跑就好；這種「可以重跑」的設計，第 7 部會正式介紹（7-1）。',
+      ],
+    },
+    mistakes: [
+      { wrong: 'bash 寫 `for f in $(ls *.jpg)`。', why: '`ls` 的輸出會在空白處被拆開，`my photo.jpg` 變成兩個檔名。', right: '直接用萬用字元 `for f in ./*.jpg`，變數一律加雙引號。' },
+      { wrong: '第一次執行就直接改名。', why: '規則只要有一個漏洞，一百個檔案全部改錯，而且很難改回來。', right: '預設預演，確認輸出後才加 `--apply` 或 `-Apply`。' },
+      { wrong: 'bash 寫 `count = 3`。', why: 'bash 把它看成「執行 count 這個指令，參數是 = 和 3」。', right: '等號兩邊不留空格：`count=3`。' },
+    ],
+    practice: [
+      { level: '深入思考', type: 'reveal', q: ['你的腳本在 3,000 個檔案裡處理到一半時斷電。重開機後，怎麼知道哪些已經改好？如果命名規則改成「加流水號」（001_、002_…）而不是日期，重跑會發生什麼事？'], answer: [
+        '日期規則下，改好的檔名開頭有日期，條件會跳過它們；重跑只處理剩下的，結果和一次跑完一樣，不需要另外記錄進度。',
+        '流水號取決於「這是第幾個」。重跑時清單只剩一半，編號會從 001 重新開始，和前半段撞號，或同一張照片在兩次執行中拿到不同的編號。要讓它能重跑，編號必須來自檔案本身（例如依拍攝時間排序後的固定位置），或先把「舊名 → 新名」的對照表寫進檔案，再照表改名。原則是：每一筆的結果只取決於那一筆自己，而不是處理順序。',
+      ] },
+    ],
+    keypoints: [
+      '參數讓腳本變成工具：同一套規則，不同的資料夾。',
+      '迴圈一次處理一個，條件決定這一個要做什麼。',
+      '批次之前先預演，並讓處理過的自動跳過。',
+    ],
+    sources: ['m1-ps-rename', 'm1-bash-manual'],
+  },
+
+  '1-3': {
+    goals: [
+      '判斷什麼時候腳本該換成 Python',
+      '在 Windows 與 macOS 安裝 Python，執行第一支 .py',
+      '用 subprocess 讓 Python 呼叫其他指令，並正確處理失敗',
+    ],
+    analogy: {
+      text: [
+        'shell 腳本像一把瑞士刀：隨手可得，小事很快。要做一張桌子，你會想換成一整套工具箱，Python 就是那套工具箱：表格、JSON、網路請求、錯誤處理，都有現成而且清楚的工具。',
+        '換工具箱不代表丟掉瑞士刀。Python 可以用 [[subprocess]] 呼叫原本的指令，例如 `git`、`ffmpeg`，讓兩者各做擅長的事。',
+      ],
+      limit: ['瑞士刀和工具箱用的是同一雙手；Python 卻需要另外安裝，而且每台電腦的版本可能不同。換之前要多想一步：要跑這支程式的電腦，有沒有 Python？'],
+    },
+    model: {
+      svg: `<svg viewBox="0 0 600 330" role="img" aria-label="自動化程式的成長路線：一行指令適合臨時只做一次；shell 腳本適合串指令和處理檔案，一百行以內；Python 腳本適合資料結構、網路與錯誤處理；正式專案適合多人維護、要測試與發佈">
+        <rect x="10" y="10" width="200" height="62" class="fill-surface stroke-ink" stroke-width="4"/>
+        <text x="110" y="49" text-anchor="middle" font-size="22" font-weight="900">一行指令</text>
+        <text x="230" y="49" font-size="20">臨時、只做一次</text>
+        <rect x="10" y="90" width="200" height="62" style="fill:var(--m1)" class="stroke-ink" stroke-width="4"/>
+        <text x="110" y="129" text-anchor="middle" font-size="22" font-weight="900" class="on-color">shell 腳本</text>
+        <text x="230" y="129" font-size="20">串指令、處理檔案</text>
+        <rect x="10" y="170" width="200" height="62" style="fill:var(--m3)" class="stroke-ink" stroke-width="4"/>
+        <text x="110" y="209" text-anchor="middle" font-size="22" font-weight="900" class="on-color">Python 腳本</text>
+        <text x="230" y="209" font-size="20">資料結構、網路、錯誤處理</text>
+        <rect x="10" y="250" width="200" height="62" style="fill:var(--m4)" class="stroke-ink" stroke-width="4"/>
+        <text x="110" y="289" text-anchor="middle" font-size="22" font-weight="900" class="on-color">正式專案</text>
+        <text x="230" y="289" font-size="20">多人維護、要測試與發佈</text>
+      </svg>`,
+      caption: '往下一格走的訊號，是「問題的形狀」變了，而不是行數本身；但行數是好用的警報。Google 的 shell 風格指南建議：超過 100 行就改用結構化的語言。',
+    },
+    define: [
+      { term: 'subprocess', en: 'subprocess', def: 'Python 啟動其他程式、收回輸出與結束代碼的標準模組。', example: '`subprocess.run([...], check=True)`。' },
+      { term: 'pathlib', en: 'pathlib', def: 'Python 處理路徑的標準模組，用 `/` 組路徑，自動套用該系統的分隔符號。', example: '`Path.home() / "Pictures"`。' },
+      { term: 'argparse', en: 'argparse', def: 'Python 解析命令列參數的標準模組，會自動產生 `--help` 說明。', example: '`parser.add_argument("--apply", action="store_true")`。' },
+    ],
+    examples: {
+      blocks: [
+        { type: 'heading', id: 'm1-signals', text: '換 Python 的訊號' },
+        '拿一支你現有的腳本，勾出符合的項目。這不是測驗，只是幫你盤點：勾了兩項以上，就值得考慮換成 Python。',
+        { type: 'widget', name: 'checklist', props: { key: 'm1-3-signals', items: [
+          '腳本超過 100 行，或有好幾層巢狀的 if 與迴圈',
+          '要處理 JSON、CSV 欄位，而不只是一行一行的文字',
+          '要呼叫網路 API、處理分頁或重試',
+          '同一支腳本要在 Windows 和 macOS 都能跑',
+          '需要清楚的錯誤處理：哪一步失敗、失敗後怎麼收尾',
+          '之後會有別人接手維護',
+        ] } },
+        { type: 'heading', id: 'm1-install', text: '安裝：兩個系統各一種做法' },
+        { type: 'tabs', label: '安裝 Python', tabs: [
+          { label: 'Windows', blocks: [{ type: 'code', lang: 'powershell', title: 'Python install manager', code: '# 用 winget 安裝 Python install manager（官方推薦）\nwinget install 9NQ7512CXL7T -e --accept-package-agreements --disable-interactivity\n# 第一次使用：跑設定檢查\npy install --configure -y\n# 確認版本\npy --version' }] },
+          { label: 'macOS', blocks: [{ type: 'code', lang: 'zsh', title: 'python.org 或 Homebrew', code: '# 方法一：到 python.org 下載 macOS 安裝程式（Apple 晶片與 Intel 通用）\n# 方法二：用 Homebrew\nbrew install python\n# 確認版本（macOS 上用 python3）\npython3 --version' }] },
+        ] },
+        { type: 'legacy', title: 'Windows 安裝 Python：舊做法 → 現在的做法', rows: [
+          ['從 python.org 下載 .exe 安裝程式，勾選「Add to PATH」', 'Python install manager（Microsoft Store 或 winget）；用 `py` 選版本、`py install` 裝新版。.exe 安裝程式從 3.14 起標為淘汰，3.16 起不再提供'],
+        ], note: '截至 2026-11-26，最新的正式版是 Python 3.15（2026-10-09 發佈，之後已有 3.15.2 修正版）。' },
+        { type: 'heading', id: 'm1-organize', text: '一支跨平台的整理腳本' },
+        '把 1-2 的照片改名改寫成 Python：同一個檔案，Windows 與 macOS 都能跑，而且多了「目標已存在就略過」的檢查。',
+        { type: 'code', lang: 'python', title: 'organize.py', code: '"""organize.py：在 .jpg 檔名前加上修改日期（預設只預演）"""\nimport argparse\nimport re\nfrom datetime import datetime\nfrom pathlib import Path\n\nDATED = re.compile(r"^\\d{4}-\\d{2}-\\d{2}_")\n\n\ndef main() -> None:\n    parser = argparse.ArgumentParser(description="在照片檔名前加日期")\n    parser.add_argument("folder", type=Path, help="要處理的資料夾")\n    parser.add_argument("--apply", action="store_true", help="真的改名（預設只預演）")\n    args = parser.parse_args()\n\n    renamed = skipped = 0\n    for photo in sorted(args.folder.glob("*.jpg")):\n        if DATED.match(photo.name):\n            skipped += 1\n            continue\n        day = datetime.fromtimestamp(photo.stat().st_mtime).strftime("%Y-%m-%d")\n        target = photo.with_name(f"{day}_{photo.name}")\n        if target.exists():\n            print(f"略過（目標已存在）：{target.name}")\n            continue\n        if args.apply:\n            photo.rename(target)\n        else:\n            print(f"預演：{photo.name} → {target.name}")\n        renamed += 1\n    print(f"處理 {renamed} 個，跳過 {skipped} 個")\n\n\nif __name__ == "__main__":\n    main()' },
+        { type: 'widget', name: 'term', props: { shell: 'pwsh', title: '在 Windows 執行', cwd: 'C:\\Users\\you\\scripts', steps: [
+          { cmd: 'py organize.py --help', out: 'usage: organize.py [-h] [--apply] folder\n\n在照片檔名前加日期\n\npositional arguments:\n  folder      要處理的資料夾\n\noptions:\n  -h, --help  show this help message and exit\n  --apply     真的改名（預設只預演）', note: '`argparse` 免費送你 `--help`，用 shell 要自己寫。' },
+          { cmd: 'py organize.py $HOME\\Pictures\\trip', out: '預演：IMG_2041.jpg → 2026-11-20_IMG_2041.jpg\n預演：IMG_2042.jpg → 2026-11-20_IMG_2042.jpg\n處理 2 個，跳過 1 個', note: '同一支程式在 macOS 用 `python3 organize.py ~/Pictures/trip`；路徑由 `pathlib` 處理，不用改程式碼。' },
+        ] } },
+        { type: 'heading', id: 'm1-subprocess', text: 'subprocess：讓 Python 指揮其他程式' },
+        { type: 'code', lang: 'python', title: '問 git 有幾個檔案改過', code: 'import subprocess\n\nresult = subprocess.run(\n    ["git", "status", "--short"],   # 用清單傳參數，不經過 shell\n    capture_output=True,             # 收下 stdout 與 stderr\n    text=True,                       # 結果是字串而不是位元組\n    check=True,                      # 結束代碼不是 0 就丟出例外\n)\nchanged = result.stdout.splitlines()\nprint(f"有 {len(changed)} 個檔案改過")' },
+        { type: 'svg', svg: `<svg viewBox="0 0 600 330" role="img" aria-label="subprocess 的往返：Python 把參數清單交給 git；git 執行完，把結束代碼與輸出交回給 Python；check 等於 True 時，結束代碼不是 0 就丟出例外">
+          <rect x="150" y="10" width="300" height="62" style="fill:var(--m3)" class="stroke-ink" stroke-width="4"/>
+          <text x="300" y="49" text-anchor="middle" font-size="22" font-weight="900" class="on-color">Python 程式</text>
+          <rect x="150" y="200" width="300" height="62" style="fill:var(--m1)" class="stroke-ink" stroke-width="4"/>
+          <text x="300" y="239" text-anchor="middle" font-size="22" font-weight="900" class="on-color">git（外部程式）</text>
+          <path d="M230 74 V188 M370 198 V84" class="stroke-ink" stroke-width="4" fill="none"/>
+          <path d="M222 188 L230 198 L238 188 Z M362 84 L370 74 L378 84 Z" class="fill-ink"/>
+          <text x="218" y="142" text-anchor="end" font-size="20">參數清單</text>
+          <text x="382" y="142" font-size="20">結束代碼、輸出</text>
+          <text x="300" y="305" text-anchor="middle" font-size="20">check=True：不是 0 就丟出例外</text>
+        </svg>`, caption: '參數以清單交出去，結果以「結束代碼＋stdout＋stderr」收回來。兩個方向都清楚，錯誤才不會被吞掉。' },
+        { type: 'heading', id: 'm1-deep-python', text: '深入：shell=True 的風險，與「別人有沒有 Python」' },
+        '`subprocess.run` 的參數用清單傳，不要用 `shell=True` 加一整串字串。官方文件提醒：用了 `shell=True`，空白與特殊字元的跳脫要自己負責，否則會有指令注入（shell injection）的風險，例如檔名裡剛好有 `; rm -rf ~`。清單形式會把每一項原封不動交給程式，不經過 shell 解讀。',
+        '`check=True` 是另一個關鍵。沒加時，外部程式失敗了，Python 也照樣往下跑，和 1-1 講的 bash 預設行為一樣；加了之後，失敗會變成 `CalledProcessError`，裡面帶著結束代碼與錯誤訊息，可以寫進[[日誌]]或送出通知。',
+        '最後是部署的取捨。macOS 的 `/usr/bin/python3` 屬於 Apple 開發者工具，版本通常較舊，不適合當成自己的環境；Windows 則沒有內建 Python。要交給別人跑的小工具，shell 腳本「不用安裝」的優勢是實在的。',
+      ],
+    },
+    mistakes: [
+      { wrong: 'macOS 上打 `python` 找不到，就去改系統的 `/usr/bin/python3`。', why: '那是 Apple 開發者工具用的版本，改了可能影響系統工具，而且版本舊。', right: '自己裝一份（python.org 或 Homebrew），用 `python3` 執行。' },
+      { wrong: '`subprocess.run("git commit -m " + msg, shell=True)`', why: '訊息裡有引號或分號就會出錯，甚至執行到別的指令。', right: '`subprocess.run(["git", "commit", "-m", msg], check=True)`' },
+      { wrong: '為了一行 `mv` 也改寫成 Python。', why: '多了安裝與版本問題，換來的好處很少。', right: '短小、只串指令的用 shell；資料結構、網路、跨平台才換 Python。' },
+    ],
+    keypoints: [
+      '腳本超過 100 行或要處理資料結構，就換 Python。',
+      'Windows 用 Python install manager 安裝；macOS 用 python.org 或 Homebrew。',
+      'subprocess.run 用清單傳參數，並加 check=True。',
+    ],
+    sources: ['m1-google-shell', 'm1-py-windows', 'm1-py-mac', 'm1-py315', 'm1-subprocess'],
+  },
+
+  '1-4': {
+    goals: [
+      '寫出在 Windows 和 macOS 都正確的路徑',
+      '解釋 CRLF 與 LF，並用 .gitattributes 固定換行',
+      '看懂亂碼是哪一種編碼錯配，知道檔案該怎麼存',
+    ],
+    analogy: {
+      text: [
+        '同一份文件寄到美國和台灣，日期寫 03/04，兩邊會讀成不同的日子。內容沒變，是「讀的規則」不同。',
+        '跨平台的三個坑都是這樣：路徑的分隔符號、行尾的[[換行字元]]、文字的[[編碼]]，Windows 和 macOS 各有預設的讀法。',
+      ],
+      limit: ['日期讀錯通常看得出來；換行字元與編碼的差異肉眼看不見，畫面上一模一樣，要等程式讀錯才冒出奇怪的錯誤。'],
+    },
+    model: {
+      svg: `<svg viewBox="0 0 600 290" role="img" aria-label="三個跨平台的坑：路徑在 Windows 是 C 槽反斜線 Users 反斜線 you，在 macOS 是斜線 Users 斜線 you；換行在 Windows 是 CRLF，在 macOS 是 LF；編碼在繁中 Windows 的舊程式是 cp950，在 macOS 是 UTF-8">
+        <rect x="10" y="10" width="140" height="56" class="fill-surface stroke-ink" stroke-width="4"/>
+        <text x="80" y="46" text-anchor="middle" font-size="20" font-weight="900">項目</text>
+        <rect x="160" y="10" width="210" height="56" style="fill:var(--info)" class="stroke-ink" stroke-width="4"/>
+        <text x="265" y="46" text-anchor="middle" font-size="20" font-weight="900" class="on-color">Windows</text>
+        <rect x="380" y="10" width="210" height="56" style="fill:var(--m3)" class="stroke-ink" stroke-width="4"/>
+        <text x="485" y="46" text-anchor="middle" font-size="20" font-weight="900" class="on-color">macOS</text>
+        <rect x="10" y="80" width="140" height="56" style="fill:var(--m1)" class="stroke-ink" stroke-width="4"/>
+        <text x="80" y="116" text-anchor="middle" font-size="22" font-weight="900" class="on-color">路徑</text>
+        <rect x="160" y="80" width="210" height="56" class="fill-surface stroke-ink" stroke-width="4"/>
+        <text x="265" y="116" text-anchor="middle" font-size="20" class="mono">C:\\Users\\you</text>
+        <rect x="380" y="80" width="210" height="56" class="fill-surface stroke-ink" stroke-width="4"/>
+        <text x="485" y="116" text-anchor="middle" font-size="20" class="mono">/Users/you</text>
+        <rect x="10" y="150" width="140" height="56" style="fill:var(--m2)" class="stroke-ink" stroke-width="4"/>
+        <text x="80" y="186" text-anchor="middle" font-size="22" font-weight="900" class="on-color">換行</text>
+        <rect x="160" y="150" width="210" height="56" class="fill-surface stroke-ink" stroke-width="4"/>
+        <text x="265" y="186" text-anchor="middle" font-size="20" class="mono">CRLF \\r\\n</text>
+        <rect x="380" y="150" width="210" height="56" class="fill-surface stroke-ink" stroke-width="4"/>
+        <text x="485" y="186" text-anchor="middle" font-size="20" class="mono">LF \\n</text>
+        <rect x="10" y="220" width="140" height="56" style="fill:var(--m4)" class="stroke-ink" stroke-width="4"/>
+        <text x="80" y="256" text-anchor="middle" font-size="22" font-weight="900" class="on-color">編碼</text>
+        <rect x="160" y="220" width="210" height="56" class="fill-surface stroke-ink" stroke-width="4"/>
+        <text x="265" y="256" text-anchor="middle" font-size="20">舊程式：cp950</text>
+        <rect x="380" y="220" width="210" height="56" class="fill-surface stroke-ink" stroke-width="4"/>
+        <text x="485" y="256" text-anchor="middle" font-size="20">UTF-8</text>
+      </svg>`,
+      caption: '跨平台最安全的做法：路徑交給語言去組，換行統一 LF（`.ps1`、`.bat` 可例外），編碼統一 UTF-8。',
+    },
+    define: [
+      { term: '編碼', en: 'character encoding', def: '文字和位元組之間的對照規則；用錯規則讀就是亂碼。', example: '「中」：UTF-8 是 E4 B8 AD，Big5 是 A4 A4。' },
+      { term: '換行字元', en: 'line ending', def: '每行結尾看不見的字元：Windows 慣用 CR LF，macOS 與 Linux 用 LF。', example: '`\\r\\n` 與 `\\n`。' },
+      { term: 'BOM', en: 'byte order mark', def: '放在檔案最前面、宣告「這是 UTF-8」的 3 個位元組 `EF BB BF`。有的程式需要它，有的程式會被它弄壞。', example: 'Windows PowerShell 5.1 靠它認出 UTF-8。' },
+    ],
+    examples: {
+      blocks: [
+        { type: 'heading', id: 'm1-paths', text: '路徑：交給語言組，不要自己拼' },
+        { type: 'tabs', label: '組路徑', tabs: [
+          { label: 'PowerShell', blocks: [{ type: 'code', lang: 'powershell', title: 'Join-Path', code: '# Join-Path 會用該系統的分隔符號；PowerShell 7 可以一次接多段\n$report = Join-Path $HOME \'Documents\' \'report.csv\'\nTest-Path $report' }] },
+          { label: 'bash／zsh', blocks: [{ type: 'code', lang: 'bash', title: '$HOME', code: '# 家目錄用 $HOME，不要寫死 /Users/名字\nreport="$HOME/Documents/report.csv"\n[ -f "$report" ] && echo "找到了"' }] },
+          { label: 'Python', blocks: [{ type: 'code', lang: 'python', title: 'pathlib', code: 'from pathlib import Path\n\nreport = Path.home() / "Documents" / "report.csv"   # 自動用對的分隔符號\nprint(report, report.exists())' }] },
+        ] },
+        { type: 'table', caption: '路徑的差異', head: ['項目', 'Windows', 'macOS'], rows: [
+          ['分隔符號', '`\\`（多數情況也接受 `/`）', '`/`'],
+          ['家目錄', '`$HOME`、`$env:USERPROFILE`', '`$HOME`、`~`'],
+          ['大小寫', '預設不分', '預設不分（APFS）；Linux 伺服器會分'],
+          ['空白', '整段路徑加引號', '整段路徑加引號'],
+        ] },
+        { type: 'heading', id: 'm1-eol', text: '換行：CRLF 與 LF' },
+        'Windows 的文字檔每行結尾是兩個字元 CR LF（`\\r\\n`），macOS 與 Linux 只有 LF（`\\n`）。在 Windows 上存過的 bash 腳本拿到 Mac 跑，每行最後多了一個看不見的 `\\r`，就會出現這種錯誤：',
+        { type: 'code', lang: 'text', title: 'CRLF 的 .sh 在 macOS 執行', code: "./deploy.sh: line 3: $'\\r': command not found\n./deploy.sh: line 4: cd: $'build\\r': No such file or directory" },
+        { type: 'svg', svg: `<svg viewBox="0 0 600 260" role="img" aria-label="同一行 ls 的位元組：macOS 存成 l、s、LF 三個位元組，bash 讀到 ls；Windows 存成 l、s、CR、LF 四個位元組，bash 讀到的指令是 ls 加上看不見的 CR，所以找不到指令">
+          <text x="10" y="34" font-size="20" font-weight="900">macOS（LF）</text>
+          <rect x="10" y="50" width="70" height="72" style="fill:var(--m1)" class="stroke-ink" stroke-width="4"/>
+          <text x="45" y="80" text-anchor="middle" font-size="20" font-weight="900" class="on-color">l</text>
+          <text x="45" y="108" text-anchor="middle" font-size="18" class="on-color mono">6C</text>
+          <rect x="90" y="50" width="70" height="72" style="fill:var(--m1)" class="stroke-ink" stroke-width="4"/>
+          <text x="125" y="80" text-anchor="middle" font-size="20" font-weight="900" class="on-color">s</text>
+          <text x="125" y="108" text-anchor="middle" font-size="18" class="on-color mono">73</text>
+          <rect x="170" y="50" width="70" height="72" style="fill:var(--m2)" class="stroke-ink" stroke-width="4"/>
+          <text x="205" y="80" text-anchor="middle" font-size="20" font-weight="900" class="on-color">LF</text>
+          <text x="205" y="108" text-anchor="middle" font-size="18" class="on-color mono">0A</text>
+          <text x="345" y="92" font-size="20">bash 讀到 ls</text>
+          <text x="10" y="158" font-size="20" font-weight="900">Windows（CRLF）</text>
+          <rect x="10" y="174" width="70" height="72" style="fill:var(--m1)" class="stroke-ink" stroke-width="4"/>
+          <text x="45" y="204" text-anchor="middle" font-size="20" font-weight="900" class="on-color">l</text>
+          <text x="45" y="232" text-anchor="middle" font-size="18" class="on-color mono">6C</text>
+          <rect x="90" y="174" width="70" height="72" style="fill:var(--m1)" class="stroke-ink" stroke-width="4"/>
+          <text x="125" y="204" text-anchor="middle" font-size="20" font-weight="900" class="on-color">s</text>
+          <text x="125" y="232" text-anchor="middle" font-size="18" class="on-color mono">73</text>
+          <rect x="170" y="174" width="70" height="72" style="fill:var(--danger)" class="stroke-ink" stroke-width="4"/>
+          <text x="205" y="204" text-anchor="middle" font-size="20" font-weight="900" class="on-color">CR</text>
+          <text x="205" y="232" text-anchor="middle" font-size="18" class="on-color mono">0D</text>
+          <rect x="250" y="174" width="70" height="72" style="fill:var(--m2)" class="stroke-ink" stroke-width="4"/>
+          <text x="285" y="204" text-anchor="middle" font-size="20" font-weight="900" class="on-color">LF</text>
+          <text x="285" y="232" text-anchor="middle" font-size="18" class="on-color mono">0A</text>
+          <text x="345" y="216" font-size="20">bash 讀到 ls\\r（錯）</text>
+        </svg>`, caption: '差別只有一個位元組 0D，畫面上完全看不出來；bash 把它當成指令名稱的一部分。' },
+        '最穩的解法是讓 Git 決定每種檔案的換行，寫在專案根目錄的 `.gitattributes`。檔案進版本庫時統一存成 LF，取出時再依規則轉換，兩台電腦拿到的就一定一樣。',
+        { type: 'code', lang: 'text', title: '.gitattributes', code: '# 文字檔進版本庫時統一成 LF，取出時依規則轉換\n* text=auto\n*.sh   text eol=lf\n*.ps1  text eol=crlf\n*.bat  text eol=crlf\n*.png  -text' },
+        '`.sh` 一定要 LF；PowerShell 兩種換行都能讀，設成 CRLF 是配合 Windows 的慣例。專案已經有檔案時，加完 `.gitattributes` 再跑一次 `git add --renormalize .`，讓既有的檔案也套用新規則。',
+        { type: 'heading', id: 'm1-encoding', text: '編碼：亂碼是怎麼來的' },
+        '電腦存的不是字，是位元組。[[編碼]]就是「字 ↔ 位元組」的對照表：同一個「中」字，UTF-8 存成 3 個位元組，繁中 Windows 的舊編碼 cp950（Big5 的延伸）存成 2 個；用錯的表去讀，就是亂碼。',
+        '下面輸入一段文字，切換換行與 BOM，看實際存進檔案的位元組，以及不同程式讀到它的結果。「用 Big5 讀」那一欄，是瀏覽器真的把這些 UTF-8 位元組當 Big5 解碼出來的樣子。',
+        { type: 'widget', name: 'm1bytes', props: { sample: 'echo 你好\nls' } },
+        { type: 'table', caption: '誰怎麼讀「沒有 BOM 的 UTF-8」、寫檔預設是什麼', head: ['程式', '讀沒有 BOM 的 UTF-8', '寫檔的預設'], rows: [
+          ['Windows PowerShell 5.1', '當成 ANSI（繁中系統是 cp950），中文變亂碼', '`>`、`Out-File` 寫 UTF-16LE；`Set-Content` 寫 ANSI'],
+          ['PowerShell 7', '正確', 'UTF-8，沒有 BOM'],
+          ['Python 3.15 起', '正確（UTF-8 成為預設編碼）', 'UTF-8'],
+          ['Python 3.14 以前（Windows）', '`open()` 沒指定時用系統編碼，可能讀錯', '依系統編碼'],
+          ['bash、zsh（macOS）', '正確', 'UTF-8'],
+        ] },
+        '實務規則：檔案一律存 UTF-8；要給 Windows PowerShell 5.1 執行、又含中文的 `.ps1`，存成 UTF-8 with BOM。Python 程式碼裡的 `open()` 永遠寫 `encoding="utf-8"`，不管哪一版行為都一樣。',
+        { type: 'heading', id: 'm1-deep-bom', text: '深入：BOM 的兩難，和這些差異從哪裡來' },
+        '[[BOM]] 是放在檔案最前面的 3 個位元組（`EF BB BF`），像貼在信封上的「本信使用 UTF-8」。Windows PowerShell 5.1 需要它才認得 UTF-8；但 bash 會把它當成第一行的內容，`#!/usr/bin/env bash` 前面多了 3 個位元組，shebang 就失效。所以 BOM 只加在要給 5.1 跑的 `.ps1`，其他檔案都不加。',
+        '編碼的麻煩來自歷史：UTF-8 普及之前，每個語言區各有一套編碼，繁中是 Big5 系的 cp950，簡中是 GBK，日文是 Shift_JIS。Windows 為了相容舊程式保留了這些預設，而 PowerShell 7 與 Python 3.15 都已改成預設 UTF-8，整個生態正在往同一個方向收斂。',
+        'CRLF 也是歷史：打字機換行要兩個動作，先把滑架推回行首（CR，carriage return），再把紙往上捲一行（LF，line feed）。Windows 沿用了兩個字元，Unix 只留一個；兩邊都沒有錯，只是約定不同，所以解法是「在專案裡寫明約定」。',
+      ],
+    },
+    mistakes: [
+      { wrong: '在腳本裡寫死 `C:\\Users\\amy\\Documents`。', why: '換電腦、換帳號就找不到；macOS 根本沒有 C 槽。', right: '用 `$HOME` 搭配 `Join-Path` 或 `pathlib` 組路徑。' },
+      { wrong: '把 Windows 上編輯過的 `.sh` 直接拿到 Mac 執行。', why: "每行多了 `\\r`，出現 `$'\\r': command not found`。", right: '`.gitattributes` 設 `*.sh text eol=lf`；已經壞掉的檔案，用編輯器把行尾改成 LF。' },
+      { wrong: '在 Windows PowerShell 5.1 用 `>` 存 CSV，再交給別的程式讀。', why: '5.1 的 `>` 寫出 UTF-16LE，很多工具讀不懂。', right: '明確指定：`Export-Csv -Encoding utf8` 或 `Out-File -Encoding utf8`；能用 PowerShell 7 就用 7。' },
+    ],
+    practice: [
+      { level: '深入思考', type: 'reveal', q: ['同事在 Windows（Python 3.13）上讀你給的 CSV，中文全變成亂碼；同一支程式在你的 Mac 上正常。你的 CSV 是 UTF-8。問題出在哪一端、該改哪裡？叫他升級到 3.15 算是解決了嗎？'], answer: [
+        '他的程式大概寫了 `open("data.csv")` 而沒有指定編碼。3.14 以前的 Windows 會用系統編碼（繁中是 cp950）去讀，UTF-8 的位元組就被讀成亂碼；你的 Mac 系統編碼本來就是 UTF-8，所以看不出問題。',
+        '升級到 3.15 會讓預設變成 UTF-8，這一次確實會好；但只要還有人用舊版，問題就會回來。根本的修法是在程式碼裡寫明 `encoding="utf-8"`，如果 CSV 可能是 Excel 存的「UTF-8 with BOM」，改用 `"utf-8-sig"`。跨平台的通則是：不要依賴預設值。',
+      ] },
+    ],
+    keypoints: [
+      '路徑交給語言組：Join-Path、pathlib、$HOME。',
+      '.sh 一定是 LF；用 .gitattributes 固定每種檔案的換行。',
+      '檔案一律 UTF-8；只有給 PowerShell 5.1 的中文 .ps1 才加 BOM。',
+    ],
+    sources: ['m1-ps-joinpath', 'm1-gitattributes', 'm1-ps-encoding', 'm1-pep686', 'm1-py315'],
+  },
+});
+</script>

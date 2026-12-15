@@ -1,0 +1,550 @@
+<script>
+/* ==========================================================================
+   模組 7：上線前後：設定、日誌、安全清單
+   ========================================================================== */
+defineTerms({
+  '環境變數': { en: 'environment variable', def: '作業系統交給程式的「名稱＝值」設定，程式啟動時從外面讀進來。同一份程式碼換一組環境變數，就能在開發機、測試、正式環境各自運作；密鑰也放在這裡，不寫進程式碼。', example: '`PORT=8080`、`DATABASE_PATH=/data/app.db`', lesson: '7-1' },
+  '結構化日誌': { en: 'structured logging', def: '每一行日誌都是固定欄位的資料（通常是一行 JSON），而不是一句自由格式的文字。欄位固定，就能用程式篩選、統計、串接。', example: '`{"time":"…","level":"info","msg":"request","requestId":"a1f3","status":201}`', lesson: '7-2' },
+  'request id': { en: 'request ID', def: '伺服器替每個進來的請求配一個唯一編號，寫進這個請求的每一行日誌，也放進回應標頭。出事時用這個編號就能撈出同一個請求的全部紀錄。', example: '`X-Request-Id: 89b9dc84-d458-41a5-aac7-1705d812d395`', lesson: '7-2' },
+  'CORS': { en: 'Cross-Origin Resource Sharing，跨來源資源共用', def: '瀏覽器的規則：網頁上的 JavaScript 要讀「另一個來源」的回應，必須由那個伺服器用回應標頭明確同意。它由瀏覽器執行，不是伺服器的存取控制。', example: '`Access-Control-Allow-Origin: https://app.example.com`', lesson: '7-3' },
+  '安全標頭': { en: 'security headers', def: '伺服器在回應裡加上的一組 HTTP 標頭，請瀏覽器啟用額外的保護，例如只走 HTTPS、不准別的網站用 iframe 嵌入、不要猜測內容型別。', example: '`X-Content-Type-Options: nosniff`', lesson: '7-3' },
+});
+
+defineSources({
+  'm7-node-envfile': { title: 'Node.js 文件：--env-file 與 --env-file-if-exists（環境變數優先於檔案）', url: 'https://nodejs.org/api/cli.html#--env-filefile' },
+  'm7-node-ts': { title: 'Node.js 文件：Modules: TypeScript（型別剝除自 v22.18.0、v23.6.0 起預設開啟）', url: 'https://nodejs.org/api/typescript.html' },
+  'm7-node-release': { title: 'Node.js Release Working Group：Release schedule（26.x 為 Active LTS）', url: 'https://github.com/nodejs/release#release-schedule' },
+  'm7-12f-config': { title: 'The Twelve-Factor App：III. Config', url: 'https://12factor.net/config' },
+  'm7-12f-logs': { title: 'The Twelve-Factor App：XI. Logs', url: 'https://12factor.net/logs' },
+  'm7-zod-coerce': { title: 'Zod 文件：Coercion（z.coerce）', url: 'https://zod.dev/api#coercion' },
+  'm7-hono-reqid': { title: 'Hono 文件：Request ID Middleware', url: 'https://hono.dev/docs/middleware/builtin/request-id' },
+  'm7-owasp-logging': { title: 'OWASP Cheat Sheet：Logging（不該記錄的資料、日誌注入）', url: 'https://cheatsheetseries.owasp.org/cheatsheets/Logging_Cheat_Sheet.html' },
+  'm7-w3c-trace': { title: 'W3C：Trace Context（traceparent 標頭）', url: 'https://www.w3.org/TR/trace-context/' },
+  'm7-owasp-api': { title: 'OWASP API Security Top 10 2023（目前最新版）', url: 'https://owasp.org/API-Security/editions/2023/en/0x11-t10/' },
+  'm7-mdn-cors': { title: 'MDN：Cross-Origin Resource Sharing (CORS)', url: 'https://developer.mozilla.org/en-US/docs/Web/HTTP/Guides/CORS' },
+  'm7-mdn-cors-cred': { title: 'MDN：CORSNotSupportingCredentials（* 不能搭配 credentials）', url: 'https://developer.mozilla.org/en-US/docs/Web/HTTP/Guides/CORS/Errors/CORSNotSupportingCredentials' },
+  'm7-hono-cors': { title: 'Hono 文件：CORS Middleware', url: 'https://hono.dev/docs/middleware/builtin/cors' },
+  'm7-hono-secure': { title: 'Hono 文件：Secure Headers Middleware（預設標頭）', url: 'https://hono.dev/docs/middleware/builtin/secure-headers' },
+  'm7-hono-body': { title: 'Hono 文件：Body Limit Middleware', url: 'https://hono.dev/docs/middleware/builtin/body-limit' },
+  'm7-owasp-rest': { title: 'OWASP Cheat Sheet：REST Security（API 回應的安全標頭、CORS）', url: 'https://cheatsheetseries.owasp.org/cheatsheets/REST_Security_Cheat_Sheet.html' },
+  'm7-owasp-ssrf': { title: 'OWASP Cheat Sheet：Server-Side Request Forgery Prevention', url: 'https://cheatsheetseries.owasp.org/cheatsheets/Server_Side_Request_Forgery_Prevention_Cheat_Sheet.html' },
+});
+
+/* 圖用的小工具：方框、箭頭 */
+function m7Box(x, y, w, h, color, title, sub) {
+  const look = color ? `style="fill:var(--${color})" class="stroke-ink"` : 'class="fill-surface stroke-ink"';
+  const ink = color ? ' class="on-color"' : '';
+  const ty = sub ? y + h / 2 - 4 : y + h / 2 + 7;
+  return `<rect x="${x}" y="${y}" width="${w}" height="${h}" ${look} stroke-width="3"/>`
+    + `<text x="${x + w / 2}" y="${ty}" text-anchor="middle" font-size="19" font-weight="900"${ink}>${title}</text>`
+    + (sub ? `<text x="${x + w / 2}" y="${y + h / 2 + 20}" text-anchor="middle" font-size="18"${ink}>${sub}</text>` : '');
+}
+function m7Marker(id) {
+  return `<defs><marker id="${id}" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" class="fill-ink"/></marker></defs>`;
+}
+function m7Line(d, id) { return `<path d="${d}" class="stroke-ink" stroke-width="3" fill="none" marker-end="url(#${id})"/>`; }
+
+const M7_CONFIG_TS = `import { z } from 'zod';
+
+const EnvSchema = z.object({
+  NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
+  PORT: z.coerce.number().int().min(1).max(65535).default(3000),
+  DATABASE_PATH: z.string().min(1),
+  SESSION_SECRET: z.string().min(32, '至少要 32 個字元'),
+  CORS_ORIGINS: z.string().default('http://localhost:5173')
+    .transform((s) => s.split(',').map((o) => o.trim()).filter(Boolean)),
+  LOG_LEVEL: z.enum(['debug', 'info', 'warn', 'error']).default('info'),
+});
+
+export type Config = z.infer<typeof EnvSchema>;
+
+function loadConfig(): Config {
+  const result = EnvSchema.safeParse(process.env);
+  if (result.success) return result.data;
+  console.error('設定錯誤，伺服器不啟動：');
+  for (const issue of result.error.issues) {
+    console.error(\`  - \${issue.path.join('.')}：\${issue.message}\`);
+  }
+  process.exit(1);
+}
+
+export const config = loadConfig();
+`;
+
+const M7_SERVER_TS = `import { serve } from '@hono/node-server';
+import { Hono } from 'hono';
+import { config } from './config.ts';
+
+const app = new Hono();
+app.get('/api/v1/health', (c) => c.json({ status: 'ok' }));
+
+serve({ fetch: app.fetch, port: config.PORT }, (info) => {
+  console.log(\`listening on http://localhost:\${info.port}（\${config.NODE_ENV}）\`);
+});
+`;
+
+const M7_ENV_EXAMPLE = `# 複製成 .env 再填真值；.env 列在 .gitignore，不進 git
+NODE_ENV=development
+PORT=3000
+DATABASE_PATH=./data/app.db
+SESSION_SECRET=換成至少32個字元的隨機字串
+CORS_ORIGINS=http://localhost:5173
+LOG_LEVEL=info
+`;
+
+const M7_LOGGER_TS = `type Level = 'debug' | 'info' | 'warn' | 'error';
+const LEVEL_RANK: Record<Level, number> = { debug: 10, info: 20, warn: 30, error: 40 };
+const SECRET_KEYS = /pass(word)?|token|secret|authorization|cookie|api[-_]?key/i;
+const MASK = '[REDACTED]';
+
+/** 遞迴遮蔽敏感欄位 */
+function redact(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(redact);
+  if (value === null || typeof value !== 'object') return value;
+  return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, SECRET_KEYS.test(k) ? MASK : redact(v)]));
+}
+
+export function createLogger(minLevel: Level) {
+  function write(level: Level, msg: string, fields: Record<string, unknown> = {}): void {
+    if (LEVEL_RANK[level] < LEVEL_RANK[minLevel]) return;
+    const line = { time: new Date().toISOString(), level, msg, ...(redact(fields) as object) };
+    process.stdout.write(JSON.stringify(line) + '\\n');
+  }
+  return {
+    debug: (msg: string, f?: Record<string, unknown>) => write('debug', msg, f),
+    info: (msg: string, f?: Record<string, unknown>) => write('info', msg, f),
+    warn: (msg: string, f?: Record<string, unknown>) => write('warn', msg, f),
+    error: (msg: string, f?: Record<string, unknown>) => write('error', msg, f),
+  };
+}
+`;
+
+const M7_APP_LOG_TS = `import { serve } from '@hono/node-server';
+import { Hono } from 'hono';
+import { requestId, type RequestIdVariables } from 'hono/request-id';
+import { config } from './config.ts';
+import { createLogger } from './logger.ts';
+
+const log = createLogger(config.LOG_LEVEL);
+const app = new Hono<{ Variables: RequestIdVariables }>();
+
+app.use(requestId());
+
+// 每個請求結束時記一行
+app.use(async (c, next) => {
+  const start = performance.now();
+  await next();
+  log.info('request', {
+    requestId: c.get('requestId'),
+    method: c.req.method,
+    path: c.req.path,
+    status: c.res.status,
+    ms: Math.round(performance.now() - start),
+  });
+});
+
+app.post('/api/v1/sessions', async (c) => {
+  const body = await c.req.json();
+  log.debug('login attempt', { requestId: c.get('requestId'), body });
+  return c.json({ ok: true }, 201);
+});
+
+app.get('/api/v1/reports/:id', (c) => {
+  throw new Error(\`report \${c.req.param('id')} 的範本不存在\`);
+});
+
+app.onError((err, c) => {
+  const id = c.get('requestId');
+  log.error('unhandled error', { requestId: id, path: c.req.path, err: err.message, stack: err.stack });
+  return c.json({ error: { code: 'INTERNAL_ERROR', message: '伺服器發生錯誤，請附上 requestId 回報', details: [], requestId: id } }, 500);
+});
+
+serve({ fetch: app.fetch, port: config.PORT }, (info) => {
+  log.info('server started', { port: info.port, env: config.NODE_ENV });
+});
+`;
+
+const M7_LOG_OUT = `{"time":"2026-12-04T11:03:49.703Z","level":"info","msg":"server started","port":3000,"env":"development"}
+{"time":"2026-12-04T11:03:51.064Z","level":"debug","msg":"login attempt","requestId":"req-7f3a","body":{"email":"ming@example.com","password":"[REDACTED]"}}
+{"time":"2026-12-04T11:03:51.064Z","level":"info","msg":"request","requestId":"req-7f3a","method":"POST","path":"/api/v1/sessions","status":201,"ms":2}
+{"time":"2026-12-04T11:03:51.095Z","level":"error","msg":"unhandled error","requestId":"89b9dc84-d458-41a5-aac7-1705d812d395","path":"/api/v1/reports/9","err":"report 9 的範本不存在","stack":"Error: report 9 的範本不存在\\n    at file:///…/src/app.ts:32:9\\n    …"}
+{"time":"2026-12-04T11:03:51.096Z","level":"info","msg":"request","requestId":"89b9dc84-d458-41a5-aac7-1705d812d395","method":"GET","path":"/api/v1/reports/9","status":500,"ms":1}`;
+
+const M7_SECURE_TS = `import { serve } from '@hono/node-server';
+import { Hono } from 'hono';
+import { bodyLimit } from 'hono/body-limit';
+import { cors } from 'hono/cors';
+import { secureHeaders } from 'hono/secure-headers';
+import { config } from './config.ts';
+
+const MAX_BODY_BYTES = 100 * 1024;
+const app = new Hono();
+
+app.use(secureHeaders());
+app.use('/api/*', cors({
+  origin: config.CORS_ORIGINS,          // 只列出自己的前端，不用 '*'
+  credentials: true,                    // 允許帶 cookie
+  allowMethods: ['GET', 'POST', 'PATCH', 'DELETE'],
+  allowHeaders: ['Content-Type', 'X-Request-Id'],
+  maxAge: 600,
+}));
+app.use('/api/*', bodyLimit({
+  maxSize: MAX_BODY_BYTES,
+  onError: (c) => c.json({ error: { code: 'PAYLOAD_TOO_LARGE', message: \`body 超過 \${MAX_BODY_BYTES} bytes\`, details: [] } }, 413),
+}));
+
+app.get('/api/v1/orders', (c) => c.json({ items: [], nextCursor: null }));
+app.patch('/api/v1/orders/:id', (c) => c.json({ id: Number(c.req.param('id')) }));
+
+serve({ fetch: app.fetch, port: config.PORT }, (info) => {
+  console.log(\`listening on http://localhost:\${info.port}\`);
+});
+`;
+
+const M7_OWASP_ROWS = [
+  ['API1 Broken Object Level Authorization', '換個 id 就讀到別人的資料', '4-3：每次查資料都帶上「屬於誰」'],
+  ['API2 Broken Authentication', '登入、token 處理有漏洞', '4-1、4-2：密碼雜湊、session 與 JWT 的取捨'],
+  ['API3 Broken Object Property Level Authorization', '回傳或允許修改不該碰的欄位', '3-1：schema 只收允許的欄位；回應只挑要給的欄位'],
+  ['API4 Unrestricted Resource Consumption', '沒有上限，被灌爆或帳單爆掉', '2-2：limit 上限 100；5-3：速率限制；本課：body 大小上限'],
+  ['API5 Broken Function Level Authorization', '一般使用者呼叫到管理員功能', '4-3：角色檢查放在每個管理端點'],
+  ['API6 Unrestricted Access to Sensitive Business Flows', '搶票、灌假帳號這類自動化濫用', '5-3：依使用者與動作限流'],
+  ['API7 Server Side Request Forgery', '伺服器替攻擊者去抓內網網址', '本課：使用者給的網址先過白名單'],
+  ['API8 Security Misconfiguration', 'CORS 全開、少了安全標頭、錯誤訊息洩漏', '本課：CORS、安全標頭；7-1：正式環境設定'],
+  ['API9 Improper Inventory Management', '忘記下架的舊版本、測試端點', '2-3：版本與下架；6-2：OpenAPI 清單'],
+  ['API10 Unsafe Consumption of APIs', '太相信第三方 API 回傳的資料', '5-1：驗 Webhook 簽章；3-1：第三方資料一樣要驗證'],
+];
+
+defineLessons({
+  '7-1': {
+    goals: [
+      '說出設定為什麼放在環境變數，而不是寫進程式碼',
+      '用 zod 在啟動時驗證所有環境變數，缺少或錯誤就印出原因並以 exit code 1 結束',
+      '在 Windows 與 macOS 設定、查看、清除環境變數，並用 .env.example 交接',
+    ],
+    analogy: {
+      text: ['飛機起飛前，機長會照檢查表逐項確認：油量、襟翼、儀表。任何一項不對就不起飛，在地面修好；沒人會想在三萬英尺高空才發現油沒加滿。', '伺服器也一樣：資料庫路徑、密鑰、允許的網域這些[[環境變數]]，在啟動那一刻全部檢查一次。缺了就拒絕啟動，而不是等到半夜第一個使用者登入時才爆炸。'],
+      limit: ['飛機的檢查表是人在看；伺服器的檢查要寫成程式，而且只能檢查「格式對不對」，例如密鑰夠不夠長，檢查不了「密鑰是不是被偷了」。'],
+    },
+    model: {
+      svg: `<svg viewBox="0 0 560 320" role="img" aria-label="同一份程式碼，從三個環境拿到不同的環境變數：開發機的 .env 檔、測試環境、正式環境的平台設定。三者都先經過啟動檢查，通過就啟動伺服器，失敗就印出原因並以 exit code 1 結束">
+        ${m7Marker('m7a1')}
+        ${m7Box(10, 20, 150, 64, 'm0', '開發機', '.env 檔')}
+        ${m7Box(10, 128, 150, 64, 'm2', '測試環境', 'CI 設定')}
+        ${m7Box(10, 236, 150, 64, 'm5', '正式環境', '平台設定')}
+        ${m7Box(210, 110, 150, 100, '', '啟動檢查', 'zod schema')}
+        ${m7Box(410, 40, 140, 80, 'm3', '啟動', 'config 型別正確')}
+        ${m7Box(410, 200, 140, 80, 'm7', 'exit 1', '印出哪裡錯')}
+        ${m7Line('M160 52 L208 132', 'm7a1')}${m7Line('M160 160 H208', 'm7a1')}${m7Line('M160 268 L208 188', 'm7a1')}
+        ${m7Line('M360 140 L408 92', 'm7a1')}${m7Line('M360 180 L408 228', 'm7a1')}
+        <text x="400" y="146" text-anchor="end" font-size="18">通過</text>
+        <text x="400" y="186" text-anchor="end" font-size="18">失敗</text>
+      </svg>`,
+      caption: '程式碼只有一份；不同環境的差異全部從外面注入，而且只在入口驗證一次。',
+    },
+    define: [
+      { term: '環境變數', en: 'environment variable', def: '作業系統交給程式的「名稱＝值」設定，啟動時從外面讀進來。', example: '`PORT=8080`' },
+    ],
+    examples: {
+      blocks: [
+        '後端程式碼會跑在好幾個地方：你的筆電、自動測試、正式主機。三個地方的資料庫位置、密鑰、允許的前端網址都不一樣，但程式碼必須是同一份。把會變的東西抽成[[環境變數]]，就能「一份程式碼，多份設定」。',
+        { type: 'table', head: ['放在哪', '例子', '為什麼'], rows: [
+          ['環境變數', '資料庫路徑、密鑰、允許的網域、埠號、日誌等級', '每個環境不同，或是不能進 git 的秘密'],
+          ['程式碼裡的常數', '清單上限 100、密碼最短 12 字', '每個環境都一樣，改了要經過 code review'],
+          ['資料庫', '使用者可以自己改的偏好、功能開關', '執行中會變動，需要介面管理'],
+        ], caption: '判斷規則：換環境就要改的、或是秘密，放環境變數。' },
+        { type: 'heading', id: 'worked', text: '完整範例：config.ts，啟動時驗證全部設定' },
+        '情境：[[Hono]] 伺服器需要六個設定。我們用 [[zod]]（見 3-1）寫一個 schema 一次驗證 `process.env`，任何一項不對就印出全部原因，然後 `process.exit(1)` 結束。其他檔案只 import `config`，不再直接碰 `process.env`。',
+        { type: 'code', lang: 'typescript', title: 'src/config.ts', code: M7_CONFIG_TS },
+        { type: 'code', lang: 'typescript', title: 'src/server.ts', code: M7_SERVER_TS },
+        { type: 'code', lang: 'bash', title: '.env.example（進 git，給下一個人照抄）', code: M7_ENV_EXAMPLE },
+        '三個細節：`z.coerce.number()` 把字串 `"3000"` 轉成數字，環境變數永遠是字串；`.default()` 只給「每個環境都安全」的值，密鑰與資料庫路徑沒有預設值，逼你一定要設；`safeParse` 一次收集所有錯誤，不會修一個、跑一次、再發現下一個。',
+        { type: 'widget', name: 'term', props: { shell: 'zsh', title: '實際執行（Node.js 26 直接執行 .ts）', cwd: '~/shop-api', steps: [
+          { cmd: 'node src/server.ts', out: '設定錯誤，伺服器不啟動：\n  - DATABASE_PATH：Invalid input: expected string, received undefined\n  - SESSION_SECRET：Invalid input: expected string, received undefined', err: true, note: '什麼都沒設：一次列出兩個缺少的變數；有預設值的不算錯。' },
+          { cmd: 'echo $?', out: '1', note: 'exit code 1：部署平台與 CI 看到非 0 就知道啟動失敗。' },
+          { cmd: 'DATABASE_PATH=./app.db SESSION_SECRET=short PORT=abc node src/server.ts', out: '設定錯誤，伺服器不啟動：\n  - PORT：Invalid input: expected number, received NaN\n  - SESSION_SECRET：至少要 32 個字元', err: true, note: '值錯了也擋：`abc` 轉不成數字，密鑰太短。' },
+          { cmd: 'node --env-file=.env src/server.ts', out: 'listening on http://localhost:3000（development）', note: '從 `.env` 讀進全部設定，通過檢查。' },
+          { cmd: 'curl -s localhost:3000/api/v1/health', out: '{"status":"ok"}', note: '另開一個終端機確認伺服器有回應。' },
+          { cmd: 'PORT=4000 node --env-file=.env src/server.ts', out: 'listening on http://localhost:4000（development）', note: '指令前的 `PORT=4000` 蓋過了 `.env` 的 3000。' },
+        ] } },
+        '最後一段可以看到：`PORT=4000` 寫在指令前面，蓋過了 `.env` 裡的 3000。Node.js 的規則是已經存在的環境變數優先，檔案只補上沒設的。這讓正式環境的平台設定永遠贏過任何意外留下的檔案。',
+        { type: 'svg', svg: `<svg viewBox="0 0 560 300" role="img" aria-label="兩種讀設定的時機比較。啟動時檢查：部署、啟動失敗並印出原因、修好重新部署，使用者沒碰到壞版本。用到才讀：部署、啟動成功、凌晨第一個人登入時才發生 500 錯誤">
+          ${m7Marker('m7a2')}
+          <text x="10" y="28" font-size="18" font-weight="900">啟動時檢查：問題在部署當下出現</text>
+          ${m7Box(10, 42, 160, 76, '', '部署', '14:00')}
+          ${m7Box(200, 42, 160, 76, 'm7', '啟動失敗', '印出原因')}
+          ${m7Box(390, 42, 160, 76, 'm3', '修好再部署', '使用者無感')}
+          ${m7Line('M170 80 H198', 'm7a2')}${m7Line('M360 80 H388', 'm7a2')}
+          <text x="10" y="178" font-size="18" font-weight="900">用到才讀：問題在使用者面前出現</text>
+          ${m7Box(10, 192, 160, 76, '', '部署', '14:00')}
+          ${m7Box(200, 192, 160, 76, 'm3', '啟動成功', '看起來沒事')}
+          ${m7Box(390, 192, 160, 76, 'm7', '凌晨登入', '500 錯誤')}
+          ${m7Line('M170 230 H198', 'm7a2')}${m7Line('M360 230 H388', 'm7a2')}
+        </svg>`, caption: '快速失敗（fail fast）：越早發現，修的人越少、受影響的人越少。' },
+        '下面的模擬器可以把每個變數切成「設好了」「沒設定」「值錯了」，再比較兩種讀設定的時機。試試看：把 `SESSION_SECRET` 切成「值錯了」，再切到「用到才讀」。',
+        { type: 'widget', name: 'm7envboot', props: {
+          title: '同一組設定，兩種讀法',
+          command: 'node --env-file=.env src/server.ts',
+          vars: [
+            { name: 'NODE_ENV', ok: 'production', def: 'development', bad: 'prod', badMsg: 'Invalid option: expected one of "development"|"test"|"production"', usedAt: '程式比對 `NODE_ENV === \'production\'` 失敗，正式環境跑成開發模式，錯誤頁可能印出內部細節' },
+            { name: 'PORT', ok: '8080', def: '3000', usedAt: '' },
+            { name: 'DATABASE_PATH', ok: '/data/app.db', usedAt: '第一個需要查資料庫的請求才發現，回 500' },
+            { name: 'SESSION_SECRET', ok: '（43 個隨機字元）', bad: 'abc123', badMsg: '至少要 32 個字元', usedAt: '用太短的密鑰簽 session，能被暴力猜出；而且沒有任何錯誤訊息提醒你' },
+          ],
+        } },
+        { type: 'heading', id: 'os', text: '在 Windows 與 macOS 操作環境變數' },
+        { type: 'widget', name: 'rosetta', props: { tasks: [
+          { label: '臨時設定再啟動', pwsh: "$env:PORT = '4000'\nnode --env-file=.env src/server.ts", bash: 'PORT=4000 node --env-file=.env src/server.ts', cmd: 'set PORT=4000\nnode --env-file=.env src/server.ts', note: 'bash／zsh 寫在指令前面，只對這一個指令有效；PowerShell 與 cmd 的設定會留在這個終端機視窗，直到關掉或清除。' },
+          { label: '看目前的值', pwsh: '$env:PORT', bash: 'echo "$PORT"', cmd: 'echo %PORT%', note: '沒設定時 PowerShell 什麼都不印、bash 印出空行、cmd 會原樣印出 `%PORT%`。' },
+          { label: '清掉變數', pwsh: 'Remove-Item Env:PORT', bash: 'unset PORT', cmd: 'set PORT=', note: '只影響目前這個終端機視窗，不會改到系統設定。' },
+          { label: '產生隨機密鑰', pwsh: "node -e \"console.log(require('crypto').randomBytes(32).toString('base64url'))\"", bash: 'openssl rand -base64 32', cmd: "node -e \"console.log(require('crypto').randomBytes(32).toString('base64url'))\"", note: '32 bytes 的隨機值編碼後約 43 個字元，滿足 `min(32)`。不要自己想一串「看起來很亂」的字。' },
+        ] } },
+        { type: 'heading', id: 'deep', text: '深入：.env、秘密與「設定」的邊界' },
+        '`.env` 只是開發機上的便利做法，本身不是秘密管理。它列在 `.gitignore`，只把 `.env.example`（假值）放進 git；正式環境的秘密交給部署平台的設定或秘密管理服務，這部分留到《Docker 與部署》。秘密外洩後的處理見《自動化》8-1。',
+        '`--env-file` 從 Node.js 20.6 開始有，22.21 與 24.10 起不再標示實驗性；檔案不存在會報錯，想讓它可有可無就用 `--env-file-if-exists`（22.9 起）。直接執行 `.ts` 靠的是型別剝除，22.18 與 23.6 起預設開啟，只支援可以直接擦掉的型別語法，所以 import 要寫完整的 `.ts` 副檔名。',
+        { type: 'table', head: ['做法', '好處', '代價'], rows: [
+          ['啟動時用 schema 驗證（本課）', '一次列出全部錯誤；之後的程式拿到有型別的 config', '多一個檔案；新增變數要記得加進 schema'],
+          ['用到才讀 `process.env.X!`', '寫起來最快', '錯誤延後到執行中才出現；`!` 騙過型別檢查'],
+          ['設定檔（JSON、YAML）進 git', '設定有版本紀錄', '秘密不能放進去，最後還是要搭配環境變數'],
+        ] },
+        { type: 'timely', body: ['截至 2026-12-04：Node.js 26 是 Active LTS（2026-10-28 起），22 與 24 為 Maintenance LTS。本課程式碼用 hono 4.13、@hono/node-server 2.1、zod 4.6 實際跑過。'] },
+      ],
+    },
+    mistakes: [
+      { wrong: '把資料庫密碼、API 金鑰直接寫在程式碼裡，或把 `.env` commit 進 git。', why: 'git 歷史會永久留下秘密，任何拿到 repo 的人都能看到；換金鑰也要改程式碼。', right: '秘密只放環境變數；git 裡只放 `.env.example` 的假值，`.env` 列進 `.gitignore`。' },
+      { wrong: '在各個檔案到處寫 `process.env.SESSION_SECRET!`。', why: '`!` 只是叫 TypeScript 閉嘴，值不存在時拿到 `undefined`，錯誤延後到執行中才爆。', right: '集中在 `config.ts` 用 schema 驗證一次，其他地方只 import `config`。' },
+      { wrong: '替每個變數都加 `.default()`，包括資料庫路徑與密鑰。', why: '忘了設定也能啟動，正式環境默默用上開發用的值，例如連到測試資料庫。', right: '只有「每個環境都安全」的值給預設；秘密與外部位置沒有預設，缺了就拒絕啟動。' },
+    ],
+    practice: [
+      { level: '深入思考', type: 'reveal', q: ['團隊要加一個功能開關 `ENABLE_SIGNUP`，值是 `true` 或 `false`。有人寫了 `z.coerce.boolean()`。部署時平台設定成 `ENABLE_SIGNUP=false`，結果註冊功能仍然開著。為什麼？要怎麼改？'], answer: ['環境變數永遠是字串。`z.coerce.boolean()` 等於呼叫 JavaScript 的 `Boolean(值)`，而任何非空字串（包括 `"false"`）轉成布林都是 `true`。', '改法：明確列出允許的字串再轉換，例如 `z.enum([\'true\', \'false\']).default(\'false\').transform((v) => v === \'true\')`。這樣寫錯成 `False` 或 `no` 時會在啟動就失敗，而不是被默默當成 true。zod 4 也有現成的 `z.stringbool()`：`"true"`、`"1"` 轉成 true，`"false"`、`"0"` 轉成 false，其他字串報錯（zod 4.6 實測）。'] },
+    ],
+    keypoints: [
+      '換環境就要改的設定與所有秘密都放環境變數，程式碼只有一份。',
+      '在 config.ts 用 zod 一次驗證全部變數，缺少或錯誤就印出原因並以 exit code 1 結束。',
+      '秘密沒有預設值；git 裡只放 .env.example，.env 不進 git。',
+    ],
+    sources: ['m7-12f-config', 'm7-node-envfile', 'm7-node-ts', 'm7-node-release', 'm7-zod-coerce'],
+  },
+
+  '7-2': {
+    goals: [
+      '把日誌寫成一行一筆的 JSON，帶時間、等級、訊息與 request id',
+      '用 request id 從大量日誌裡撈出同一個請求的全部紀錄',
+      '在寫進日誌前遮蔽密碼與 token，並讓 500 錯誤只回給使用者 request id',
+    ],
+    analogy: {
+      text: ['醫院的每個病人一進門就拿到一個病歷號碼，掛號、抽血、照 X 光、領藥，每一站都把紀錄寫在這個號碼底下。病人說「我昨天的報告怪怪的」，護理師輸入號碼就能看到完整經過。', '[[request id]] 就是請求的病歷號碼；[[結構化日誌]]是固定格式的病歷表，每一欄位置都一樣，才能用電腦搜尋。'],
+      limit: ['病歷要保存很多年，而且必須記錄敏感資訊；日誌剛好相反，只留夠用來除錯的資料，密碼、token、完整卡號一律不寫進去。'],
+    },
+    model: {
+      svg: `<svg viewBox="0 0 560 330" role="img" aria-label="request id 的流向：請求進來時中介層產生或沿用 X-Request-Id，處理過程中的每一行日誌都帶著它，回應標頭也帶著它；使用者回報這個編號，開發者用它在日誌中搜尋，找到同一個請求的全部紀錄">
+        ${m7Marker('m7b1')}
+        ${m7Box(10, 20, 150, 70, 'm4', '請求進來', '')}
+        ${m7Box(205, 20, 150, 70, 'm2', '中介層', '配 request id')}
+        ${m7Box(400, 20, 150, 70, '', '處理', '驗證、查詢')}
+        ${m7Box(400, 140, 150, 80, 'm0', '每行日誌', '都帶 id')}
+        ${m7Box(205, 140, 150, 80, 'm5', '回應標頭', 'X-Request-Id')}
+        ${m7Box(10, 140, 150, 80, '', '使用者回報', '附上編號')}
+        ${m7Box(205, 250, 345, 66, 'm3', '用編號搜尋日誌', '')}
+        ${m7Line('M160 55 H203', 'm7b1')}${m7Line('M355 55 H398', 'm7b1')}
+        ${m7Line('M475 90 V138', 'm7b1')}${m7Line('M400 180 H357', 'm7b1')}${m7Line('M205 180 H162', 'm7b1')}
+        ${m7Line('M85 220 V283 H203', 'm7b1')}${m7Line('M475 220 V248', 'm7b1')}
+      </svg>`,
+      caption: '同一個編號出現在三個地方：日誌、回應、使用者的回報，把三者串起來。',
+    },
+    define: [
+      { term: '結構化日誌', en: 'structured logging', def: '每一行日誌是固定欄位的資料，通常是一行 JSON。', example: '`{"level":"info","msg":"request"}`' },
+      { term: 'request id', en: 'request ID', def: '每個請求的唯一編號，寫進它的每一行日誌與回應標頭。', example: '`X-Request-Id: req-7f3a`' },
+    ],
+    examples: {
+      blocks: [
+        '伺服器同時處理很多請求，日誌是交錯寫出來的。純文字日誌像 `11:03:51 INFO request 201` 看得懂，但三個請求混在一起時，分不出哪一行屬於誰，也沒辦法用程式統計「過去一小時有幾個 500」。',
+        { type: 'table', head: ['欄位', '例子', '用途'], rows: [
+          ['`time`', '`2026-12-04T11:03:51.064Z`', 'ISO 8601、UTC，跨時區也能排序'],
+          ['`level`', '`debug`、`info`、`warn`、`error`', '正式環境通常只留 info 以上'],
+          ['`msg`', '`request`、`unhandled error`', '固定的短字串，方便分組計數'],
+          ['`requestId`', '`89b9dc84-…`', '串起同一個請求的所有行'],
+          ['其他欄位', '`method`、`path`、`status`、`ms`', '依事件而定；值放欄位，不拼進 msg'],
+        ], caption: '規則：msg 固定，會變的值放在獨立欄位。' },
+        { type: 'heading', id: 'worked', text: '完整範例：logger、request id 與錯誤處理' },
+        '情境：延續 7-1 的伺服器，加上三件事：自己寫的小型 logger（不加套件）、Hono 內建的 `requestId` [[middleware]]（見 1-1）、統一處理未預期錯誤的 `onError`。',
+        { type: 'code', lang: 'typescript', title: 'src/logger.ts', code: M7_LOGGER_TS },
+        { type: 'code', lang: 'typescript', title: 'src/app.ts', code: M7_APP_LOG_TS },
+        '`requestId()` 會沿用請求帶來的 `X-Request-Id`，沒有就用 `crypto.randomUUID()` 產生，並放進回應標頭。下面兩個請求，第一個自帶編號、第二個觸發錯誤：',
+        { type: 'widget', name: 'term', props: { shell: 'zsh', title: '用 curl 打兩次，再看伺服器的 stdout', cwd: '~/shop-api', steps: [
+          { cmd: `curl -s -i -X POST localhost:3000/api/v1/sessions -H 'Content-Type: application/json' -H 'X-Request-Id: req-7f3a' -d '{"email":"ming@example.com","password":"hunter2"}'`, out: 'HTTP/1.1 201 Created\ncontent-type: application/json\nx-request-id: req-7f3a\n\n{"ok":true}', note: '請求自帶 `X-Request-Id`，伺服器沿用並放回回應標頭。' },
+          { cmd: 'curl -s -i localhost:3000/api/v1/reports/9', out: 'HTTP/1.1 500 Internal Server Error\ncontent-type: application/json\nx-request-id: 89b9dc84-d458-41a5-aac7-1705d812d395\n\n{"error":{"code":"INTERNAL_ERROR","message":"伺服器發生錯誤，請附上 requestId 回報","details":[],"requestId":"89b9dc84-d458-41a5-aac7-1705d812d395"}}', note: '沒帶編號，伺服器用 `crypto.randomUUID()` 產生一個。回應裡沒有堆疊追蹤。' },
+          { cmd: 'LOG_LEVEL=debug node --env-file=.env src/app.ts', out: M7_LOG_OUT, note: '伺服器那個終端機的 stdout：密碼變成 `[REDACTED]`，錯誤那行有完整堆疊，兩個請求各自用編號串起來。' },
+        ] } },
+        '對照兩邊：密碼在日誌裡變成 `[REDACTED]`；500 的回應只說「發生錯誤」與編號，堆疊追蹤（stack trace）只寫進日誌，不回給客戶端。使用者回報 `89b9dc84…`，你搜尋這串就找到錯誤那一行與它的請求紀錄。',
+        '下面把三個同時進行的請求放慢播放。先用「純文字」看，再切到「JSON」，點其中一個請求篩選。',
+        { type: 'widget', name: 'm7logs', props: {
+          title: '三個請求同時進來，日誌交錯寫出',
+          ids: [
+            { rid: 'a1f3', label: 'a1f3 下單', color: 'm3' },
+            { rid: '7c20', label: '7c20 查清單', color: 'm2' },
+            { rid: 'e9b4', label: 'e9b4 報表', color: 'm7' },
+          ],
+          lines: [
+            { t: '11:03:51.010', rid: 'a1f3', level: 'info', msg: 'request start', fields: { method: 'POST', path: '/api/v1/orders' } },
+            { t: '11:03:51.012', rid: '7c20', level: 'info', msg: 'request start', fields: { method: 'GET', path: '/api/v1/orders' } },
+            { t: '11:03:51.015', rid: 'e9b4', level: 'info', msg: 'request start', fields: { method: 'GET', path: '/api/v1/reports/9' } },
+            { t: '11:03:51.020', rid: 'a1f3', level: 'debug', msg: 'body validated', fields: { items: 2 } },
+            { t: '11:03:51.031', rid: '7c20', level: 'info', msg: 'request', fields: { status: 200, ms: 19 } },
+            { t: '11:03:51.034', rid: 'e9b4', level: 'error', msg: 'unhandled error', fields: { err: 'report 9 的範本不存在' } },
+            { t: '11:03:51.040', rid: 'a1f3', level: 'info', msg: 'order created', fields: { orderId: 1043 } },
+            { t: '11:03:51.041', rid: 'e9b4', level: 'info', msg: 'request', fields: { status: 500, ms: 26 } },
+            { t: '11:03:51.052', rid: 'a1f3', level: 'info', msg: 'request', fields: { status: 201, ms: 42 } },
+          ],
+        } },
+        { type: 'svg', svg: `<svg viewBox="0 0 560 250" role="img" aria-label="一筆日誌的流程：程式呼叫 log.info 帶入欄位，先遮蔽密碼與 token 等敏感欄位，再轉成一行 JSON，寫到標準輸出，由執行環境收集與搜尋">
+          ${m7Marker('m7b2')}
+          ${m7Box(10, 20, 160, 80, '', 'log.info()', '帶入欄位')}
+          ${m7Box(200, 20, 160, 80, 'm7', '遮蔽', 'password、token')}
+          ${m7Box(390, 20, 160, 80, 'm0', '一行 JSON', 'time、level')}
+          ${m7Box(200, 150, 160, 80, 'm2', 'stdout', '不自己管檔案')}
+          ${m7Box(390, 150, 160, 80, 'm5', '收集與搜尋', '部署平台')}
+          ${m7Line('M170 60 H198', 'm7b2')}${m7Line('M360 60 H388', 'm7b2')}
+          ${m7Line('M470 100 V125 H280 V148', 'm7b2')}${m7Line('M360 190 H388', 'm7b2')}
+        </svg>`, caption: '程式只負責寫一行 JSON 到 stdout；存在哪、留多久、怎麼搜尋，由執行環境負責（《Docker 與部署》）。' },
+        { type: 'heading', id: 'deep', text: '深入：哪些東西不能進日誌，以及跨服務追蹤' },
+        'OWASP 的 Logging Cheat Sheet 列出通常不該直接記錄的資料：密碼、存取 token、session 識別碼、資料庫連線字串、加密金鑰、付款卡資料、敏感個資。本課的 `redact` 依欄位名稱遮蔽，是最後一道防線；更可靠的做法是一開始就不要把整個 body 丟進日誌，只挑需要的欄位。',
+        '日誌注入：攻擊者在輸入裡放換行字元，偽造一行假的日誌。JSON 格式會把換行編碼成 `\\n`，所以天生比純文字安全；`requestId()` 會沿用客戶端送來的編號，Hono 預設把長度限制在 255 字元。',
+        { type: 'table', head: ['情境', '做法'], rows: [
+          ['只有一個伺服器', '本課的 request id 就夠了'],
+          ['請求會再呼叫其他服務', '把同一個編號帶進下游請求的標頭；業界標準是 W3C Trace Context 的 `traceparent`'],
+          ['想在錯誤發生時收到通知', '錯誤追蹤服務或日誌平台的警報，依 `level: error` 觸發；屬於部署與維運，不在本書範圍'],
+          ['日誌量太大', '正式環境把 `LOG_LEVEL` 設為 info；debug 只在排查時暫時打開'],
+        ] },
+      ],
+    },
+    mistakes: [
+      { wrong: '`log.info(\'login\', { body })`，把整個請求 body 寫進日誌。', why: 'body 裡有密碼或 token，日誌通常比資料庫更多人看得到，也保存更久。', right: '只記需要的欄位（例如 email 的網域、結果），並加上依欄位名稱遮蔽的保護。' },
+      { wrong: '`console.log(\`使用者 ${id} 下單失敗：${err}\`)`，把值拼進一句話。', why: '每一行的文字都不同，無法分組計數，也沒有欄位可以篩選。', right: '`log.error(\'order failed\', { requestId, userId: id, err: err.message })`：訊息固定，值放欄位。' },
+      { wrong: '500 錯誤時把 `err.stack` 放進回應給客戶端。', why: '堆疊追蹤會洩漏檔案路徑、套件版本與程式結構，對攻擊者是地圖（OWASP API8）。', right: '堆疊只寫進日誌；回應用統一錯誤格式，附上 request id 讓使用者回報。' },
+    ],
+    practice: [
+      { level: '深入思考', type: 'reveal', q: ['你的 API 會呼叫另一個內部的「付款服務」。使用者回報 request id `a1f3`，你在自己的日誌看到 `payment failed status=502`，但付款服務的日誌每天有幾萬行，找不到對應的那一筆。要改哪些地方，下次才能一路追下去？'], answer: ['問題在編號只存在你這一層。呼叫付款服務時，把 `c.get(\'requestId\')` 放進請求標頭（例如 `X-Request-Id`，或標準的 `traceparent`）。', '付款服務那邊也要用同樣的中介層：沿用收到的編號而不是重新產生，並寫進自己的每一行日誌。兩邊都做到後，用同一串編號就能在兩份日誌裡各自撈出那一次呼叫；這就是分散式追蹤最基本的形式。'] },
+    ],
+    keypoints: [
+      '日誌一行一筆 JSON：時間、等級、固定的訊息，會變的值放獨立欄位。',
+      '每個請求配一個 request id，寫進它的每一行日誌與回應標頭，出事時用它搜尋。',
+      '密碼、token、堆疊追蹤不進回應；敏感欄位不進日誌，日誌寫到 stdout 交給執行環境收集。',
+    ],
+    sources: ['m7-hono-reqid', 'm7-owasp-logging', 'm7-12f-logs', 'm7-w3c-trace'],
+  },
+
+  '7-3': {
+    goals: [
+      '用 OWASP API Security Top 10（2023 版）逐項檢查自己的 API，知道每一項在哪一課處理',
+      '正確設定 CORS：列出允許的來源，不用 * 搭配 credentials，並說出 CORS 擋不住什麼',
+      '加上安全標頭與 body 大小上限，並說出 SSRF 的基本防法',
+    ],
+    analogy: {
+      text: ['大樓的安全不是一道門：大門有警衛、電梯要刷卡、每層樓的辦公室再上鎖、保險箱另有密碼。少了任何一層，其他幾層都在替它承受壓力。', '[[CORS]] 比較像大樓給訪客的規則：「只有名單上的公司員工可以把文件帶出去」。執行這條規則的是訪客自己的公司（瀏覽器），不是大樓。'],
+      limit: ['不守規矩的人（curl、攻擊者寫的腳本）根本不經過瀏覽器，CORS 對他們沒有作用；真正擋人的是授權檢查（4-3）。'],
+    },
+    model: {
+      svg: `<svg viewBox="0 0 560 300" role="img" aria-label="CORS 由瀏覽器執行：網頁上的 JavaScript 透過瀏覽器呼叫 API，瀏覽器看回應的 Access-Control-Allow-Origin，不在名單上就不讓 JavaScript 讀；curl 或腳本直接呼叫 API，沒有任何 CORS 檢查">
+        ${m7Marker('m7c1')}
+        ${m7Box(10, 30, 150, 80, 'm0', '網頁 JS', '來自 5173')}
+        ${m7Box(205, 30, 150, 80, 'm2', '瀏覽器', '比對來源')}
+        ${m7Box(400, 100, 150, 100, '', '你的 API', '回 ACAO 標頭')}
+        ${m7Box(10, 190, 150, 80, 'm7', 'curl、腳本', '不檢查 CORS')}
+        ${m7Line('M160 70 H203', 'm7c1')}${m7Line('M355 70 L398 120', 'm7c1')}
+        ${m7Line('M160 230 L398 180', 'm7c1')}
+        <text x="205" y="140" font-size="18">只影響這一條</text>
+        <text x="230" y="270" font-size="18">直接打到伺服器</text>
+      </svg>`,
+      caption: 'CORS 決定「瀏覽器讓不讓網頁讀回應」，不決定「誰能呼叫你的 API」。',
+    },
+    define: [
+      { term: 'CORS', en: 'Cross-Origin Resource Sharing', def: '瀏覽器的規則：網頁的 JavaScript 讀別的來源的回應，需要那個伺服器用標頭同意。', example: '`Access-Control-Allow-Origin: https://app.example.com`' },
+      { term: '安全標頭', en: 'security headers', def: '請瀏覽器啟用額外保護的回應標頭。', example: '`X-Content-Type-Options: nosniff`' },
+    ],
+    examples: {
+      blocks: [
+        'OWASP（開放網路應用程式安全計畫）整理了 API 最常見的十種風險，目前最新的是 2023 版。這張表把每一項對到本書處理它的課，上線前從頭掃一次。',
+        { type: 'table', head: ['OWASP API 2023', '白話', '本書在哪處理'], rows: M7_OWASP_ROWS, caption: '十項裡有三項是授權問題（API1、3、5），佔比最高。' },
+        { type: 'heading', id: 'cors', text: 'CORS：瀏覽器在你和使用者之間' },
+        '「來源」（origin）是協定＋網域＋埠號：`http://localhost:5173` 和 `http://localhost:3000` 是兩個不同的來源。網頁要用 `fetch` 帶 [[cookie]]（見 4-1）呼叫另一個來源的 API 時，瀏覽器會先送一個 `OPTIONS` 預檢請求，問伺服器「這個來源可以嗎」。',
+        { type: 'widget', name: 'reqflow', props: {
+          title: '前端 PATCH 一筆訂單，瀏覽器怎麼處理 CORS',
+          stations: ['瀏覽器送預檢：`OPTIONS` 帶 `Origin`', '伺服器回 `Access-Control-Allow-Origin`', '瀏覽器比對：來源與 credentials 規則', '送出真正的 `PATCH`（帶 cookie）', '網頁的 JS 讀到回應'],
+          requests: [
+            { label: '自己的前端', req: 'Origin: http://localhost:5173   credentials: include', stopAt: null, status: '200 OK', body: '{ "id": 42 }', notes: ['方法是 PATCH、Content-Type 是 JSON，不算簡單請求，要先預檢。', '來源在 `CORS_ORIGINS` 名單上，伺服器回這個來源本身。', '回應的來源與網頁相符，`Allow-Credentials: true`，通過。', '預檢通過，瀏覽器才送出真正的請求。', '授權檢查（4-3）照常在伺服器端執行。'] },
+            { label: '陌生網站', req: 'Origin: https://evil.example   credentials: include', stopAt: 2, status: 'CORS error（JS 拿不到任何東西）', notes: ['瀏覽器一樣先送預檢。', '來源不在名單上，回應裡沒有 `Access-Control-Allow-Origin`。', '瀏覽器擋下：真正的 PATCH 不會送出。'] },
+            { label: '伺服器回 *', req: 'Origin: http://localhost:5173   credentials: include', stopAt: 2, status: 'CORS error', notes: ['設定成 `origin: \'*\'`、`credentials: true`。', 'Hono 照設定回 `Access-Control-Allow-Origin: *` 與 `Allow-Credentials: true`（實測）。', '規範不允許 `*` 搭配 credentials，瀏覽器擋下；Firefox 的訊息是「Credential is not supported if the CORS header ‘Access-Control-Allow-Origin’ is ‘*’」。'] },
+            { label: 'curl', req: 'curl -X PATCH localhost:3000/api/v1/orders/42', stopAt: null, status: '依授權結果', body: '（沒有瀏覽器，沒有 CORS）', notes: ['curl 不送預檢。', '伺服器照樣回應。', 'curl 不比對任何標頭。', '請求直接到達路由。', '這就是為什麼 CORS 不能取代認證與授權。'] },
+          ],
+        } },
+        { type: 'heading', id: 'worked', text: '完整範例：CORS、安全標頭、body 上限' },
+        '允許的來源從 7-1 的 `CORS_ORIGINS` 讀，正式環境設成 `https://app.example.com`，開發機用 `http://localhost:5173`。三個 Hono 內建 middleware 都放在路由之前。',
+        { type: 'code', lang: 'typescript', title: 'src/app.ts（安全相關的部分）', code: M7_SECURE_TS },
+        { type: 'widget', name: 'term', props: { shell: 'zsh', title: '用 curl 假扮瀏覽器送預檢', cwd: '~/shop-api', steps: [
+          { cmd: "curl -s -i -X OPTIONS localhost:3000/api/v1/orders/42 -H 'Origin: http://localhost:5173' -H 'Access-Control-Request-Method: PATCH' -H 'Access-Control-Request-Headers: content-type'", out: 'HTTP/1.1 204 No Content\naccess-control-allow-credentials: true\naccess-control-allow-headers: Content-Type,X-Request-Id\naccess-control-allow-methods: GET,POST,PATCH,DELETE\naccess-control-allow-origin: http://localhost:5173\naccess-control-max-age: 600\nstrict-transport-security: max-age=15552000; includeSubDomains\nvary: Origin, Access-Control-Request-Headers\nx-content-type-options: nosniff\nx-frame-options: SAMEORIGIN\nreferrer-policy: no-referrer\n（其餘安全標頭省略）', note: '自己的前端：回應寫明允許這個來源，600 秒內瀏覽器不必再預檢。' },
+          { cmd: "curl -s -i -X OPTIONS localhost:3000/api/v1/orders/42 -H 'Origin: https://evil.example' -H 'Access-Control-Request-Method: PATCH'", out: 'HTTP/1.1 204 No Content\naccess-control-allow-credentials: true\naccess-control-allow-methods: GET,POST,PATCH,DELETE\nvary: Origin, Access-Control-Request-Headers\n（沒有 access-control-allow-origin）', note: '陌生來源：少了 `access-control-allow-origin`，瀏覽器就不會送出真正的請求。' },
+          { cmd: "head -c 200000 /dev/zero | tr '\\0' 'a' | curl -s -X PATCH localhost:3000/api/v1/orders/42 -H 'Content-Type: application/json' --data-binary @-", out: '{"error":{"code":"PAYLOAD_TOO_LARGE","message":"body 超過 102400 bytes","details":[]}}', note: '200 KB 的 body 在進到路由前就被擋下，回 413。' },
+        ] } },
+        '第二步：陌生來源的預檢仍然回 204，只是少了 `access-control-allow-origin`，瀏覽器看到就擋。`vary: Origin` 告訴快取「不同來源的回應不一樣」，避免快取把 A 的允許回應給了 B。',
+        { type: 'table', head: ['安全標頭', 'Hono `secureHeaders()` 預設', '作用'], rows: [
+          ['`Strict-Transport-Security`', '`max-age=15552000; includeSubDomains`', '180 天內只用 HTTPS 連線；只在 HTTPS 下有效'],
+          ['`X-Content-Type-Options`', '`nosniff`', '瀏覽器不要猜內容型別，JSON 不會被當成腳本'],
+          ['`X-Frame-Options`', '`SAMEORIGIN`', '別的網站不能用 iframe 嵌入；OWASP 建議純 API 用 `DENY`'],
+          ['`Referrer-Policy`', '`no-referrer`', '離開時不把網址帶給下一個網站'],
+          ['`X-Powered-By`', '移除', '不告訴別人你用什麼框架'],
+          ['`Content-Security-Policy`', '不設定', '純 JSON API 可加 `frame-ancestors \'none\'`；給 HTML 頁面用的規則較複雜'],
+        ], caption: 'OWASP REST Security Cheat Sheet 另外建議 API 回應加 `Cache-Control: no-store`。' },
+        { type: 'svg', svg: `<svg viewBox="0 0 560 330" role="img" aria-label="四層防線由外到內：最外層是傳輸，HTTPS 與 HSTS；第二層是瀏覽器規則，CORS 與安全標頭；第三層是伺服器，輸入驗證、認證授權、速率限制；最內層是資料庫，參數化查詢與交易">
+          <rect x="10" y="10" width="540" height="310" style="fill:var(--m2)" class="stroke-ink" stroke-width="3"/>
+          <text x="26" y="40" font-size="19" font-weight="900" class="on-color">傳輸：HTTPS、HSTS</text>
+          <rect x="40" y="56" width="480" height="250" style="fill:var(--m0)" class="stroke-ink" stroke-width="3"/>
+          <text x="56" y="86" font-size="19" font-weight="900" class="on-color">瀏覽器規則：CORS、安全標頭</text>
+          <rect x="70" y="102" width="420" height="190" style="fill:var(--m3)" class="stroke-ink" stroke-width="3"/>
+          <text x="86" y="132" font-size="19" font-weight="900" class="on-color">伺服器：驗證、授權、限流</text>
+          <text x="86" y="160" font-size="18" class="on-color">3-1、4-1～4-3、5-3、body 上限</text>
+          <rect x="100" y="178" width="360" height="100" class="fill-surface stroke-ink" stroke-width="3"/>
+          <text x="280" y="220" text-anchor="middle" font-size="19" font-weight="900">資料庫</text>
+          <text x="280" y="250" text-anchor="middle" font-size="18">參數化查詢 3-2、交易 3-3</text>
+        </svg>`, caption: '外層只能「減少機會」；真正決定能不能動資料的，是伺服器與資料庫這兩層。' },
+        { type: 'heading', id: 'injection', text: '注入與 SSRF：兩種「把輸入當指令」的錯' },
+        { type: 'table', head: ['風險', '錯誤寫法', '正確寫法'], rows: [
+          ['SQL 注入', '`db.prepare("SELECT * FROM orders WHERE id = " + id)`', '`db.prepare(\'SELECT * FROM orders WHERE id = ?\').get(id)`（見 3-2）'],
+          ['SSRF（API7）', '使用者給 `avatarUrl`，伺服器直接 `fetch(avatarUrl)`', '只允許白名單網域與 `https:`；拒絕內網與 `169.254.169.254` 這類雲端中繼資料位址'],
+          ['XSS', '把使用者內容拼進 HTML 回應', 'API 只回 JSON（`Content-Type: application/json`），搭配 `nosniff`'],
+        ] },
+        { type: 'widget', name: 'checklist', props: { key: 'm7-launch', items: [
+          '每個讀寫單筆資料的端點都檢查「這筆屬於誰」（API1，4-3）',
+          '密碼用 argon2 或 bcrypt；登入有速率限制（API2，4-1、5-3）',
+          'zod schema 只收允許的欄位，回應只挑要給的欄位（API3，3-1）',
+          '清單 limit 上限 100、body 大小上限、速率限制都已開啟（API4）',
+          '管理功能有角色檢查（API5，4-3）',
+          '伺服器去抓使用者給的網址前，先過白名單（API7）',
+          'CORS 只列出自己的前端；沒有 `*` 搭配 credentials（API8）',
+          '`secureHeaders()` 已加上；500 錯誤不回 stack trace（API8，7-2）',
+          '舊版本與測試端點已下架，OpenAPI 列出所有端點（API9，2-3、6-2）',
+          'Webhook 驗簽章，第三方回傳的資料也過 schema（API10，5-1）',
+          '啟動檢查通過，正式環境 `NODE_ENV=production`（7-1）',
+        ] } },
+        { type: 'heading', id: 'deep', text: '深入：CORS、cookie 與 CSRF 是三件事' },
+        'CORS 管的是「讀」：陌生網站的 JS 讀不到你的回應。但瀏覽器在某些情況會「送出」請求再擋下讀取，例如簡單的表單 POST 不需要預檢，伺服器其實已經執行了。防止別的網站替使用者送出動作，靠的是 [[CSRF]] 防護與 cookie 的 `SameSite` 屬性（見 4-1），不是 CORS。',
+        '前端和 API 能放在同一個來源（例如 `app.example.com/api/`）時，根本不需要開 CORS，這是最簡單也最安全的做法；OWASP REST Security Cheat Sheet 的建議也是：不需要跨來源就不要送 CORS 標頭。',
+        { type: 'timely', body: ['截至 2026-12-04，OWASP API Security Top 10 最新版仍是 2023 版（2023-06 發布）；新版發布後請重新對照上表。Hono 的 `secureHeaders()` 預設值以官方文件為準，本課以 hono 4.13 實測。'] },
+      ],
+    },
+    mistakes: [
+      { wrong: '`cors({ origin: \'*\', credentials: true })`，想說「先全開，之後再收」。', why: '瀏覽器規範不允許 `*` 搭配 credentials，帶 cookie 的請求一律失敗；有人接著改成「回傳請求的 Origin」，等於誰都能讀。', right: '`origin` 用明確的清單（從 `CORS_ORIGINS` 讀），只列出自己的前端。' },
+      { wrong: '以為設好 CORS，別人就呼叫不了 API。', why: 'CORS 只約束瀏覽器；curl 與腳本照樣能打，而且簡單請求在被擋下讀取前已經送到伺服器。', right: 'CORS 只當外層；每個端點仍要認證、授權、驗證輸入。' },
+      { wrong: '照抄網路上的安全標頭設定，HSTS 設在 http 的開發機，或 `X-Frame-Options` 擋到自己的頁面。', why: '標頭不懂作用就加，可能沒效果，也可能擋到正常功能，出問題時不知道從哪查。', right: '先用框架的預設（`secureHeaders()`），對照官方文件逐項確認，再依需求調整。' },
+    ],
+    practice: [
+      { level: '深入思考', type: 'reveal', q: ['你的 API 用 cookie 認證，CORS 設定正確，只允許 `https://app.example.com`。攻擊者在自己的網站放了一個自動送出的 HTML 表單：`<form method="POST" action="https://api.example.com/api/v1/transfers">`，內容是 `application/x-www-form-urlencoded`。CORS 會擋住這次轉帳嗎？還需要什麼？'], answer: ['不會。表單 POST、這種 Content-Type 屬於簡單請求，瀏覽器不送預檢，直接送出；如果 cookie 會跟著送，伺服器就執行了轉帳。CORS 只會讓攻擊者的頁面讀不到回應，但錢已經轉了。', '要靠其他層：cookie 設 `SameSite=Lax` 或 `Strict`，讓跨站請求不帶 cookie；API 只接受 `application/json`（zod 驗證前先檢查 Content-Type），這樣表單送不出合法請求；必要時加 CSRF token（4-1）。這也是 OWASP 把多層防護分開列的原因。'] },
+    ],
+    keypoints: [
+      '上線前用 OWASP API Security Top 10（2023）逐項對照，十項裡三項是授權。',
+      'CORS 只列出自己的前端，不用 * 搭配 credentials；它只約束瀏覽器，擋不住 curl。',
+      '加上 secureHeaders 與 body 上限，抓外部網址先過白名單，SQL 一律參數化。',
+    ],
+    sources: ['m7-owasp-api', 'm7-mdn-cors', 'm7-mdn-cors-cred', 'm7-hono-cors', 'm7-hono-secure', 'm7-hono-body', 'm7-owasp-rest', 'm7-owasp-ssrf'],
+  },
+});
+</script>

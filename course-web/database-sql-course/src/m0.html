@@ -1,0 +1,412 @@
+<script>
+/* ==========================================================================
+   模組 0：起點：為什麼要資料庫
+   ========================================================================== */
+{
+const M0_ORDERS = `CREATE TABLE orders(id INTEGER PRIMARY KEY, customer TEXT, store TEXT, item TEXT, qty INTEGER, price INTEGER, ordered_at TEXT);
+INSERT INTO orders VALUES
+(1,'阿明','台北信義店','珍珠奶茶',2,60,'2026-11-02'),
+(2,'小華','台中公益店','鮮奶綠',1,55,'2026-11-02'),
+(3,'美玲','台北信義店','芋頭鮮奶',3,75,'2026-11-05'),
+(4,'阿明','高雄巨蛋店','紅茶拿鐵',1,50,'2026-11-08'),
+(5,'志豪','台北信義店','珍珠奶茶',5,60,'2026-11-12'),
+(6,'佳穎','台中公益店','芋頭鮮奶',2,75,'2026-11-15'),
+(7,'小華','台中公益店','珍珠奶茶',4,60,'2026-11-20'),
+(8,'美玲','高雄巨蛋店','鮮奶綠',2,55,'2026-11-21'),
+(9,'志豪','台北信義店','紅茶拿鐵',1,50,'2026-11-28'),
+(10,'佳穎','高雄巨蛋店','珍珠奶茶',3,60,'2026-12-01'),
+(11,'阿明','台北信義店','鮮奶綠',2,55,'2026-12-02'),
+(12,'小華','高雄巨蛋店','芋頭鮮奶',1,75,'2026-12-03');`;
+
+const M0_SCHOOL = `CREATE TABLE students(id INTEGER PRIMARY KEY, name TEXT, phone TEXT);
+CREATE TABLE courses(id INTEGER PRIMARY KEY, title TEXT, hours INTEGER, price INTEGER);
+CREATE TABLE enrollments(student_id INTEGER, course_id INTEGER, enrolled_on TEXT);
+INSERT INTO students VALUES (1,'阿明','0912-345-678'),(2,'小華','0922-111-333'),(3,'美玲','0933-222-444');
+INSERT INTO courses VALUES (1,'Python 入門',12,2400),(2,'SQL 基礎',8,1800),(3,'Excel 進階',6,1500),(4,'Git 實戰',10,2000),(5,'資料視覺化',9,2200);
+INSERT INTO enrollments VALUES (1,1,'2026-11-01'),(1,2,'2026-11-03'),(2,2,'2026-11-03'),(3,1,'2026-11-10'),(3,5,'2026-11-12');`;
+
+const M0_MEMBERS = `CREATE TABLE members (
+  id     INTEGER PRIMARY KEY,
+  name   TEXT NOT NULL,
+  city   TEXT,
+  points INTEGER
+);
+INSERT INTO members (name, city, points) VALUES
+  ('阿明', '台北', 120),
+  ('小華', '台中', 80),
+  ('美玲', '台北', 45);`;
+
+const M0_ARROW = (id) => `<defs><marker id="${id}" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" class="fill-ink"/></marker></defs>`;
+
+defineTerms({
+  '資料庫管理系統': { en: 'database management system, DBMS', def: '負責存放資料、執行查詢、維持規則的軟體。SQLite、PostgreSQL、MySQL 都是。', example: '你的程式不直接改資料檔，而是把 SQL 交給它處理。', lesson: '0-1' },
+  '關聯式資料庫': { en: 'relational database', def: '把資料存成一張張表，表與表之間用共同的值（例如顧客 id）連起來，用 SQL 查詢的資料庫。', example: 'SQLite、PostgreSQL、MySQL、SQL Server。', lesson: '0-2' },
+});
+
+defineLessons({
+  '0-1': {
+    goals: [
+      '說出試算表或 CSV 檔在哪幾種情況開始出問題',
+      '說出資料庫多做的三件事：一起寫入不互相覆蓋、用規則擋掉錯資料、用查詢語言問問題',
+      '判斷自己手上的專案現在該不該換成資料庫',
+    ],
+    analogy: {
+      text: ['檔案像一本**放在桌上的共用帳本**：誰都可以直接翻開來改。[[資料庫]]像銀行櫃台：你不碰帳本，只告訴櫃員要做什麼，櫃員照規則處理，大家排隊一個一個來。'],
+      limit: ['真的櫃台一次只服務一個人。資料庫可以同時處理很多讀取，寫入時才排隊；而 SQLite 根本沒有另外一個「櫃員程式」，規則是寫在你的程式裡一起執行的（0-3）。'],
+    },
+    model: {
+      svg: `<svg viewBox="0 0 560 330" role="img" aria-label="左邊：程式 A 和程式 B 直接改同一個 orders.xlsx 檔案，誰最後存檔誰贏。右邊：程式 A 和 B 都透過資料庫引擎存取 shop.db，引擎負責規則、排隊與查詢">
+        ${M0_ARROW('m0a1')}
+        <text x="140" y="34" text-anchor="middle" font-size="20" font-weight="900">直接改檔案</text>
+        <text x="420" y="34" text-anchor="middle" font-size="20" font-weight="900">透過資料庫</text>
+        <path d="M280 20 V316" class="stroke-ink" stroke-width="2" stroke-dasharray="6 6" data-free-ends="分隔線"/>
+        <rect x="20" y="60" width="100" height="50" class="fill-surface stroke-ink" stroke-width="4"/>
+        <text x="70" y="92" text-anchor="middle" font-size="20">程式 A</text>
+        <rect x="160" y="60" width="100" height="50" class="fill-surface stroke-ink" stroke-width="4"/>
+        <text x="210" y="92" text-anchor="middle" font-size="20">程式 B</text>
+        <rect x="40" y="200" width="200" height="64" style="fill:var(--m4)" class="stroke-ink" stroke-width="4"/>
+        <text x="140" y="239" text-anchor="middle" font-size="20" class="on-color mono">orders.xlsx</text>
+        <g class="stroke-ink" stroke-width="3" fill="none" marker-end="url(#m0a1)"><path d="M70 110 L110 200"/><path d="M210 110 L170 200"/></g>
+        <text x="140" y="304" text-anchor="middle" font-size="19">誰最後存檔誰贏</text>
+        <rect x="300" y="60" width="100" height="50" class="fill-surface stroke-ink" stroke-width="4"/>
+        <text x="350" y="92" text-anchor="middle" font-size="20">程式 A</text>
+        <rect x="440" y="60" width="100" height="50" class="fill-surface stroke-ink" stroke-width="4"/>
+        <text x="490" y="92" text-anchor="middle" font-size="20">程式 B</text>
+        <rect x="300" y="135" width="240" height="72" style="fill:var(--m0)" class="stroke-ink" stroke-width="4"/>
+        <text x="420" y="165" text-anchor="middle" font-size="20" font-weight="900" class="on-color">資料庫引擎</text>
+        <text x="420" y="193" text-anchor="middle" font-size="18" class="on-color">規則・排隊・查詢</text>
+        <rect x="360" y="240" width="120" height="46" class="fill-surface stroke-ink" stroke-width="4"/>
+        <text x="420" y="270" text-anchor="middle" font-size="19" class="mono">shop.db</text>
+        <g class="stroke-ink" stroke-width="3" fill="none" marker-end="url(#m0a1)"><path d="M350 110 L380 135"/><path d="M490 110 L460 135"/><path d="M420 207 V240"/></g>
+        <text x="420" y="314" text-anchor="middle" font-size="19">程式只能透過引擎</text>
+      </svg>`,
+      caption: '資料庫最重要的改變：程式不再直接碰資料檔，所有讀寫都經過一個守規則的中間人。',
+    },
+    define: [
+      { term: '資料庫', en: 'database', def: '有組織地存放資料、而且由[[資料庫管理系統]]統一負責讀寫的資料集合。它保證多人寫入時不互相覆蓋、資料符合事先定好的規則，並能用查詢語言找資料。', example: '飲料店的訂單、會員、門市資料，放在一個 `shop.db` 裡。' },
+    ],
+    examples: {
+      blocks: [
+        '先看一個真實的成長過程。一家有三間門市的飲料店，一開始用一份 Excel 記訂單：一列一筆，欄位是顧客、門市、品項、杯數、單價、日期。前三個月完全沒問題。',
+        '問題是隨著店變大一個一個冒出來的，而且每個都有對應的資料庫功能。這本書後面的課，基本上就是在解這張表：',
+        { type: 'table', caption: '試算表長大後會遇到的事', head: ['情況', '用檔案時', '資料庫怎麼處理'], rows: [
+          ['兩個人同時改', '兩人都存檔，後存的蓋掉先存的', '交易：一筆一筆排隊寫入（3-2）'],
+          ['有人打錯資料', '杯數欄被打成「兩杯」，加總時才發現', '型別與約束：錯的資料寫不進去（4-2）'],
+          ['要問複雜的問題', '篩選、樞紐分析、跨好幾份檔案對照', '一句 SQL 查詢（1-1、2-2）'],
+          ['同一件事存很多份', '顧客電話在 50 列各存一次，改了漏一堆', '正規化：一件事只存一次（4-1）'],
+          ['資料越來越大', 'Excel 一張工作表最多 1,048,576 列', 'SQLite 單一檔案可以到數百 TB'],
+        ] },
+        '第一列最容易被忽略，因為它不會報錯，只會**悄悄少掉一筆**。下面逐步看兩位店員同時改庫存檔時發生什麼事：',
+        { type: 'widget', name: 'm0race', props: {
+          title: '兩位店員同時賣出一杯珍珠奶茶',
+          cols: [{ key: 'a', label: '店員 A 讀到的' }, { key: 'file', label: '庫存檔裡的值' }, { key: 'b', label: '店員 B 讀到的' }],
+          steps: [
+            { vals: { a: null, file: 10, b: null }, hot: ['file'], note: '起點：庫存檔記著珍珠奶茶還剩 **10** 份。兩位店員各賣出一杯，正確答案應該是 8。' },
+            { vals: { a: 10, file: 10, b: null }, hot: ['a'], note: '店員 A 打開檔案，讀到 10，開始算。' },
+            { vals: { a: 10, file: 10, b: 10 }, hot: ['b'], note: '店員 A 還沒存檔，店員 B 也打開同一個檔案，同樣讀到 10。' },
+            { vals: { a: 9, file: 9, b: 10 }, hot: ['a', 'file'], note: '店員 A 算出 10 − 1 = 9，存檔。檔案變成 9。' },
+            { vals: { a: 9, file: 9, b: 9 }, hot: ['b', 'file'], note: '店員 B 也算出 10 − 1 = 9，存檔，**蓋掉**了 A 的結果。賣了兩杯，庫存只少一杯。這叫「遺失的更新」（lost update）。' },
+            { vals: { a: '−1', file: 8, b: '−1' }, hot: ['file'], note: '資料庫的做法：兩人都送出 `UPDATE stock SET qty = qty - 1`。「讀出來、減一、寫回去」在資料庫裡是一個不可分割的動作，兩個請求排隊執行，結果是 **8**。' },
+          ],
+        } },
+        { type: 'svg', svg: `<svg viewBox="0 0 560 370" role="img" aria-label="該不該換成資料庫的四個問題：兩個以上的人或程式會同時寫入嗎、要跨好幾份資料對照著查嗎、資料錯一筆代價很大嗎、資料會長到幾十萬列以上嗎。任何一題回答是，就換成資料庫；四題都否，試算表或 CSV 就夠">
+          ${M0_ARROW('m0a2')}
+          ${['兩個以上的人或程式會同時寫入？', '要跨好幾份資料對照著查？', '資料錯一筆，代價很大？', '資料會長到幾十萬列以上？'].map((q, i) => `<rect x="10" y="${10 + i * 76}" width="360" height="56" class="fill-surface stroke-ink" stroke-width="4"/>
+          <text x="190" y="${45 + i * 76}" text-anchor="middle" font-size="19">${q}</text>
+          <path d="M370 ${38 + i * 76} H410" class="stroke-ink" stroke-width="3" marker-end="url(#m0a2)"/>
+          <text x="390" y="${30 + i * 76}" text-anchor="middle" font-size="18" font-weight="900">是</text>`).join('')}
+          <rect x="410" y="10" width="140" height="284" style="fill:var(--m0)" class="stroke-ink" stroke-width="4"/>
+          ${['任何一題', '回答「是」', '就換成', '資料庫'].map((t, i) => `<text x="480" y="${120 + i * 30}" text-anchor="middle" font-size="20" font-weight="900" class="on-color">${t}</text>`).join('')}
+          <path d="M190 294 V314" class="stroke-ink" stroke-width="3" marker-end="url(#m0a2)"/>
+          <rect x="10" y="314" width="360" height="46" class="fill-surface stroke-ink" stroke-width="4" stroke-dasharray="10 6"/>
+          <text x="190" y="344" text-anchor="middle" font-size="19">四題都「否」：試算表或 CSV 就夠</text>
+        </svg>`, caption: '判斷的重點不是資料多大，而是「誰在寫、怎麼查、錯了多痛」。' },
+        '四個問題裡，第一個最該優先看。資料量小、但有兩個以上的程式會寫入，例如一個網頁表單加一個排程腳本，就已經值得換；反過來，一份百萬列但只有你一個人偶爾分析的檔案，用試算表或 Python 讀 CSV 也完全沒問題。',
+        '同一個問題，用檔案和用資料庫各寫一次。題目是「每間門市的營業額，由高到低」：',
+        { type: 'tabs', label: '同一個問題的兩種寫法', tabs: [
+          { label: 'Python 讀 CSV', blocks: [
+            { type: 'code', lang: 'python', title: 'store_total.py', code: "import csv\nfrom collections import defaultdict\n\ntotals = defaultdict(int)\nwith open('orders.csv', encoding='utf-8') as f:\n    for row in csv.DictReader(f):\n        totals[row['store']] += int(row['qty']) * int(row['price'])\n\nfor store, total in sorted(totals.items(), key=lambda x: -x[1]):\n    print(store, total)" },
+            '自己開檔、逐列讀、轉數字、累加、排序。換一個問題（例如只看 11 月）就要改程式。',
+          ] },
+          { label: 'SQL', blocks: [
+            { type: 'code', lang: 'sql', title: '一句查詢', code: 'SELECT store, SUM(qty * price) AS 營業額\nFROM orders\nGROUP BY store\nORDER BY 營業額 DESC;' },
+            '只描述「要什麼」，怎麼讀、怎麼加由資料庫決定。只看 11 月，加一行 `WHERE` 就好（1-1）。',
+          ] },
+        ] },
+        { type: 'widget', name: 'sqlrun', props: {
+          title: '每間門市的營業額',
+          setup: M0_ORDERS,
+          query: 'SELECT store, SUM(qty * price) AS 營業額\nFROM orders\nGROUP BY store\nORDER BY 營業額 DESC;',
+          note: '預期結果：台北信義店 805、台中公益店 445、高雄巨蛋店 415。看不懂 `GROUP BY` 沒關係，1-2 會細講；先感受「一句話問完」。',
+        } },
+        '常見的存資料方式放在一起比，差別在「誰能寫、怎麼查、錯資料擋不擋得住」，而不是格式本身好不好：',
+        { type: 'table', caption: '四種存資料的方式', head: ['方式', '多人同時寫', '查詢', '擋錯資料', '人直接編輯'], rows: [
+          ['CSV', '會互相覆蓋', '要自己寫程式', '不擋，全是文字', '方便，git 看得到差異'],
+          ['JSON 檔', '會互相覆蓋', '要自己寫程式', '不擋', '方便，適合巢狀設定'],
+          ['Excel／Google 試算表', 'Excel 會覆蓋；Google 逐格同步', '篩選、公式、樞紐', '資料驗證可以擋一部分', '最方便'],
+          ['SQLite', '排隊，一次一個寫入者', 'SQL', '型別與約束', '要用工具打開'],
+        ] },
+        '上面的動畫最後一步值得多看一次。檔案的做法是「讀到程式裡、在程式裡算、再整份寫回去」，中間任何時間點都可能被別人插隊。資料庫的 `qty = qty - 1` 是把計算交給資料庫，在它內部一次做完。',
+        '這個差別在自動化裡特別常見：排程腳本每 5 分鐘跑一次，上一次還沒跑完下一次就開始，兩個程序同時改同一份狀態檔。改成 SQLite 後，同一時間只有一個寫入者，另一個會等待或收到「資料庫忙碌」的錯誤，而不是悄悄蓋掉資料（6-3）。',
+        { type: 'heading', id: 'deep-when', text: '深入：SQLite 取代的是檔案，不是大型資料庫' },
+        'SQLite 官方文件對自己的定位很直接：它不和伺服器型資料庫競爭，它取代的是「自己開檔案存資料」這件事。所以問題通常不是「要不要架一台資料庫伺服器」，而是「這份資料要不要從 CSV 換成一個 `.db` 檔」。',
+        '檔案還是有它的位置。要給人直接打開編輯的設定、要放進 git 看差異的清單、要交給別的系統的匯出資料，用 CSV 或 JSON 比較合適（見《自動化》3-2）。資料庫檔是二進位格式，git 看不出改了哪一列。',
+        '從 CSV 搬進 SQLite 不用寫程式。`sqlite3` 有一個點指令 `.import --csv orders.csv orders`，會把檔案匯入成一張表；表不存在時，第一列會被當成欄名。匯入後所有欄都是文字，要加總的欄位記得檢查型別（1-4）。',
+        '反過來，SQLite 也有上限：同一個資料庫檔同一時間只允許一個寫入者。很多台電腦隔著網路同時大量寫入時，官方建議改用伺服器型資料庫，這是模組 7 的 PostgreSQL。',
+      ],
+    },
+    mistakes: [
+      { wrong: '一份 Excel 放在共用資料夾，三個人輪流打開來改。', why: '每個人存的是「自己打開時的版本加上自己的修改」，後存的會整份蓋掉前一個人的修改，而且不會有任何警告。', right: '多人或多個程式要寫入同一份資料時，換成資料庫，寫入交給它排隊（3-2）。' },
+      { wrong: '覺得資料庫要架伺服器、裝很多東西，小專案先不要用。', why: '那是伺服器型資料庫。SQLite 是一個函式庫加一個檔案，不用安裝服務、不用帳號密碼。', right: '小型工具、自動化腳本的狀態，直接用一個 SQLite 檔（6-3）。' },
+      { wrong: '換成資料庫後，連設定檔、要人手改的清單也全部搬進去。', why: '資料庫檔不能用文字編輯器打開，也不能在 git 裡看差異；搬進去反而更難維護。', right: '依「誰在寫、怎麼查」決定：程式寫入、需要查詢的放資料庫；人要直接編輯的留在文字檔。' },
+    ],
+    practice: [
+      { level: '深入思考', type: 'reveal', q: ['一間補習班用 Google 試算表記報名，三位櫃台同時開著同一份表，Google 試算表會即時同步每一格的修改。這樣還會遇到遺失的更新嗎？還有什麼問題是即時同步解決不了的？'], answer: [
+        '即時同步是「一格一格」送出修改，所以不會整份蓋掉，上面那種「整份檔案後存先贏」的情況大致消失。但如果兩位櫃台同時看到「Python 班剩 1 個名額」，各自把同一格改成 0 並各填一位學生，結果是兩個人報到同一個名額：「先檢查再寫入」這兩步沒有綁在一起。',
+        '即時同步也沒有提供規則（名額欄可以被打成「滿了」）和查詢語言（跨工作表統計要靠公式）。這三件事正是 3-2 的交易、4-2 的約束和 1-1 起的 SQL 要處理的。',
+      ] },
+    ],
+    keypoints: [
+      '檔案的問題不是存不下，而是多人寫入會互相覆蓋、錯資料擋不住、複雜問題難查。',
+      '資料庫讓所有讀寫都經過一個守規則的引擎。',
+      'SQLite 取代的是自己開檔存資料；很多台電腦同時大量寫入時才需要伺服器型資料庫。',
+    ],
+    sources: ['m0-whentouse', 'm0-excel-limits', 'm0-limits'],
+  },
+
+  '0-2': {
+    goals: [
+      '用[[表]]、[[列]]、[[欄]]描述一份資料',
+      '說出三條規矩：一列一件事、一欄一種屬性、一格一個值',
+      '看懂為什麼要把學生和課程拆成不同的表，再用 id 連起來',
+    ],
+    analogy: {
+      text: ['一張表就像**班級點名簿**：每一列是一位學生，每一欄是一種資訊（座號、姓名、電話）。要找人就看某一欄的值，要加學生就多寫一列。'],
+      limit: ['點名簿可以在格子裡寫「同上」或塞兩支電話，表的每一格只能放一個值。點名簿的頁序有意義，表裡的列沒有固定順序，要排序必須在查詢時指定（1-1）。'],
+    },
+    model: {
+      svg: `<svg viewBox="0 0 560 330" role="img" aria-label="一張名為 courses 的表：第一列是欄名 id、title、hours、price；下面四列各是一門課，其中第二列被標成一列；price 那一欄被虛線框起來，標成一欄等於一種屬性">
+        <text x="220" y="40" text-anchor="middle" font-size="20" font-weight="900" class="mono">courses 表</text>
+        <rect x="20" y="60" width="400" height="44" style="fill:var(--m0)" class="stroke-ink" stroke-width="4"/>
+        <rect x="20" y="148" width="400" height="44" style="fill:var(--m3)"/>
+        <rect x="20" y="104" width="400" height="176" fill="none" class="stroke-ink" stroke-width="4"/>
+        <g class="stroke-ink" stroke-width="2">
+          <path d="M20 148 H420 M20 192 H420 M20 236 H420"/>
+          <path d="M80 60 V280 M250 60 V280 M330 60 V280"/>
+        </g>
+        <g font-size="18" class="mono">
+          ${[['id', 50], ['title', 165], ['hours', 290], ['price', 375]].map(([t, x]) => `<text x="${x}" y="89" text-anchor="middle" font-weight="700" class="on-color">${t}</text>`).join('')}
+          ${[['1', 'Python 入門', '12', '2400'], ['2', 'SQL 基礎', '8', '1800'], ['3', 'Excel 進階', '6', '1500'], ['4', 'Git 實戰', '10', '2000']].map((r, i) => r.map((t, j) => `<text x="${[50, 165, 290, 375][j]}" y="${133 + i * 44}" text-anchor="middle"${i === 1 ? ' class="on-color"' : ''}>${t}</text>`).join('')).join('')}
+        </g>
+        <rect x="334" y="54" width="92" height="232" fill="none" class="stroke-ink" stroke-width="3" stroke-dasharray="8 5"/>
+        <text x="440" y="89" font-size="19">← 欄名</text>
+        <text x="440" y="177" font-size="19">← 一列</text>
+        <text x="380" y="316" text-anchor="middle" font-size="19">↑ 一欄＝一種屬性</text>
+      </svg>`,
+      caption: '一列＝一筆資料（一門課）；一欄＝一種屬性（價格）；交叉的那一格只放一個值。',
+    },
+    define: [
+      { term: '表', en: 'table', def: '同一種東西的資料集合，由固定的欄和任意多的列組成。[[關聯式資料庫]]裡的資料全部放在表裡。', example: '`courses` 表放所有課程，`students` 表放所有學生。' },
+      { term: '列', en: 'row（record）', def: '表裡的一筆資料，代表一個具體的東西或事件。列之間沒有固定順序。', example: '「2、SQL 基礎、8、1800」是 courses 表的一列。' },
+      { term: '欄', en: 'column（field）', def: '表裡的一種屬性，有名稱，通常也宣告了型別。同一欄的每一格都是同一種資訊。', example: '`price` 欄放每門課的價格（新台幣）。' },
+    ],
+    examples: {
+      blocks: [
+        '把一份實際常見的報名試算表整理成表。整理前長這樣：',
+        { type: 'table', caption: '整理前：一張什麼都塞的報名表', head: ['姓名', '電話', '報名課程', '金額'], rows: [
+          ['阿明', '0912-345-678', 'Python 入門、SQL 基礎', '4,200 元'],
+          ['小華', '0922-111-333', 'SQL 基礎', '1,800 元'],
+          ['美玲', '0933-222-444', 'Python 入門、資料視覺化', '4,600 元'],
+        ] },
+        '這張表違反了三條規矩。「報名課程」一格塞了兩門課，想知道「SQL 基礎有幾個人報」就得拆字串；「金額」存成「4,200 元」，變成文字，不能直接加總；課程價格沒有地方記，只能從金額反推。',
+        '整理的方法是**問自己這份資料裡有幾種「東西」**：學生是一種，課程是一種，「某位學生報了某門課」這件事又是一種。一種東西一張表：',
+        { type: 'svg', svg: `<svg viewBox="0 0 560 260" role="img" aria-label="三張表：students 存學生，courses 存課程，enrollments 每一列記錄某個學生 id 報了某個課程 id，用箭頭分別指向 students 和 courses">
+          ${M0_ARROW('m0a3')}
+          ${[['students', 10, 'var(--m1)', ['id　name', '1　阿明', '2　小華']], ['enrollments', 200, 'var(--m2)', ['學生　課程', '1　　1', '1　　2']], ['courses', 390, 'var(--m3)', ['id　title', '1　Python', '2　SQL']]].map(([name, x, color, rows]) => `<rect x="${x}" y="20" width="160" height="40" style="fill:${color}" class="stroke-ink" stroke-width="4"/>
+          <text x="${x + 80}" y="47" text-anchor="middle" font-size="18" font-weight="900" class="on-color mono">${name}</text>
+          <rect x="${x}" y="60" width="160" height="130" class="fill-surface stroke-ink" stroke-width="4"/>
+          ${rows.map((r, i) => `<text x="${x + 16}" y="${95 + i * 36}" font-size="18"${i === 0 ? ' font-weight="700"' : ''}>${r}</text>`).join('')}`).join('')}
+          <g class="stroke-ink" stroke-width="3" fill="none"><path d="M200 131 H170" marker-end="url(#m0a3)"/><path d="M360 131 H390" marker-end="url(#m0a3)"/></g>
+          <text x="280" y="232" text-anchor="middle" font-size="19">報名表的每一列＝哪位學生＋哪門課</text>
+        </svg>`, caption: '中間那張表只存兩個 id。課名改了，只要改 courses 表的一格，所有報名記錄自動跟著對。' },
+        '拆完之後，原本那張報名表的每一個問題都有了明確的答案：',
+        { type: 'table', caption: '整理前後，同一個問題怎麼回答', head: ['問題', '整理前', '整理後'], rows: [
+          ['SQL 基礎有幾個人報', '每格拆字串、數「SQL 基礎」出現幾次', 'enrollments 裡 course_id = 2 的列數'],
+          ['阿明換了電話', '找出阿明的每一列逐一修改', '改 students 表的一格'],
+          ['Python 入門漲價', '過去的金額不知道該不該改', '改 courses 表的一格；要保留當時價格就在報名表多存一欄'],
+          ['這個月營收', '把「4,200 元」轉回數字再加總', '把報名和課程價格接起來加總（2-2）'],
+        ] },
+        '整理後的資料可以直接查。下面的範例把三張表建好了，先看課程表，再自己改改看：',
+        { type: 'widget', name: 'sqlrun', props: {
+          title: '看看整理後的課程表',
+          setup: M0_SCHOOL,
+          query: 'SELECT * FROM courses;',
+          note: '預期 5 列。試著改成 `SELECT title, price FROM courses WHERE price < 2000;`，應該剩下 SQL 基礎（1800）和 Excel 進階（1500）。',
+        } },
+        '三條規矩各自擋掉一種常見的麻煩。整理任何一份資料時，可以拿這張表逐條檢查：',
+        { type: 'table', caption: '一張好表的三條規矩', head: ['規矩', '違反的樣子', '會造成什麼'], rows: [
+          ['一列一件事', '一列同時是「學生資料」又是「報名記錄」', '學生報兩門課就要寫兩列，電話重複存兩次'],
+          ['一欄一種屬性', '「備註」欄有時放電話、有時放生日', '無法篩選、無法排序，只能用眼睛看'],
+          ['一格一個值', '「報名課程」寫「Python 入門、SQL 基礎」', '統計、篩選都要先拆字串'],
+        ] },
+        '上面範例的三張表，用 SQL 建起來是這樣。每一欄都宣告了名稱和型別，`INTEGER PRIMARY KEY` 讓 SQLite 自動編號（2-1 細講）：',
+        { type: 'code', lang: 'sql', title: '建立三張表', code: "CREATE TABLE students (\n  id    INTEGER PRIMARY KEY,\n  name  TEXT NOT NULL,\n  phone TEXT\n);\n\nCREATE TABLE courses (\n  id    INTEGER PRIMARY KEY,\n  title TEXT NOT NULL,\n  hours INTEGER,\n  price INTEGER          -- 新台幣，只存數字\n);\n\nCREATE TABLE enrollments (\n  student_id  INTEGER,   -- 對應 students.id\n  course_id   INTEGER,   -- 對應 courses.id\n  enrolled_on TEXT       -- 例如 '2026-11-03'\n);" },
+        '命名有幾個實務習慣。表名和欄名用英文小寫加底線（`enrolled_on`），中文欄名在 SQLite 能用，但換工具或寫程式時常要加引號，容易出錯。有單位的數字把單位寫進欄名或註解，例如 `price` 旁邊註明新台幣、`duration_min` 表示分鐘。',
+        '同一份資料，不同的人可能拆出不同的表，這很正常。判斷標準是：**同一個事實是不是只存在一個地方**。如果改一門課的價格要改好幾列，表就還沒拆好；4-1 的正規化會把這個判斷講得更精確。',
+        '「報了 SQL 基礎的有誰」這種要跨表的問題，要把表接起來，那是 2-2 的 JOIN。現在只要記得：**拆開是為了每件事只存一次**，接回來是查詢的工作。',
+        { type: 'heading', id: 'deep-relation', text: '深入：「關聯」指的是表本身' },
+        '很多人以為「關聯式」是指表和表之間的連線。其實這個詞來自 Codd 在 1970 年的論文：數學上的 relation 是「一群同樣格式的資料組合成的集合」，也就是一張表。表之間的連線在關聯式模型裡只是「兩張表剛好有相同的值」。',
+        '「集合」這個出身解釋了兩件事：列沒有順序（集合沒有順序），以及理論上不該有完全相同的兩列（集合不重複）。實務上 SQL 允許重複列，所以每張表都會加一個 id 欄來區分，這就是 2-1 的主鍵。',
+        '另一個常見的設計問題是「這該是一欄，還是一列？」。把每月營業額做成 `jan`、`feb`、`mar` … 十二個欄位，看起來像試算表，但明年就要再加十二欄，「哪個月最高」也很難查。判斷方法：會隨時間一直增加的東西放成列（一個月一列），固定不變的屬性才放成欄。',
+        '試算表習慣「橫著長」，資料庫習慣「直著長」。表的欄位應該很少改，列可以無限增加；欄位要改的時候，就是 4-3 的 migration。',
+        '關聯式不是唯一選擇。每筆資料欄位差很多、需要整包讀寫的情境（例如一份份不同格式的表單），文件型資料庫或 JSON 欄位比較順手，7-2 會看到 PostgreSQL 怎麼在表裡放 JSON。',
+      ],
+    },
+    mistakes: [
+      { wrong: '一格塞多個值，例如「報名課程」寫成「Python 入門、SQL 基礎」。', why: '資料庫看到的是一整段文字。統計每門課人數要拆字串，打錯一個頓號就漏算。', right: '多個值拆成另一張表，一個值一列（上面的 enrollments）。' },
+      { wrong: '數字欄存成「4,200 元」。', why: '加了逗號和單位就變成文字，加總、比大小都會錯（1-4）。', right: '只存 `4200`，單位寫進欄名，例如 `price_twd`。' },
+      { wrong: '假設「最後一列就是最新的資料」。', why: '表是集合，資料庫可以用任何順序回傳列；刪除、重整之後順序就會變。', right: '加一欄 `created_at` 記錄時間，查詢時用 `ORDER BY created_at DESC`（1-1）。' },
+    ],
+    keypoints: [
+      '表放同一種東西：一列一筆、一欄一種屬性、一格一個值。',
+      '一份資料裡有幾種「東西」，就拆成幾張表，用 id 連起來。',
+      '列沒有順序；需要順序時，在查詢裡寫 ORDER BY。',
+    ],
+    sources: ['m0-codd', 'm0-sqlite-lang'],
+  },
+
+  '0-3': {
+    goals: [
+      '在 Windows 或 macOS 裝好 `sqlite3` 並確認版本',
+      '建立一個資料庫檔，建表、新增資料、查詢',
+      '分清楚 SQL 敘述和 `sqlite3` 自己的點指令（`.tables`、`.mode`）',
+    ],
+    analogy: {
+      text: ['伺服器型資料庫像**餐廳**：要有人開店、顧店，你得連線過去點餐。[[SQLite]] 像自己帶的便當盒：整個資料庫就是一個檔案，複製、寄送、備份都跟一般檔案一樣，打開就能用。'],
+      limit: ['便當通常一個人吃。SQLite 檔可以同時給很多程式讀，但同一時間只允許一個程式寫入；寫入通常只要幾毫秒，所以大家輪流就好。'],
+    },
+    model: {
+      svg: `<svg viewBox="0 0 560 300" role="img" aria-label="左邊：SQLite 函式庫嵌在你的程式或 sqlite3 指令裡面，直接讀寫 shop.db 一個檔案。右邊：伺服器型資料庫，你的程式經過網路連線到常駐的資料庫伺服器，伺服器再讀寫資料檔">
+        ${M0_ARROW('m0a4')}
+        <text x="135" y="30" text-anchor="middle" font-size="19" font-weight="900">SQLite：嵌在程式裡</text>
+        <text x="425" y="30" text-anchor="middle" font-size="19" font-weight="900">伺服器型：另一個程式</text>
+        <path d="M280 14 V290" class="stroke-ink" stroke-width="2" stroke-dasharray="6 6" data-free-ends="分隔線"/>
+        <rect x="20" y="50" width="230" height="150" class="fill-surface stroke-ink" stroke-width="4"/>
+        <text x="135" y="82" text-anchor="middle" font-size="18">你的程式或 sqlite3</text>
+        <rect x="40" y="100" width="190" height="72" style="fill:var(--m0)" class="stroke-ink" stroke-width="4"/>
+        <text x="135" y="143" text-anchor="middle" font-size="19" font-weight="900" class="on-color">SQLite 函式庫</text>
+        <rect x="75" y="234" width="120" height="48" style="fill:var(--m4)" class="stroke-ink" stroke-width="4"/>
+        <text x="135" y="265" text-anchor="middle" font-size="19" class="on-color mono">shop.db</text>
+        <path d="M135 200 V234" class="stroke-ink" stroke-width="3" marker-end="url(#m0a4)"/>
+        <rect x="310" y="50" width="230" height="50" class="fill-surface stroke-ink" stroke-width="4"/>
+        <text x="425" y="82" text-anchor="middle" font-size="19">你的程式</text>
+        <path d="M425 100 V140" class="stroke-ink" stroke-width="3" marker-end="url(#m0a4)"/>
+        <text x="435" y="126" font-size="17">網路連線</text>
+        <rect x="310" y="140" width="230" height="60" style="fill:var(--m7)" class="stroke-ink" stroke-width="4"/>
+        <text x="425" y="177" text-anchor="middle" font-size="18" font-weight="900" class="on-color">資料庫伺服器（常駐）</text>
+        <rect x="365" y="234" width="120" height="48" class="fill-surface stroke-ink" stroke-width="4"/>
+        <text x="425" y="265" text-anchor="middle" font-size="19">資料檔</text>
+        <path d="M425 200 V234" class="stroke-ink" stroke-width="3" marker-end="url(#m0a4)"/>
+      </svg>`,
+      caption: 'SQLite 沒有「連線到伺服器」這一步：開一個檔案就是開一個資料庫。',
+    },
+    define: [
+      { term: 'SQL', en: 'Structured Query Language', def: '對關聯式資料庫下指令的標準語言：建表、新增、修改、刪除、查詢都用它。各家資料庫都支援核心語法，細節各有差異。', example: "`SELECT name FROM members WHERE city = '台北';`" },
+      { term: 'SQLite', en: 'SQLite', def: '一個不需要伺服器的關聯式資料庫引擎：整個資料庫存在一個檔案裡，以函式庫的形式嵌進程式。手機、瀏覽器、作業系統裡都有它。', example: '`sqlite3 shop.db` 打開（或建立）`shop.db`。' },
+    ],
+    examples: {
+      blocks: [
+        { type: 'heading', id: 'install', text: '安裝與確認版本' },
+        '本書用 `sqlite3` 這個指令列程式（官方叫 CLI）。截至 2026-12-04，最新版是 **3.54.1**（2026-10-16 發布）。版本差一點沒關係，本書的查詢在 3.40 以後的版本都能跑。',
+        { type: 'tabs', label: '依作業系統選擇', tabs: [
+          { label: 'Windows 11', blocks: [
+            '用內建的套件管理器 winget 安裝（winget 見《終端機指令》6-1）。打開 PowerShell：',
+            { type: 'code', lang: 'powershell', title: '安裝 SQLite 指令列工具', code: 'winget install --id SQLite.SQLite --exact\n\n# 裝完關掉 PowerShell 再重開，讓新指令生效\nsqlite3 --version' },
+            '這個套件是官方的 `sqlite-tools-win-x64` 壓縮檔，winget 會解壓縮並建立 `sqlite3` 指令。重開後還是出現「無法辨識」，代表它不在 PATH 裡，見《終端機指令》4-2。',
+            '不想用 winget 的話：到 sqlite.org 的下載頁，下載 `sqlite-tools-win-x64-3540100.zip`，解壓縮到一個固定資料夾，再把那個資料夾加進 PATH。',
+          ] },
+          { label: 'macOS', blocks: [
+            'macOS 內建 `sqlite3`，先確認：',
+            { type: 'code', lang: 'zsh', title: '用內建的 sqlite3', code: 'which sqlite3       # 通常是 /usr/bin/sqlite3\nsqlite3 --version' },
+            '內建版本跟著系統更新，通常比最新版舊一些，學這本書夠用。想用最新版，用 Homebrew 安裝：',
+            { type: 'code', lang: 'zsh', title: '用 Homebrew 裝最新版', code: 'brew install sqlite\n\n# Homebrew 不會蓋掉系統內建的 sqlite3，要自己把新版放到 PATH 前面\necho \'export PATH="$(brew --prefix sqlite)/bin:$PATH"\' >> ~/.zshrc\nsource ~/.zshrc\nsqlite3 --version' },
+            'Homebrew 把這個套件標成 keg-only，意思是「系統已經有了，所以不自動連結」。上面第二段就是手動把它排到前面（`.zshrc` 見《終端機指令》4-4）。',
+          ] },
+        ] },
+        { type: 'widget', name: 'term', props: { shell: 'zsh', title: '打開一個資料庫檔', steps: [
+          { cmd: 'sqlite3 --version', out: '3.54.1 2026-10-16 …（後面是原始碼的識別碼）', note: '先確認版本。開頭的 3.54.1 就是版本號。' },
+          { cmd: 'sqlite3 shop.db', out: 'SQLite version 3.54.1 2026-10-16 …\nEnter ".help" for usage hints.\nsqlite> ', note: '打開目前資料夾裡的 `shop.db`；檔案不存在就建立一個新的。提示字元變成 `sqlite>`，代表現在打的字是給 SQLite 的，不是給 shell 的。' },
+        ] } },
+        { type: 'heading', id: 'first-query', text: '第一個查詢' },
+        '在 `sqlite>` 後面貼上這段。前半建一張會員表，中間放三筆資料，最後問「台北的會員有誰、各有幾點」：',
+        { type: 'code', lang: 'sql', title: '貼到 sqlite> 後面', code: "CREATE TABLE members (\n  id     INTEGER PRIMARY KEY,\n  name   TEXT NOT NULL,\n  city   TEXT,\n  points INTEGER\n);\n\nINSERT INTO members (name, city, points) VALUES\n  ('阿明', '台北', 120),\n  ('小華', '台中', 80),\n  ('美玲', '台北', 45);\n\nSELECT name, points FROM members WHERE city = '台北';" },
+        '結果是兩列：阿明 120、美玲 45。3.53 以後的版本預設用框線表格顯示；舊版會顯示成 `阿明|120` 這種用直線分隔、沒有欄名的樣子，先打 `.mode box` 再查一次就會變成表格。',
+        '每段 SQL 都以分號 `;` 結尾。`id` 沒有給值，SQLite 會自動編號 1、2、3。手邊還沒裝好也沒關係，同一段可以直接在頁面上跑：',
+        { type: 'widget', name: 'sqlrun', props: {
+          title: '同一個查詢，在頁面上執行',
+          setup: M0_MEMBERS,
+          query: "SELECT name, points FROM members WHERE city = '台北';",
+          note: '預期兩列：阿明 120、美玲 45。把 `台北` 改成 `台中` 再執行，應該只剩小華 80。',
+        } },
+        { type: 'svg', svg: `<svg viewBox="0 0 560 300" role="img" aria-label="在 sqlite> 提示字元後打的一行字有兩條路：開頭是點的，例如 .tables 和 .mode box，由 sqlite3 程式自己處理，不用分號；其他的是 SQL 敘述，會累積到看見分號才交給 SQLite 引擎，沒打分號會出現 ...> 等你補上">
+          ${M0_ARROW('m0a5')}
+          <rect x="150" y="10" width="260" height="50" class="fill-surface stroke-ink" stroke-width="4"/>
+          <text x="280" y="42" text-anchor="middle" font-size="19"><tspan class="mono">sqlite&gt;</tspan> 你打的一行</text>
+          <g class="stroke-ink" stroke-width="3" fill="none" marker-end="url(#m0a5)"><path d="M230 60 L140 110"/><path d="M330 60 L420 110"/></g>
+          <rect x="10" y="110" width="260" height="92" style="fill:var(--m2)" class="stroke-ink" stroke-width="4"/>
+          <text x="140" y="138" text-anchor="middle" font-size="18" font-weight="900" class="on-color">開頭是 .（點指令）</text>
+          <text x="140" y="164" text-anchor="middle" font-size="18" class="on-color mono">.tables .mode box</text>
+          <text x="140" y="190" text-anchor="middle" font-size="18" class="on-color">sqlite3 自己處理</text>
+          <text x="140" y="240" text-anchor="middle" font-size="18">不用分號，按 Enter 就生效</text>
+          <rect x="290" y="110" width="260" height="92" style="fill:var(--m0)" class="stroke-ink" stroke-width="4"/>
+          <text x="420" y="138" text-anchor="middle" font-size="18" font-weight="900" class="on-color">其他：SQL 敘述</text>
+          <text x="420" y="164" text-anchor="middle" font-size="18" class="on-color">累積到看見 ; 為止</text>
+          <text x="420" y="190" text-anchor="middle" font-size="18" class="on-color">再交給 SQLite 引擎</text>
+          <path d="M420 202 V230" class="stroke-ink" stroke-width="3" marker-end="url(#m0a5)"/>
+          <rect x="290" y="230" width="260" height="62" class="fill-surface stroke-ink" stroke-width="4" stroke-dasharray="10 6"/>
+          <text x="420" y="256" text-anchor="middle" font-size="18">沒打 ; 會出現 <tspan class="mono">...&gt;</tspan></text>
+          <text x="420" y="282" text-anchor="middle" font-size="18">補上 ; 再按 Enter</text>
+        </svg>`, caption: '點指令是 `sqlite3` 這個程式的功能，換成 Python 或其他工具連 SQLite 時就不存在；SQL 才是到哪裡都通用的部分。' },
+        { type: 'table', caption: '常用的點指令', head: ['點指令', '做什麼'], rows: [
+          ['`.tables`', '列出所有表'],
+          ['`.schema members`', '看 members 表是怎麼建的'],
+          ['`.mode box`', '用框線表格顯示結果'],
+          ['`.open 檔名.db`', '關掉目前的資料庫，改開另一個檔'],
+          ['`.help`', '列出所有點指令'],
+          ['`.quit`', '離開 sqlite3，回到 shell'],
+        ] },
+        { type: 'heading', id: 'deep-cli', text: '深入：同一個 sqlite3，不同版本顯示不一樣' },
+        '3.53.0（2026-04-09）起，`sqlite3` 在互動模式下預設改用一種叫 qbox 的框線表格，字串會加上引號，太長的值會截斷。官方原本把這個改動排在 3.52.0，但 3.52.0 最後撤回沒有發布。被當成腳本執行時（輸入輸出接的是檔案或管線），仍然維持舊的 list 格式，避免既有腳本壞掉。',
+        '這是「同一個工具、不同版本行為不同」的典型例子：網路教學截圖的格式和你看到的不一樣，先看 `sqlite3 --version`。macOS 內建版和 Homebrew 版可能差好幾個版本號，兩個都在 PATH 上時，`which sqlite3` 會告訴你現在用的是哪一個。',
+        '資料庫檔本身的格式從 2004 年的 3.0.0 以來保持相容，新版可以打開舊檔。所以換版本只影響指令列的顯示和新功能，不會讓你的 `.db` 檔打不開。',
+      ],
+    },
+    mistakes: [
+      { wrong: '只打 `sqlite3` 沒加檔名，建了表、放了資料，`.quit` 之後資料全部不見。', why: '沒給檔名時，sqlite3 用的是只存在記憶體裡的暫時資料庫，離開就刪掉。', right: '一開始就打 `sqlite3 shop.db`。已經在暫時資料庫裡做了事，用 `.save shop.db` 存下來（同名檔案會被直接覆蓋，先確認檔名）。' },
+      { wrong: '在 `sqlite>` 後面打 `sqlite3 --version`，或在 PowerShell 裡直接打 `SELECT …`。', why: '兩層提示字元各自只聽得懂自己的語言：shell 不懂 SQL，SQLite 不懂 shell 指令。', right: '先看提示字元：`PS>` 或 `%` 是 shell，`sqlite>` 是 SQLite。要回 shell 用 `.quit`。' },
+      { wrong: '查詢打完按 Enter，畫面出現 `...>` 就停住，以為當機。', why: 'SQL 敘述要看到分號才算結束，`...>` 是「還在等你打完」。', right: '補一個 `;` 再按 Enter。打錯想放棄這段，按 {kbd:Ctrl+C}。' },
+    ],
+    keypoints: [
+      'Windows 用 `winget install --id SQLite.SQLite --exact`，macOS 內建或用 `brew install sqlite`。',
+      '`sqlite3 檔名.db` 打開或建立資料庫；不給檔名的話，離開後資料就不見了。',
+      'SQL 以分號結尾；點指令是 sqlite3 自己的功能，不用分號。',
+    ],
+    sources: ['m0-download', 'm0-winget', 'm0-brew', 'm0-cli', 'm0-climode', 'm0-changes', 'm0-whentouse'],
+  },
+});
+
+defineSources({
+  'm0-whentouse': { title: 'SQLite：Appropriate Uses For SQLite', url: 'https://www.sqlite.org/whentouse.html' },
+  'm0-limits': { title: 'SQLite：Implementation Limits For SQLite（資料庫大小上限）', url: 'https://www.sqlite.org/limits.html' },
+  'm0-excel-limits': { title: 'Microsoft：Excel specifications and limits', url: 'https://support.microsoft.com/en-us/office/excel-specifications-and-limits-1672b34d-7043-467e-8e27-269d656771c3' },
+  'm0-codd': { title: 'E. F. Codd（1970）：A Relational Model of Data for Large Shared Data Banks', url: 'https://dl.acm.org/doi/10.1145/362384.362685' },
+  'm0-sqlite-lang': { title: 'SQLite：SQL As Understood By SQLite', url: 'https://www.sqlite.org/lang.html' },
+  'm0-download': { title: 'SQLite：Download Page', url: 'https://www.sqlite.org/download.html' },
+  'm0-winget': { title: 'winget-pkgs：SQLite.SQLite 套件清單', url: 'https://github.com/microsoft/winget-pkgs/tree/master/manifests/s/SQLite/SQLite' },
+  'm0-brew': { title: 'Homebrew Formulae：sqlite', url: 'https://formulae.brew.sh/formula/sqlite' },
+  'm0-cli': { title: 'SQLite：Command Line Shell For SQLite', url: 'https://www.sqlite.org/cli.html' },
+  'm0-climode': { title: 'SQLite：CLI 輸出格式（climode）', url: 'https://www.sqlite.org/climode.html' },
+  'm0-changes': { title: 'SQLite：Release History', url: 'https://www.sqlite.org/changes.html' },
+});
+}
+</script>

@@ -1,0 +1,418 @@
+<script>
+/* ==========================================================================
+   模組 7：進階設定（.gitignore、.gitattributes、tag、release、LFS、submodule）
+   ========================================================================== */
+defineTerms({
+  '.gitignore': { en: 'gitignore', def: '列出「不要交給 Git 追蹤」的檔案規則，放在專案裡一起 commit。只對還沒被追蹤的檔案有效。', example: '`node_modules/`、`*.log`、`.env`', lesson: '7-1' },
+  '.gitattributes': { en: 'gitattributes', def: '依路徑替檔案指定處理方式的規則檔：換行要轉成什麼、算不算文字檔、要不要交給 Git LFS。規則跟著專案走，每個人拿到的結果都一樣。', example: '`* text=auto`、`*.sh text eol=lf`', lesson: '7-1' },
+  'tag': { en: 'tag', def: '固定指向某個 commit 的名字，通常用來標版本。和分支不同，有新的 commit 時 tag 不會移動。', example: '`git tag -a v1.0.0 -m "第一版"`', lesson: '7-2' },
+  'release': { en: 'release', def: 'GitHub 上以某個 tag 為基礎的發行頁：版本說明、可下載的附件，以及自動附上的原始碼壓縮檔。', example: '`gh release create v1.0.0 --generate-notes`', lesson: '7-2' },
+  '語意化版本': { en: 'Semantic Versioning, SemVer', def: '版本號寫成 MAJOR.MINOR.PATCH 的規則：不相容的改動升 MAJOR、相容的新功能升 MINOR、相容的修正升 PATCH。', example: '1.4.2 → 1.4.3（修錯）→ 1.5.0（新功能）→ 2.0.0（不相容）', lesson: '7-2' },
+  'Git LFS': { en: 'Git Large File Storage', def: 'Git 的擴充：大檔案的本體放在另一台伺服器，儲存庫裡只存一個幾行的指標檔。clone 時只下載目前版本需要的大檔。', example: '`git lfs track "*.psd"`', lesson: '7-3' },
+  'submodule': { en: 'submodule', def: '把另一個 Git 儲存庫放進目前專案的某個資料夾。主專案只記錄「那個儲存庫的哪一個 commit」，不存它的檔案。', example: '`git submodule add <網址> vendor/ui-kit`', lesson: '7-3' },
+});
+
+defineSources({
+  'm7-gitignore': { title: 'Git 文件：gitignore（規則寫法、!、全域忽略檔）', url: 'https://git-scm.com/docs/gitignore' },
+  'm7-gitattributes': { title: 'Git 文件：gitattributes（text、text=auto、eol、--renormalize）', url: 'https://git-scm.com/docs/gitattributes' },
+  'm7-gh-eol': { title: 'GitHub Docs：Configuring Git to handle line endings', url: 'https://docs.github.com/en/get-started/git-basics/configuring-git-to-handle-line-endings' },
+  'm7-git-tag': { title: 'Git 文件：git-tag（lightweight 與 annotated、On Re-tagging）', url: 'https://git-scm.com/docs/git-tag' },
+  'm7-semver': { title: 'Semantic Versioning 2.0.0', url: 'https://semver.org/' },
+  'm7-gh-releases': { title: 'GitHub Docs：About releases（附件數量與大小上限）', url: 'https://docs.github.com/en/repositories/releasing-projects-on-github/about-releases' },
+  'm7-gh-immutable': { title: 'GitHub Docs：Immutable releases', url: 'https://docs.github.com/en/code-security/supply-chain-security/understanding-your-software-supply-chain/immutable-releases' },
+  'm7-gh-cli-release': { title: 'GitHub CLI manual：gh release create', url: 'https://cli.github.com/manual/gh_release_create' },
+  'm7-gh-large': { title: 'GitHub Docs：About large files on GitHub（50 MiB 警告、100 MiB 阻擋）', url: 'https://docs.github.com/en/repositories/working-with-files/managing-large-files/about-large-files-on-github' },
+  'm7-gh-lfs': { title: 'GitHub Docs：About Git Large File Storage（指標檔、各方案單檔上限）', url: 'https://docs.github.com/en/repositories/working-with-files/managing-large-files/about-git-large-file-storage' },
+  'm7-gh-lfs-billing': { title: 'GitHub Docs：Git LFS billing（免費額度）', url: 'https://docs.github.com/en/billing/concepts/product-billing/git-lfs' },
+  'm7-submodule': { title: 'Git 文件：git-submodule', url: 'https://git-scm.com/docs/git-submodule' },
+});
+
+/* 圖用的小工具：方框、箭頭 */
+function m7Box(x, y, w, h, color, title, sub) {
+  const look = color ? `style="fill:var(--${color})" class="stroke-ink"` : 'class="fill-surface stroke-ink"';
+  const ink = color ? ' class="on-color"' : '';
+  const ty = sub ? y + h / 2 - 4 : y + h / 2 + 7;
+  return `<rect x="${x}" y="${y}" width="${w}" height="${h}" ${look} stroke-width="3"/>`
+    + `<text x="${x + w / 2}" y="${ty}" text-anchor="middle" font-size="19" font-weight="900"${ink}>${title}</text>`
+    + (sub ? `<text x="${x + w / 2}" y="${y + h / 2 + 20}" text-anchor="middle" font-size="18"${ink}>${sub}</text>` : '');
+}
+function m7Marker(id) {
+  return `<defs><marker id="${id}" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" class="fill-ink"/></marker></defs>`;
+}
+function m7Line(d, id) { return `<path d="${d}" class="stroke-ink" stroke-width="3" fill="none" marker-end="url(#${id})"/>`; }
+
+const M7_GITIGNORE = `# 相依套件與建置產物：隨時可以重新產生
+node_modules/
+dist/
+__pycache__/
+.venv/
+
+# 秘密：只把範例檔放進版本控制（8-1）
+.env
+.env.*
+!.env.example
+
+# 執行時產生的紀錄
+*.log
+`;
+
+const M7_GITATTRIBUTES = `# 預設：讓 Git 判斷是不是文字檔；文字檔在儲存庫裡一律存 LF
+* text=auto
+
+# shell 腳本在每一台電腦都要是 LF，否則 macOS、Linux 跑不起來
+*.sh text eol=lf
+
+# Windows 專用的腳本保持 CRLF
+*.ps1 text eol=crlf
+*.bat text eol=crlf
+*.cmd text eol=crlf
+
+# 二進位檔：不轉換換行、不顯示文字 diff
+*.png binary
+*.jpg binary
+*.pdf binary
+`;
+
+const M7_LFS_DEFAULT = { size: 200, versions: 10 };
+
+defineLessons({
+  '7-1': {
+    goals: [
+      '寫出 .gitignore 規則，並用 `git check-ignore -v` 查出檔案為什麼被忽略',
+      '把已經被追蹤的檔案移出版本控制，同時保留本機的檔案',
+      '用 .gitattributes 統一 Windows 與 macOS 的換行，看懂 `git ls-files --eol`',
+    ],
+    analogy: {
+      text: ['大樓管理員手上有兩張表。第一張是「謝絕入內」名單：名單上的人在門口就被擋下，這是 [[.gitignore]]。', '第二張是「物品處理標籤」：已經進門的包裹，依標籤決定要冷藏還是小心輕放，這是 [[.gitattributes]]，它決定進到 Git 的檔案換行怎麼存、算不算文字檔。'],
+      limit: ['名單只擋還沒進門的人。已經被 Git 追蹤的檔案，事後才寫進 .gitignore 也不會被趕出去，要自己用指令請它離開。'],
+    },
+    model: {
+      svg: `<svg viewBox="0 0 560 300" role="img" aria-label="專案資料夾裡有 index.js、deploy.sh、.env、build/ 四樣東西；先經過 .gitignore，.env 和 build/ 被擋在門外；剩下的再經過 .gitattributes 決定換行與檔案類型；最後進到儲存庫的是 index.js、deploy.sh 和 .gitignore，文字檔全部存成 LF">
+        ${m7Marker('m7a1')}
+        <rect x="10" y="40" width="140" height="240" class="fill-surface stroke-ink" stroke-width="3"/>
+        <text x="80" y="72" text-anchor="middle" font-size="19" font-weight="900">專案資料夾</text>
+        <text x="24" y="112" font-size="18" class="mono">index.js</text>
+        <text x="24" y="147" font-size="18" class="mono">deploy.sh</text>
+        <text x="24" y="182" font-size="18" class="mono">.env ✗</text>
+        <text x="24" y="217" font-size="18" class="mono">build/ ✗</text>
+        ${m7Box(190, 40, 180, 96, 'm1', '.gitignore', '擋在門外')}
+        ${m7Box(190, 184, 180, 96, 'm6', '.gitattributes', '換行與類型')}
+        <rect x="410" y="40" width="140" height="240" style="fill:var(--m3)" class="stroke-ink" stroke-width="3"/>
+        <text x="480" y="72" text-anchor="middle" font-size="19" font-weight="900" class="on-color">儲存庫</text>
+        <text x="424" y="112" font-size="18" class="mono on-color">index.js</text>
+        <text x="424" y="147" font-size="18" class="mono on-color">deploy.sh</text>
+        <text x="424" y="182" font-size="18" class="mono on-color">.gitignore</text>
+        <text x="480" y="252" text-anchor="middle" font-size="18" class="on-color">文字存成 LF</text>
+        ${m7Line('M150 88 H188', 'm7a1')}${m7Line('M280 136 V182', 'm7a1')}${m7Line('M370 232 H408', 'm7a1')}
+      </svg>`,
+      caption: '兩個規則檔本身也要 commit，規則才會跟著專案給每一個人。',
+    },
+    define: [
+      { term: '.gitignore', en: 'gitignore', def: '不要追蹤的檔案規則；只對還沒被追蹤的檔案有效。', example: '`*.log`' },
+      { term: '.gitattributes', en: 'gitattributes', def: '依路徑指定換行、文字或二進位、LFS 等處理方式，規則跟著專案走。', example: '`*.sh text eol=lf`' },
+    ],
+    examples: {
+      blocks: [
+        { type: 'heading', id: 'ignore', text: '.gitignore：哪些東西不該進 Git' },
+        '判斷原則只有一條：能從別的東西重新產生的、只屬於你這台電腦的、含有秘密的，都不進 Git。下面是一個 Node.js 加 Python 專案常見的寫法，放在專案最上層，檔名就叫 `.gitignore`。',
+        { type: 'code', lang: 'text', title: '.gitignore', code: M7_GITIGNORE },
+        { type: 'table', head: ['寫法', '意思', '例子'], rows: [
+          ['`*.log`', '任何資料夾裡、副檔名是 .log 的檔案', '`app.log`、`logs/today.log`'],
+          ['`build/`', '結尾有 `/`：只比對資料夾', '`build/`、`web/build/`'],
+          ['`/todo.txt`', '開頭有 `/`：只比對和 .gitignore 同一層的', '`todo.txt`，但不含 `docs/todo.txt`'],
+          ['`**/temp`', '任何深度的 temp', '`temp`、`a/b/temp`'],
+          ['`!keep.log`', '開頭有 `!`：把前面排除的再加回來', '`*.log` 之後寫 `!keep.log`'],
+          ['`# 說明`', '註解', '—'],
+        ], caption: '上層資料夾整個被排除時，裡面的 `!` 規則救不回來：Git 根本不會進那個資料夾看。' },
+        '規則一多，很難一眼看出某個檔案為什麼沒出現在 `git status`。`git check-ignore -v` 會指出是哪一個檔案的第幾行擋下它。',
+        { type: 'code', lang: 'text', title: 'git check-ignore -v（Git 2.47 實測輸出）', code: '$ git check-ignore -v secret.cfg app.log keep.log index.js\n.gitignore:2:secret.cfg\tsecret.cfg\n.gitignore:3:*.log\tapp.log\n.gitignore:4:!keep.log\tkeep.log' },
+        '讀法：每行是「規則檔:行號:規則　檔名」。`keep.log` 對到的是 `!keep.log`，代表它被加回來、不會被忽略；`index.js` 沒有出現，代表沒有任何規則擋它。',
+        { type: 'heading', id: 'untrack', text: '已經 commit 的檔案，怎麼請它離開' },
+        '`debug.log` 已經被 commit 過，現在才寫進 .gitignore，`git status` 還是會一直顯示它被修改。原因是 .gitignore 只管「還沒被追蹤」的檔案。做法是從[[暫存區]]拿掉，但留著[[工作區]]的檔案：',
+        { type: 'code', lang: 'bash', title: '停止追蹤，但不刪本機檔案（PowerShell 與 zsh 相同）', code: 'git rm --cached debug.log      # 資料夾要加 -r：git rm -r --cached logs/\ngit status --short             # 會看到 D  debug.log\ngit commit -m "chore: stop tracking debug.log"' },
+        '`D` 代表下一個 [[commit]] 會從儲存庫刪掉它，你的硬碟上檔案還在。注意：同事 [[pull]] 這個 commit 時，**他電腦上的那個檔案會被刪掉**；如果那是他的設定檔，先提醒他備份。',
+        { type: 'callout', variant: 'warn', title: '含秘密的檔案不能只這樣處理', body: ['`git rm --cached` 只讓「之後」的 commit 不再包含它，歷史裡的舊 commit 還有完整內容。金鑰、密碼已經被 commit 過，照 8-1 的順序處理。'] },
+        { type: 'heading', id: 'eol', text: '換行：同一個檔案，兩種結尾' },
+        '0-2 已經看過 `core.autocrlf`：Windows 的文字檔每行結尾是 `\\r\\n`（CRLF），macOS 與 Linux 只有 `\\n`（LF）。問題是 `core.autocrlf` 存在每個人自己的電腦裡，只要有一個人設錯，儲存庫就會混進 CRLF。.gitattributes 把規則寫進專案，誰 clone 都一樣。',
+        '下面模擬一個真實情況：你在 Windows 用編輯器存了 `deploy.sh`（CRLF），commit 之後，macOS 的同事和你另一台 Windows 電腦各 clone 一次。切換 .gitattributes 與 Windows 的 `core.autocrlf`，看每一站實際的位元組。',
+        { type: 'widget', name: 'm7eol', props: {} },
+        '模擬器的每一種組合都用 Git 2.47 在暫存資料夾實際跑過：macOS 端用 `core.eol=lf`、`core.autocrlf` 未設定或 `input`，兩者 checkout 結果相同。結論是只要 .gitattributes 寫了 `eol=lf`，每台電腦的設定都改不了結果。',
+        { type: 'svg', svg: `<svg viewBox="0 0 560 330" role="img" aria-label="誰決定 checkout 時的換行，由上往下看：第一，.gitattributes 有 eol=lf 或 crlf，就照 eol，每台電腦一樣；第二，只有 text=auto，儲存庫存 LF，checkout 時看各自的設定；第三，沒有 .gitattributes，全看每台電腦的 core.autocrlf">
+          ${m7Marker('m7a2')}
+          ${m7Box(10, 10, 250, 86, 'm6', '有 eol=lf／crlf', '.gitattributes')}
+          ${m7Box(300, 10, 250, 86, '', '照 eol 的值', '每台電腦都一樣')}
+          ${m7Box(10, 122, 250, 86, 'm2', '只有 text=auto', '.gitattributes')}
+          ${m7Box(300, 122, 250, 86, '', '儲存庫存 LF', 'checkout 看各自設定')}
+          ${m7Box(10, 234, 250, 86, 'm4', '沒有 .gitattributes', '')}
+          ${m7Box(300, 234, 250, 86, 'm7', '全看 autocrlf', '每台電腦各自決定')}
+          ${m7Line('M260 53 H298', 'm7a2')}${m7Line('M260 165 H298', 'm7a2')}${m7Line('M260 277 H298', 'm7a2')}
+        </svg>`, caption: '由上往下看，上一列成立就不看下一列。團隊專案至少要停在第二列，shell 腳本要停在第一列。' },
+        { type: 'heading', id: 'attributes', text: '一份可以直接用的 .gitattributes' },
+        { type: 'code', lang: 'text', title: '.gitattributes', code: M7_GITATTRIBUTES },
+        '`binary` 是 Git 內建的組合寫法，等於 `-text -diff -merge`：不轉換換行、`git diff` 不顯示亂碼、合併時不嘗試逐行合併。',
+        '既有專案加上這個檔案後，舊檔案不會自己改變，要做一次「重新正規化」，而且單獨成一個 commit，審查時才看得出這個 commit 只改了換行。',
+        { type: 'code', lang: 'bash', title: '既有專案套用 .gitattributes（PowerShell 與 zsh 相同）', code: 'git add .gitattributes\ngit add --renormalize .        # 依新規則重新存一次每個已追蹤的檔案\ngit status --short             # 列出換行被改掉的檔案\ngit commit -m "chore: normalize line endings"\ngit ls-files --eol             # 檢查：i/ 是儲存庫、w/ 是工作區' },
+        { type: 'code', lang: 'text', title: 'git ls-files --eol 的輸出（Windows，Git 2.47 實測）', code: 'i/lf    w/crlf  attr/text=auto         deploy.sh\ni/lf    w/lf    attr/text=auto eol=lf  scripts/run.sh' },
+        '`i/lf` 代表儲存庫裡存的是 LF，這是你要的；`w/crlf` 只是你這台 Windows 工作區的樣子。如果看到 `i/crlf`，代表儲存庫裡混進了 CRLF。',
+        { type: 'heading', id: 'deep', text: '深入：為什麼儲存庫裡要統一存 LF' },
+        'Git 用內容算[[雜湊]]。同一段程式，CRLF 版和 LF 版是兩份不同的內容：只要有人的編輯器把整個檔案改存成另一種換行，[[diff]] 就會顯示每一行都改過，真正改的那一行被淹沒，合併時也容易出現整檔[[衝突]]。',
+        '`text=auto` 靠檔案內容猜是不是文字檔，例如開頭附近出現 NUL 位元組就當成二進位。猜錯時用明確規則蓋過去：`*.svg text`、`*.dat binary`。另外，`text=auto` 不會去改「已經以 CRLF 存在儲存庫裡」的檔案，這是為了不讓你什麼都沒改就出現大量修改，所以才需要上面的 `--renormalize`。',
+        'Windows 上常見的警告「LF will be replaced by CRLF the next time Git touches it」只是通知，不是錯誤：Git 告訴你下次 checkout 這個檔案時，工作區會變成 CRLF。只要 `git ls-files --eol` 的 `i/` 是 `lf`，儲存庫就是乾淨的。',
+      ],
+    },
+    mistakes: [
+      { wrong: '把已經 commit 的 `debug.log` 寫進 .gitignore，就以為 Git 不再追蹤它。', why: '.gitignore 只對還沒被追蹤的檔案有效，已追蹤的檔案照樣出現在 `git status`。', right: '`git rm --cached debug.log` 再 commit；含秘密的檔案改照 8-1 處理。' },
+      { wrong: '請每個同事自己設定 `core.autocrlf`，期待大家結果一致。', why: '設定存在各自的電腦，只要有一個人設成 `false`，CRLF 就會混進儲存庫。', right: '在專案放 .gitattributes（至少 `* text=auto`，shell 腳本加 `eol=lf`）並 commit。' },
+      { wrong: '加了 .gitattributes 就結束，順便在同一個 commit 改功能。', why: '舊檔案不會自己轉換；之後有人碰到檔案時，換行變動會混進無關的 commit，審查看不出真正改了什麼。', right: '`git add --renormalize .` 單獨 commit 一次，再用 `git ls-files --eol` 檢查。' },
+    ],
+    practice: [
+      { level: '深入思考', type: 'reveal', q: ['團隊有兩個人用 Windows、一個人用 macOS，專案沒有 .gitattributes。macOS 同事說 `./deploy.sh` 一跑就出現找不到 `bash\\r` 的錯誤，但他什麼都沒改。請推理問題從哪裡來，並寫出修好、而且以後不會再發生的步驟。'], answer: ['推理：`bash\\r` 代表 shebang 那一行結尾多了 `\\r`，檔案在 macOS 工作區是 CRLF。macOS 的 Git 預設不會在 checkout 時加 `\\r`，所以 CRLF 是從儲存庫裡來的。也就是說，某位 Windows 同事的 `core.autocrlf` 是 `false`，把 CRLF 原封不動 commit 進去了。可以用 `git ls-files --eol deploy.sh` 驗證，應該會看到 `i/crlf`。', '修好：加 `.gitattributes`，寫 `* text=auto` 與 `*.sh text eol=lf`；執行 `git add --renormalize .`，確認 `deploy.sh` 出現在修改清單，單獨 commit。macOS 同事 pull 之後，`i/lf w/lf`，腳本就能跑。', '以後不再發生：規則在專案裡，Windows 同事的設定是什麼都不影響 .sh 檔。常見的錯誤想法是「請那位同事改成 `true` 就好」，下一個新同事加入時同樣的事又會發生。'] },
+    ],
+    keypoints: [
+      '.gitignore 只擋還沒被追蹤的檔案；已追蹤的用 `git rm --cached` 請它離開。',
+      '`git check-ignore -v` 指出哪一行規則擋下檔案；`git ls-files --eol` 看儲存庫與工作區的換行。',
+      '換行規則寫進 .gitattributes：`* text=auto`，shell 腳本 `eol=lf`，加完做一次 `--renormalize`。',
+    ],
+    sources: ['m7-gitignore', 'm7-gitattributes', 'm7-gh-eol'],
+  },
+
+  '7-2': {
+    goals: [
+      '分清楚輕量 tag 與附註 tag，建立並推送 tag',
+      '依語意化版本決定下一個版本號',
+      '從 tag 建立 GitHub release，附上檔案與自動產生的說明',
+    ],
+    analogy: {
+      text: ['一本書出版時，版權頁會寫「第一版」。印刷廠繼續改錯字、加內容，但「第一版」永遠指當初那一刷，這就是 [[tag]]。', '書店把這一版擺上架，附上書腰、簡介、贈品光碟，這是 [[release]]：替某個 tag 加上說明與可下載的東西。'],
+      limit: ['印好的書改不了；tag 技術上可以刪掉重建。但別人已經抓到的舊 tag 不會自動更新，所以實務上要把 tag 當成不能改。'],
+    },
+    model: {
+      svg: `<svg viewBox="0 0 560 300" role="img" aria-label="三個 commit a1、b2、c3 連成一條線；tag v1.0.0 固定指向 b2，上面掛著 Release v1.0.0，包含說明與附件；分支 main 指向 c3，下一個 commit d4 出現時 main 會跟著移過去，tag 留在原地">
+        <path d="M96 200 H184" class="stroke-ink" stroke-width="4"/>
+        <path d="M236 200 H324" class="stroke-ink" stroke-width="4"/>
+        <path d="M376 200 H464" class="stroke-ink" stroke-width="4" stroke-dasharray="8 8"/>
+        ${[[70, 'a1'], [210, 'b2'], [350, 'c3']].map(([x, t]) => `<circle cx="${x}" cy="200" r="26" style="fill:var(--m2)" class="stroke-ink" stroke-width="4"/><text x="${x}" y="206" text-anchor="middle" font-size="18" font-weight="900" class="on-color mono">${t}</text>`).join('')}
+        <circle cx="490" cy="200" r="26" class="fill-surface stroke-ink" stroke-width="4" stroke-dasharray="8 6"/>
+        <text x="490" y="206" text-anchor="middle" font-size="18" font-weight="900" class="mono">d4</text>
+        <rect x="110" y="20" width="200" height="76" style="fill:var(--m5)" class="stroke-ink" stroke-width="3"/>
+        <text x="210" y="52" text-anchor="middle" font-size="19" font-weight="900" class="on-color">Release v1.0.0</text>
+        <text x="210" y="80" text-anchor="middle" font-size="18" class="on-color">說明＋附件</text>
+        <path d="M210 96 V110" class="stroke-ink" stroke-width="3"/>
+        <rect x="150" y="110" width="120" height="40" style="fill:var(--m0)" class="stroke-ink" stroke-width="3"/>
+        <text x="210" y="137" text-anchor="middle" font-size="18" font-weight="900" class="on-color mono">v1.0.0</text>
+        <path d="M210 150 V174" class="stroke-ink" stroke-width="3"/>
+        <rect x="300" y="110" width="100" height="40" class="fill-surface stroke-ink" stroke-width="3"/>
+        <text x="350" y="137" text-anchor="middle" font-size="18" font-weight="900" class="mono">main</text>
+        <path d="M350 150 V174" class="stroke-ink" stroke-width="3"/>
+        <text x="210" y="256" text-anchor="middle" font-size="18">tag 留在原地</text>
+        <text x="470" y="256" text-anchor="middle" font-size="18">main 會跟著走</text>
+      </svg>`,
+      caption: '分支和 tag 都是指向 commit 的標籤（2-1）；差別只在有新 commit 時誰會移動。',
+    },
+    define: [
+      { term: 'tag', en: 'tag', def: '固定指向某個 commit 的名字，常用來標版本。', example: '`v1.0.0`' },
+      { term: 'release', en: 'release', def: 'GitHub 上以 tag 為基礎的發行頁，有說明與附件。', example: '`gh release create v1.0.0`' },
+      { term: '語意化版本', en: 'Semantic Versioning', def: 'MAJOR.MINOR.PATCH：不相容升 MAJOR、相容新功能升 MINOR、相容修正升 PATCH。', example: '`2.4.1`' },
+    ],
+    examples: {
+      blocks: [
+        { type: 'heading', id: 'tag', text: '兩種 tag' },
+        { type: 'table', head: ['', '輕量 tag（lightweight）', '附註 tag（annotated）'], rows: [
+          ['建立', '`git tag v1.0.0`', '`git tag -a v1.0.0 -m "第一個正式版"`'],
+          ['存了什麼', '只是一個名字，直接指向 commit', '一個獨立物件：打 tag 的人、時間、訊息，再指向 commit'],
+          ['`git cat-file -t` 顯示', '`commit`', '`tag`'],
+          ['適合', '自己暫時做記號', '對外發行的版本'],
+        ], caption: '發行版本用附註 tag。`git describe`、`git push --follow-tags` 預設都只看附註 tag。' },
+        { type: 'code', lang: 'bash', title: '建立、查看、推送 tag（PowerShell 與 zsh 相同）', code: 'git tag -a v1.0.0 -m "第一個正式版"   # 打在目前的 commit\ngit tag -a v0.9.0 3f2c1ab -m "補標舊版" # 打在指定的 commit\ngit tag --list "v1.*"                 # 列出\ngit show v1.0.0                       # 打 tag 的人、時間、訊息與 commit\ngit push origin v1.0.0                # tag 不會跟著一般的 git push 上去\ngit push --follow-tags                # 推分支時，順便推可達的附註 tag' },
+        '下面一步一步看：打完 tag 之後繼續 commit，[[分支]]往前走、tag 留在原地。這組步驟用 Git 2.47 實際跑過，`git log --oneline --decorate` 顯示的位置和圖一致。',
+        { type: 'widget', name: 'gitgraph', props: {
+          title: '打 tag 之後繼續開發',
+          steps: [
+            { cmd: 'git commit -m "結帳頁"', commits: [{ id: 'a1', parents: [] }], refs: { main: 'a1' }, head: 'main' },
+            { cmd: 'git commit -m "修正金額計算"', commits: [{ id: 'a1', parents: [] }, { id: 'b2', parents: ['a1'] }], refs: { main: 'b2' }, head: 'main' },
+            { cmd: 'git tag -a v1.0.0 -m "第一個正式版"', commits: [{ id: 'a1', parents: [] }, { id: 'b2', parents: ['a1'] }], refs: { main: 'b2', 'v1.0.0': 'b2' }, head: 'main', note: '沒有新的 commit，只多了一張標籤。' },
+            { cmd: 'git commit -m "新增折扣碼"', commits: [{ id: 'a1', parents: [] }, { id: 'b2', parents: ['a1'] }, { id: 'c3', parents: ['b2'] }], refs: { main: 'c3', 'v1.0.0': 'b2' }, head: 'main', note: '`main` 跟著新 commit 走，`v1.0.0` 留在 b2。' },
+            { cmd: 'git describe', commits: [{ id: 'a1', parents: [] }, { id: 'b2', parents: ['a1'] }, { id: 'c3', parents: ['b2'] }], refs: { main: 'c3', 'v1.0.0': 'b2' }, head: 'main', note: '輸出像 `v1.0.0-1-gd8311a0`：最近的 tag、之後多了 1 個 commit、目前 commit 的縮寫雜湊。' },
+          ],
+        } },
+        { type: 'heading', id: 'semver', text: '版本號怎麼決定：語意化版本' },
+        { type: 'svg', svg: `<svg viewBox="0 0 560 230" role="img" aria-label="版本號 2.4.1-rc.1+build.5 的拆解：2 是 MAJOR，不相容的改動；4 是 MINOR，相容的新功能；1 是 PATCH，相容的修正；-rc.1 是預發行標記，排在正式版前面；+build.5 是建置資訊，不影響排序">
+          <rect x="35" y="30" width="50" height="64" style="fill:var(--m7)" class="stroke-ink" stroke-width="3"/>
+          <rect x="105" y="30" width="50" height="64" style="fill:var(--m4)" class="stroke-ink" stroke-width="3"/>
+          <rect x="175" y="30" width="50" height="64" style="fill:var(--m3)" class="stroke-ink" stroke-width="3"/>
+          <rect x="245" y="30" width="120" height="64" style="fill:var(--m5)" class="stroke-ink" stroke-width="3"/>
+          <rect x="385" y="30" width="165" height="64" class="fill-surface stroke-ink" stroke-width="3"/>
+          <text x="60" y="73" text-anchor="middle" font-size="30" font-weight="900" class="mono on-color">2</text>
+          <text x="95" y="73" text-anchor="middle" font-size="30" font-weight="900" class="mono">.</text>
+          <text x="130" y="73" text-anchor="middle" font-size="30" font-weight="900" class="mono on-color">4</text>
+          <text x="165" y="73" text-anchor="middle" font-size="30" font-weight="900" class="mono">.</text>
+          <text x="200" y="73" text-anchor="middle" font-size="30" font-weight="900" class="mono on-color">1</text>
+          <text x="305" y="73" text-anchor="middle" font-size="30" font-weight="900" class="mono on-color">-rc.1</text>
+          <text x="467" y="73" text-anchor="middle" font-size="30" font-weight="900" class="mono">+build.5</text>
+          <text x="60" y="130" text-anchor="middle" font-size="18" font-weight="900">MAJOR</text>
+          <text x="60" y="158" text-anchor="middle" font-size="18">不相容</text>
+          <text x="130" y="130" text-anchor="middle" font-size="18" font-weight="900">MINOR</text>
+          <text x="130" y="158" text-anchor="middle" font-size="18">新功能</text>
+          <text x="200" y="130" text-anchor="middle" font-size="18" font-weight="900">PATCH</text>
+          <text x="200" y="158" text-anchor="middle" font-size="18">修錯</text>
+          <text x="305" y="130" text-anchor="middle" font-size="18" font-weight="900">預發行</text>
+          <text x="305" y="158" text-anchor="middle" font-size="18">排在正式版前</text>
+          <text x="467" y="130" text-anchor="middle" font-size="18" font-weight="900">建置資訊</text>
+          <text x="467" y="158" text-anchor="middle" font-size="18">不影響排序</text>
+          <text x="20" y="208" font-size="18">升哪一位，它右邊的數字就歸零。</text>
+        </svg>`, caption: '規格（SemVer 2.0.0）的排序例子：`1.0.0-alpha < 1.0.0-beta < 1.0.0-rc.1 < 1.0.0`。' },
+        '「相容」是對使用者說的：用你程式或套件的人，不改他的程式就能升級，就是相容。下面輸入目前的版本，按你這次做了什麼，看下一個版本號，按幾次可以看出一串版本怎麼演進。',
+        { type: 'widget', name: 'm7semver', props: { start: '1.4.2' } },
+        { type: 'heading', id: 'release', text: '從 tag 建立 GitHub release' },
+        '[[GitHub]] 的 release 一定掛在某個 tag 上。網頁做法：儲存庫首頁右側的 Releases → Draft a new release → 選 tag → 按「Generate release notes」自動依合併過的 [[Pull Request]] 列出變更 → 上傳附件 → Publish。命令列用 `gh`（3-2 裝過）：',
+        { type: 'code', lang: 'bash', title: 'gh release create（PowerShell 與 zsh 相同）', code: '# tag 已經推上去；自動產生說明，附上 dist 資料夾裡的 zip\ngh release create v1.0.0 --generate-notes ./dist/*.zip\n\n# 先存成草稿，確認後再在網頁按發布；tag 不存在於遠端就中止\ngh release create v1.1.0-rc.1 --draft --prerelease --verify-tag --generate-notes' },
+        '`gh release create` 遇到遠端還沒有的 tag 時，會從預設分支最新的狀態幫你建一個；加 `--verify-tag` 可以避免打錯 tag 名稱卻默默建出新的。每個 release 會自動附上當時原始碼的 zip 與 tar.gz。',
+        { type: 'timely', body: ['查證於 2026-12-10：一個 release 最多 1,000 個附件，每個檔案要小於 2 GiB，總大小與下載流量沒有限制（GitHub Docs：About releases）。'] },
+        '自動產生的說明只是依 PR 標題列清單，發布前要自己補上使用者在意的事。一份好用的 release 說明通常有這幾段：',
+        { type: 'list', items: [
+          '**不相容的改動與升級步驟**放最上面：改了什麼、使用者要改哪一行，附前後對照。',
+          '新功能：一句話說用途，不是說實作。',
+          '修正：使用者看得到的症狀，例如「金額有小數時結帳失敗」，而不是「fix calc bug」。',
+          '已知問題與下一版預計處理的事。',
+        ] },
+        '如果 commit 訊息照 [[Conventional Commits]] 寫（5-2），`feat` 對應 MINOR、`fix` 對應 PATCH、標了 `BREAKING CHANGE` 的對應 MAJOR，版本號與說明都能半自動產生。',
+        '發行常和 [[GitHub Actions]] 一起用：workflow 設定在推送 `v*` 開頭的 tag 時觸發，自動建置、測試、建立 release，見 6-3。',
+        { type: 'heading', id: 'deep', text: '深入：tag 為什麼不該移動' },
+        'Git 的 `git-tag` 文件有一段專門講「重新打 tag」：你刪掉 `v1.0.0` 再打在另一個 commit 上，已經 [[fetch]] 過舊 tag 的人，Git 不會自動幫他換成新的。結果是同一個名字在不同人電腦上指向不同的程式碼，回報 bug 時說「我用的是 v1.0.0」也沒有意義。打錯了就發 `v1.0.1`，不要改舊的。',
+        'GitHub 的 immutable releases 把這個原則變成強制規則：在儲存庫或組織開啟後，發布出去的 release 對應的 tag 不能移動或刪除、附件不能修改，並自動產生一份可驗證的 release attestation；標題與說明仍可修改。官方建議先存草稿、附件全部上傳完再發布，因為發布後就鎖住了。這是要自己開啟的選項（查證於 2026-12-10）。',
+        '`0.y.z` 是開發期：規格寫明這段期間任何東西都可能改變，所以很多套件管理工具對 0 開頭的版本更保守。對外公開、有人依賴你的介面之後，就該發 `1.0.0`，從此照規則升版。',
+      ],
+    },
+    mistakes: [
+      { wrong: '`git tag v1.0.0` 之後 `git push`，以為 GitHub 上已經有 tag。', why: '一般的 `git push` 只推分支，tag 留在你的電腦。', right: '`git push origin v1.0.0`，或用 `git push --follow-tags` 推附註 tag。' },
+      { wrong: '發現 tag 打錯 commit，刪掉再打同一個名字。', why: '已經抓過舊 tag 的人不會自動更新，同一個版本號指向兩份不同的程式碼。', right: '保留舊 tag，修正後發 `v1.0.1`，在 release 說明寫清楚。' },
+      { wrong: '把函式改名、刪掉參數，卻只升 PATCH。', why: '使用者的工具會當成安全更新自動升級，升完程式就壞了。', right: '不相容的改動升 MAJOR；想維持相容，就保留舊名稱並標示即將移除，升 MINOR。' },
+    ],
+    practice: [
+      { level: '深入思考', type: 'reveal', q: ['你維護一個公開的工具函式庫，目前是 `1.4.2`。這次的改動有三件：修正一個日期格式錯誤；新增 `formatRange()`；把 `parseDate(str, tz)` 的 `tz` 改成必填。同事建議「改動不大，發 1.4.3 就好」。下一版應該是多少？有沒有辦法不升 MAJOR？'], answer: ['逐件判斷：修錯是 PATCH；新增函式是 MINOR；`tz` 從選填變必填，原本只傳一個參數的呼叫會壞，是不相容的改動，要升 MAJOR。同一版裡取最高的那一級，所以是 `2.0.0`。', '不升 MAJOR 的做法：讓 `tz` 維持選填，沒傳時沿用舊行為並印出即將淘汰的警告，這樣三件都是相容的，發 `1.5.0`。等累積夠多不相容改動，再一次發 `2.0.0` 並寫升級說明。', '同事的錯誤在於用「改動大小」判斷；語意化版本看的是「使用者要不要改程式」，一行的改動也可能是 MAJOR。'] },
+    ],
+    keypoints: [
+      'tag 固定指向一個 commit，不會隨新 commit 移動；發行版用附註 tag，記得另外推送。',
+      '版本號看使用者要不要改程式：不相容升 MAJOR、相容新功能升 MINOR、修錯升 PATCH。',
+      'release 是掛在 tag 上的發行頁；tag 打錯就發新版本，不要移動舊 tag。',
+    ],
+    sources: ['m7-git-tag', 'm7-semver', 'm7-gh-releases', 'm7-gh-cli-release', 'm7-gh-immutable'],
+  },
+
+  '7-3': {
+    goals: [
+      '判斷檔案該不該放進 Git，知道 GitHub 50 MiB 與 100 MiB 的界線',
+      '用 Git LFS 追蹤大檔案，看懂儲存庫裡的指標檔',
+      '加入、clone、更新 submodule，知道它記的是另一個儲存庫的某個 commit',
+    ],
+    analogy: {
+      text: ['圖書館的大型畫冊放在地下書庫，書架上只放一張調閱單，寫著編號與大小；要看時憑單子去書庫拿。[[Git LFS]] 就是這張調閱單：儲存庫裡只存幾行字，檔案本體放在另一台伺服器。', '[[submodule]] 像是書架上的一張卡片：「請看隔壁圖書館，第 0632 號書的這一版」。卡片不是書，借的人要另外去那間圖書館拿。'],
+      limit: ['調閱單丟了還能重印；LFS 伺服器上的本體如果被刪掉或額度用完，儲存庫裡的指標就找不回檔案。LFS 不是免費無限的倉庫。'],
+    },
+    model: {
+      svg: `<svg viewBox="0 0 560 300" role="img" aria-label="Git LFS 的結構：儲存庫裡的 design.psd 其實是一個只有三行、約 130 位元組的指標檔，寫著 version、oid（SHA-256）與 size；檔案本體 200 MB 放在 LFS 伺服器；checkout 時依 oid 下載本體">
+        ${m7Marker('m7a3')}
+        <rect x="10" y="20" width="300" height="190" class="fill-surface stroke-ink" stroke-width="3"/>
+        <text x="160" y="52" text-anchor="middle" font-size="19" font-weight="900">儲存庫裡的 design.psd</text>
+        <text x="28" y="92" font-size="18" class="mono">version spec/v1</text>
+        <text x="28" y="122" font-size="18" class="mono">oid sha256:4d7a…</text>
+        <text x="28" y="152" font-size="18" class="mono">size 209715200</text>
+        <text x="160" y="192" text-anchor="middle" font-size="18">3 行、約 130 位元組</text>
+        <rect x="370" y="20" width="180" height="190" style="fill:var(--m5)" class="stroke-ink" stroke-width="3"/>
+        <text x="460" y="70" text-anchor="middle" font-size="19" font-weight="900" class="on-color">LFS 伺服器</text>
+        <text x="460" y="120" text-anchor="middle" font-size="18" class="on-color">檔案本體</text>
+        <text x="460" y="150" text-anchor="middle" font-size="18" class="on-color">200 MB</text>
+        ${m7Line('M310 115 H368', 'm7a3')}
+        <text x="280" y="256" text-anchor="middle" font-size="18">checkout 時依 oid 下載本體</text>
+      </svg>`,
+      caption: '每個版本的本體都留在 LFS 伺服器；clone 時只下載目前 checkout 需要的那一版。',
+    },
+    define: [
+      { term: 'Git LFS', en: 'Git Large File Storage', def: '大檔案本體放在另一台伺服器，儲存庫只存指標檔。', example: '`git lfs track "*.psd"`' },
+      { term: 'submodule', en: 'submodule', def: '把另一個儲存庫放進資料夾，主專案只記錄它的某一個 commit。', example: '`git submodule add <網址> vendor/ui-kit`' },
+    ],
+    examples: {
+      blocks: [
+        { type: 'heading', id: 'which', text: '這個檔案該放哪裡' },
+        { type: 'table', head: ['檔案', '放哪裡', '為什麼'], rows: [
+          ['程式碼、設定範例、文件', 'Git', '文字檔，diff 看得懂，每次改動都很小'],
+          ['小圖示、字型（幾 MB 以內、很少改）', 'Git', '量小，不值得多一套工具'],
+          ['設計原始檔、影片、音檔、大型模型檔', 'Git LFS', '大而且常改，每個版本都留在一般 Git 裡，clone 會越來越慢'],
+          ['建置產物（`dist/`、安裝檔）', '不放；要發行就放 release 附件（7-2）', '可以重新產生'],
+          ['大型資料集', 'LFS 或外部儲存（雲端硬碟、物件儲存）', '看大小與更新頻率；超過 LFS 額度就放外部，儲存庫只放下載腳本'],
+          ['金鑰、密碼、個資', '永遠不放', '見 8-1'],
+        ] },
+        { type: 'timely', body: ['查證於 2026-12-10（GitHub Docs）：單一檔案超過 50 MiB，Git 推送時會警告；超過 100 MiB 會被 GitHub 擋下；用瀏覽器上傳的檔案上限 25 MiB。儲存庫建議小於 1 GB，強烈建議小於 5 GB。', 'Git LFS 的單檔上限：Free 與 Pro 2 GB、Team 4 GB、Enterprise Cloud 5 GB。個人帳號（Free、Pro）含 10 GiB 的 LFS 儲存空間與每月 10 GiB 的下載流量，超過依用量計費。'] },
+        { type: 'heading', id: 'lfs', text: 'Git LFS：三個指令' },
+        'Git for Windows 已經附帶 Git LFS；macOS 用 `brew install git-lfs` 安裝。每台電腦執行一次 `git lfs install`，之後在專案裡指定哪些檔案交給 LFS。',
+        { type: 'code', lang: 'bash', title: '把 .psd 交給 Git LFS（PowerShell 與 zsh 相同）', code: 'git lfs install                 # 每台電腦一次：掛上 LFS 的過濾器\ngit lfs track "*.psd"           # 規則寫進 .gitattributes\ngit add .gitattributes design.psd\ngit commit -m "feat: add design source via LFS"\ngit lfs ls-files                # 列出由 LFS 管理的檔案' },
+        { type: 'code', lang: 'text', title: '實測結果（git-lfs 3.6.1）', code: '$ cat .gitattributes\n*.psd filter=lfs diff=lfs merge=lfs -text\n\n$ git show HEAD:design.psd          # 儲存庫裡實際存的內容\nversion https://git-lfs.github.com/spec/v1\noid sha256:02fd167cd4145ffff847711a6b30342f79d9136ebeeb49dc39ec467686c3cb29\nsize 300000' },
+        '`git lfs track` 其實就是寫一行 [[.gitattributes]]（7-1）：`filter=lfs` 讓 add 時把本體換成指標、checkout 時換回本體；`-text` 讓 Git 不碰它的換行。所以 `.gitattributes` 一定要一起 commit，否則同事的電腦不知道要用 LFS。',
+        '下面試算一個 200 MB 的設計檔改了很多次之後，clone 要下載多少。假設這類檔案每個版本幾乎壓縮不了（照片、影片、PSD 常常如此）。',
+        { type: 'widget', name: 'knobs', props: {
+          title: '大檔案改了 N 次，clone 要下載多少',
+          sliders: [
+            { id: 'size', label: '檔案大小', unit: 'MB', min: 10, max: 1000, step: 10, value: M7_LFS_DEFAULT.size },
+            { id: 'versions', label: '改過幾個版本', unit: '個', min: 1, max: 50, value: M7_LFS_DEFAULT.versions },
+          ],
+          compute: (v) => {
+            const plain = v.size * v.versions;
+            const max = 1000 * 50;
+            return {
+              rows: [
+                { label: '一般 Git：clone 下載', value: `${plain.toLocaleString()} MB`, ratio: plain / max },
+                { label: 'Git LFS：clone 下載', value: `${v.size.toLocaleString()} MB`, ratio: v.size / max },
+                { label: 'Git LFS：伺服器存放', value: `${plain.toLocaleString()} MB`, ratio: plain / max },
+              ],
+              note: `一般 Git 的每次 clone 都帶著全部 ${v.versions} 個版本；LFS 只下載目前這一版，舊版本留在伺服器上，照樣佔儲存額度。${plain > 10240 ? '總量已超過個人帳號免費的 10 GiB 儲存空間。' : ''}`,
+            };
+          },
+        } },
+        { type: 'heading', id: 'submodule', text: 'submodule：專案裡放另一個專案' },
+        { type: 'svg', svg: `<svg viewBox="0 0 560 300" role="img" aria-label="submodule 的結構：主專案 app 裡有 src、README.md 和 vendor/ui-kit 資料夾，主專案只記錄 ui-kit 的 commit c2；ui-kit 是另一個儲存庫，有 c1、c2、c3 三個 commit；c3 是新版，但主專案仍停在 c2，要自己更新並 commit">
+          ${m7Marker('m7a4')}
+          <rect x="10" y="20" width="250" height="250" class="fill-surface stroke-ink" stroke-width="3"/>
+          <text x="135" y="52" text-anchor="middle" font-size="19" font-weight="900">app（主專案）</text>
+          <text x="30" y="92" font-size="18" class="mono">src/</text>
+          <text x="30" y="122" font-size="18" class="mono">README.md</text>
+          <text x="30" y="152" font-size="18" class="mono">vendor/ui-kit</text>
+          <rect x="30" y="180" width="210" height="50" style="fill:var(--m0)" class="stroke-ink" stroke-width="3"/>
+          <text x="135" y="212" text-anchor="middle" font-size="18" font-weight="900" class="on-color">只記錄：c2</text>
+          <rect x="300" y="20" width="250" height="250" style="fill:var(--m6)" class="stroke-ink" stroke-width="3"/>
+          <text x="425" y="52" text-anchor="middle" font-size="19" font-weight="900" class="on-color">ui-kit 儲存庫</text>
+          <path d="M362 120 H403" class="stroke-ink" stroke-width="4"/>
+          <path d="M447 120 H488" class="stroke-ink" stroke-width="4"/>
+          ${[[340, 'c1', 'surface'], [425, 'c2', 'm0'], [510, 'c3', 'surface']].map(([x, t, c]) => `<circle cx="${x}" cy="120" r="22" style="fill:var(--${c})" class="stroke-ink" stroke-width="3"/><text x="${x}" y="126" text-anchor="middle" font-size="18" font-weight="900" class="mono${c === 'm0' ? ' on-color' : ''}">${t}</text>`).join('')}
+          <text x="425" y="190" text-anchor="middle" font-size="18" class="on-color">c3 是新版</text>
+          <text x="425" y="220" text-anchor="middle" font-size="18" class="on-color">主專案仍停在 c2</text>
+          ${m7Line('M240 205 C 300 205, 400 175, 422 146', 'm7a4')}
+        </svg>`, caption: '主專案存的不是檔案，是一個指向 commit 的記錄（gitlink）。對方出新版，主專案不會自動跟上。' },
+        { type: 'code', lang: 'bash', title: 'submodule 的四個常用動作（PowerShell 與 zsh 相同）', code: '# 1. 加入：網址記在 .gitmodules，資料夾記成某個 commit\ngit submodule add https://github.com/example/ui-kit.git vendor/ui-kit\ngit commit -m "build: add ui-kit as submodule"\n\n# 2. 別人 clone 時，一起把 submodule 抓下來\ngit clone --recurse-submodules https://github.com/you/app.git\n\n# 3. 已經 clone 了才發現 vendor/ui-kit 是空的\ngit submodule update --init --recursive\n\n# 4. 升級到 ui-kit 遠端的最新版，再把新的 commit 記下來\ngit submodule update --remote vendor/ui-kit\ngit add vendor/ui-kit\ngit commit -m "build: bump ui-kit"' },
+        { type: 'code', lang: 'text', title: '實測：主專案到底存了什麼（Git 2.47）', code: '$ git ls-tree HEAD vendor/ui-kit\n160000 commit 0632aa0747362858594a55c04f1c1ceed5a6b430\tvendor/ui-kit\n\n$ git clone app app2 && ls app2/vendor/ui-kit     # 沒加 --recurse-submodules：空資料夾\n$ git submodule update --init --recursive\nSubmodule path \'vendor/ui-kit\': checked out \'0632aa0747362858594a55c04f1c1ceed5a6b430\'\n$ git -C vendor/ui-kit status\nHEAD detached at 0632aa0' },
+        '最後一行很重要：進到 submodule 資料夾，[[HEAD]] 是分離的（[[分離 HEAD]]），因為主專案要的是「那一個 commit」，不是某個分支。在裡面直接改程式再 commit，那些 commit 不在任何分支上，很容易弄丟；要改 ui-kit，先在裡面 `git switch main`。',
+        { type: 'heading', id: 'deep', text: '深入：先想想是不是真的需要' },
+        'LFS 的代價在流量。每次 clone、每次 [[CI]] 執行 checkout 都可能下載大檔；GitHub Actions 的 `actions/checkout` 預設不下載 LFS 檔案，要用到時才加 `lfs: true`。另外，已經用一般 Git commit 過的大檔，加了 LFS 規則也不會從歷史消失；要搬進 LFS 得用 `git lfs migrate import` 改寫歷史，代價和 8-1 的強制推送一樣。',
+        { type: 'table', head: ['需求', '先考慮', 'submodule 適合的情況'], rows: [
+          ['用別人的函式庫', '套件管理工具（npm、pip）：版本號清楚，更新一行指令', '對方沒有發佈套件，或你要固定在某個未發佈的 commit'],
+          ['自己的多個專案共用程式碼', '合成一個儲存庫（monorepo），或把共用部分發成套件', '共用部分有自己的發行節奏、權限也不同'],
+          ['把整包第三方原始碼放進來', '直接複製並記錄來源版本', '需要持續追上游更新，又想看得出改了什麼'],
+        ], caption: 'submodule 的常見問題都來自「忘記」：忘了 `--recurse-submodules`、忘了 commit 新的指標、在分離 HEAD 上改程式。' },
+      ],
+    },
+    mistakes: [
+      { wrong: '先把 300 MB 的影片 commit 進去，推送失敗才想到 LFS，於是補一行 `git lfs track`。', why: '大檔已經在本機的 commit 歷史裡，GitHub 照樣擋下；新規則只影響之後加入的檔案。', right: '還沒推送就用 `git lfs migrate import --include="*.mp4"` 改寫本機歷史；已經推送過的要照 8-1 評估強制推送的影響。' },
+      { wrong: '只 commit 大檔，沒有 commit `.gitattributes`。', why: '同事的 Git 不知道這些檔案要走 LFS，會把指標檔當成一般文字，或把本體當一般檔案再 commit 一次。', right: '`git add .gitattributes` 和檔案一起 commit；用 `git lfs ls-files` 確認。' },
+      { wrong: 'clone 有 submodule 的專案後，看到資料夾是空的，就自己把檔案複製進去。', why: '複製進去的檔案會被當成主專案的改動，和 submodule 的記錄衝突。', right: '`git submodule update --init --recursive`；以後 clone 加 `--recurse-submodules`。' },
+    ],
+    practice: [
+      { level: '深入思考', type: 'reveal', q: ['一個遊戲專案有 3 GB 的貼圖與音效，每週美術會改約 200 MB。團隊 6 個人，每天 CI 跑 20 次。你會把這些素材放一般 Git、Git LFS，還是外部儲存？請估算並說明取捨。'], answer: ['一般 Git：每次修改的版本都永久留在歷史，一年約 10 GB 新增，加上原本 3 GB，clone 會越來越慢，而且單檔若超過 100 MiB 會被擋。不適合。', 'Git LFS：clone 只下載目前版本約 3 GB，但伺服器存放會一年增加約 10 GB，超過個人帳號免費的 10 GiB 儲存；流量方面，6 人加上 CI 每天 20 次，如果 CI 每次都下載 3 GB 素材，一天就是 60 GB，遠超過每月免費 10 GiB 的流量。所以要嘛 CI 不下載素材（不需要時不設 `lfs: true`）、或使用快取，要嘛預算付費。', '外部儲存：素材放物件儲存或專門的資產管理工具，儲存庫只放版本清單與下載腳本，成本可控但失去「程式與素材在同一個 commit 對齊」的便利。結論依預算：小團隊通常選 LFS 搭配 CI 不抓素材；素材量再大就改外部儲存。'] },
+    ],
+    keypoints: [
+      'GitHub 單檔超過 100 MiB 會被擋；大而常改的二進位檔交給 Git LFS，建置產物不進 Git。',
+      'LFS 在儲存庫裡只存指標檔，`.gitattributes` 要一起 commit；舊版本仍佔伺服器額度。',
+      'submodule 只記錄另一個儲存庫的某個 commit：clone 加 `--recurse-submodules`，更新後要 commit 新的指標。',
+    ],
+    sources: ['m7-gh-large', 'm7-gh-lfs', 'm7-gh-lfs-billing', 'm7-submodule', 'm7-gitattributes'],
+  },
+});
+</script>

@@ -1,0 +1,569 @@
+<script>
+/* ==========================================================================
+   模組 6：在程式裡用資料庫
+   ========================================================================== */
+defineTerms({
+  '連線': { en: 'connection', def: '程式和資料庫之間的一條通道：開啟後才能送 SQL、拿結果，用完要關閉。SQLite 的連線就是開啟一個檔案；PostgreSQL 的連線是一條網路連線。', example: "`conn = sqlite3.connect('shop.db')` … `conn.close()`", lesson: '6-1' },
+  '參數化查詢': { en: 'parameterized query', def: 'SQL 裡的值用佔位符（`?` 或 `:name`）代替，值另外交給驅動程式綁定。資料庫先解析 SQL 的結構，值只會被當成資料，不會被當成 SQL 的一部分。', example: "`conn.execute('SELECT * FROM members WHERE name = ?', (name,))`", lesson: '6-1' },
+  'SQL injection': { en: 'SQL injection（SQL 注入）', def: '把使用者輸入直接拼進 SQL 字串，輸入裡的引號、`OR`、分號被資料庫當成 SQL 執行，結果查出不該看的資料、繞過登入或刪掉資料表。', example: "輸入 `' OR '1'='1`，條件變成永遠成立。", lesson: '6-1' },
+  'ORM': { en: 'Object-Relational Mapping（物件關聯對應）', def: '把資料表對應成程式語言的類別、把每一列對應成物件，用操作物件的方式讀寫資料庫，由函式庫產生 SQL。', example: 'SQLAlchemy ORM、Django ORM、Prisma。', lesson: '6-2' },
+  '查詢產生器': { en: 'query builder', def: '用程式語言的函式一段一段組出 SQL，不必手寫字串、也不把列變成物件。比 ORM 貼近 SQL，又自動處理參數化與不同資料庫的語法差異。', example: 'SQLAlchemy Core 的 `select(Member).where(Member.id == 3)`；JavaScript 的 Knex。', lesson: '6-2' },
+});
+
+defineSources({
+  'm6-py-sqlite3': { title: 'Python 文件：sqlite3（佔位符、交易控制、timeout 預設 5 秒、context manager 不會關閉連線）', url: 'https://docs.python.org/3/library/sqlite3.html' },
+  'm6-owasp-top10': { title: 'OWASP Top 10:2025：A05 Injection', url: 'https://owasp.org/Top10/2025/A05_2025-Injection/' },
+  'm6-owasp-sqli': { title: 'OWASP Cheat Sheet：SQL Injection Prevention', url: 'https://cheatsheetseries.owasp.org/cheatsheets/SQL_Injection_Prevention_Cheat_Sheet.html' },
+  'm6-sa-download': { title: 'SQLAlchemy：Download（2.1 系列；2.0 系列持續維護）', url: 'https://www.sqlalchemy.org/download.html' },
+  'm6-sa-loading': { title: 'SQLAlchemy 2.1 文件：Relationship Loading Techniques（lazy、selectinload、joinedload）', url: 'https://docs.sqlalchemy.org/en/21/orm/queryguide/relationships.html' },
+  'm6-sa-tutorial': { title: 'SQLAlchemy 2.1 文件：Unified Tutorial（Core 與 ORM）', url: 'https://docs.sqlalchemy.org/en/21/tutorial/index.html' },
+  'm6-sqlite-wal': { title: 'SQLite：Write-Ahead Logging（讀寫不互相阻擋、同時只有一個寫入者、不能放網路檔案系統）', url: 'https://www.sqlite.org/wal.html' },
+  'm6-sqlite-upsert': { title: 'SQLite：UPSERT（INSERT … ON CONFLICT）', url: 'https://www.sqlite.org/lang_upsert.html' },
+});
+
+/* 圖用的小工具：方框、箭頭 */
+function m6Box(x, y, w, h, color, title, sub, size = 18) {
+  const look = color ? `style="fill:var(--${color})" class="stroke-ink"` : 'class="fill-surface stroke-ink"';
+  const ink = color ? ' class="on-color"' : '';
+  const ty = sub ? y + h / 2 - 4 : y + h / 2 + 6;
+  return `<rect x="${x}" y="${y}" width="${w}" height="${h}" ${look} stroke-width="3"/>`
+    + `<text x="${x + w / 2}" y="${ty}" text-anchor="middle" font-size="${size}" font-weight="900"${ink}>${title}</text>`
+    + (sub ? `<text x="${x + w / 2}" y="${y + h / 2 + 20}" text-anchor="middle" font-size="${size}"${ink}>${sub}</text>` : '');
+}
+function m6Marker(id) {
+  return `<defs><marker id="${id}" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" class="fill-ink"/></marker></defs>`;
+}
+function m6Line(d, id) { return `<path d="${d}" class="stroke-ink" stroke-width="3" fill="none" marker-end="url(#${id})"/>`; }
+
+/* ---------- 6-1 的程式碼（2026-12-04 以 Python 3.14 實際執行） ---------- */
+const M6_SHOP_PY = `"""建立門市訂單資料庫、匯入幾筆訂單、查詢某門市的營收。
+用法：python shop.py（在目前資料夾建立 shop.db）
+"""
+import sqlite3
+
+ORDERS = [
+    ("A1001", "台北信義", 1200),
+    ("A1002", "台中公益", 860),
+    ("A1003", "台北信義", 2450),
+]
+
+
+def main() -> None:
+    conn = sqlite3.connect("shop.db")
+    try:
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS orders ("
+            " order_no TEXT PRIMARY KEY, store TEXT NOT NULL, amount INTEGER NOT NULL)"
+        )
+        with conn:  # 區塊結束時 commit；出錯就 rollback
+            conn.executemany(
+                "INSERT INTO orders (order_no, store, amount) VALUES (?, ?, ?)"
+                " ON CONFLICT(order_no) DO UPDATE SET store = excluded.store, amount = excluded.amount",
+                ORDERS,
+            )
+        row = conn.execute(
+            "SELECT COUNT(*), SUM(amount) FROM orders WHERE store = :store",
+            {"store": "台北信義"},
+        ).fetchone()
+        print(f"台北信義：{row[0]} 筆，共 {row[1]} 元")
+    finally:
+        conn.close()
+
+
+if __name__ == "__main__":
+    main()
+`;
+
+const M6_INJECT_PY = `"""用會員姓名查資料：危險寫法與參數化查詢的對照。
+用法：python members_demo.py（只用記憶體資料庫，不會建立檔案）
+"""
+import sqlite3
+
+conn = sqlite3.connect(":memory:")
+conn.executescript("""
+CREATE TABLE members (id INTEGER PRIMARY KEY, name TEXT NOT NULL, phone TEXT);
+INSERT INTO members (name, phone) VALUES
+  ('阿明', '0912-000-111'), ('小華', '0922-000-222'), ('美玲', '0933-000-333');
+""")
+
+
+def find_unsafe(name: str) -> list:
+    sql = f"SELECT id, name, phone FROM members WHERE name = '{name}'"
+    print("  送出的 SQL：", sql)
+    return conn.execute(sql).fetchall()
+
+
+def find_safe(name: str) -> list:
+    return conn.execute(
+        "SELECT id, name, phone FROM members WHERE name = ?", (name,)
+    ).fetchall()
+
+
+for typed in ["小華", "' OR '1'='1", "x'; DROP TABLE members; --"]:
+    print(f"輸入：{typed}")
+    try:
+        print("  拼接字串：", find_unsafe(typed))
+    except sqlite3.Error as error:
+        print("  拼接字串：錯誤", type(error).__name__, error)
+    print("  參數化：", find_safe(typed))
+`;
+
+const M6_INJECT_OUT = `輸入：小華
+  送出的 SQL： SELECT id, name, phone FROM members WHERE name = '小華'
+  拼接字串： [(2, '小華', '0922-000-222')]
+  參數化： [(2, '小華', '0922-000-222')]
+輸入：' OR '1'='1
+  送出的 SQL： SELECT id, name, phone FROM members WHERE name = '' OR '1'='1'
+  拼接字串： [(1, '阿明', '0912-000-111'), (2, '小華', '0922-000-222'), (3, '美玲', '0933-000-333')]
+  參數化： []
+輸入：x'; DROP TABLE members; --
+  送出的 SQL： SELECT id, name, phone FROM members WHERE name = 'x'; DROP TABLE members; --'
+  拼接字串：錯誤 ProgrammingError You can only execute one statement at a time.
+  參數化： []`;
+
+const M6_MEMBERS_SETUP = `CREATE TABLE members (id INTEGER PRIMARY KEY, name TEXT NOT NULL, phone TEXT);
+INSERT INTO members (name, phone) VALUES
+ ('阿明','0912-000-111'),('小華','0922-000-222'),('美玲','0933-000-333'),
+ ('志豪','0955-000-444'),('O''Neil','0966-000-555');`;
+
+/* ---------- 6-2 的程式碼 ---------- */
+const M6_ORM_PY = `"""SQLAlchemy 2.x：同一個問題的三種寫法，並數出實際送出幾句 SQL。
+用法：pip install sqlalchemy，然後 python orm_demo.py（只用記憶體資料庫）
+"""
+from sqlalchemy import ForeignKey, create_engine, event, func, select
+from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, relationship, selectinload
+
+
+class Base(DeclarativeBase):
+    pass
+
+
+class Member(Base):
+    __tablename__ = "members"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    name: Mapped[str]
+    orders: Mapped[list["Order"]] = relationship(back_populates="member")
+
+
+class Order(Base):
+    __tablename__ = "orders"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    member_id: Mapped[int] = mapped_column(ForeignKey("members.id"))
+    amount: Mapped[int]
+    member: Mapped[Member] = relationship(back_populates="orders")
+
+
+engine = create_engine("sqlite://")
+Base.metadata.create_all(engine)
+sent = []
+event.listen(engine, "before_cursor_execute", lambda *args: sent.append(args[2]))
+
+with Session(engine) as session:
+    names = ["阿明", "小華", "美玲", "志豪", "怡君"]
+    session.add_all(Member(name=n, orders=[Order(amount=100 * (i + 1)), Order(amount=50)]) for i, n in enumerate(names))
+    session.commit()
+
+
+def report(label: str, run) -> None:
+    sent.clear()
+    with Session(engine) as session:
+        result = run(session)
+    print(f"{label}：{result}　送出 {len(sent)} 句 SQL")
+
+
+report("ORM 預設（延遲載入）", lambda s: {m.name: sum(o.amount for o in m.orders) for m in s.scalars(select(Member))})
+report("ORM + selectinload", lambda s: {m.name: sum(o.amount for o in m.orders) for m in s.scalars(select(Member).options(selectinload(Member.orders)))})
+report("讓資料庫加總", lambda s: dict(s.execute(select(Member.name, func.sum(Order.amount)).join(Member.orders).group_by(Member.id)).all()))
+`;
+
+const M6_ORM_OUT = `ORM 預設（延遲載入）：{'阿明': 150, '小華': 250, '美玲': 350, '志豪': 450, '怡君': 550}　送出 6 句 SQL
+ORM + selectinload：{'阿明': 150, '小華': 250, '美玲': 350, '志豪': 450, '怡君': 550}　送出 2 句 SQL
+讓資料庫加總：{'阿明': 150, '小華': 250, '美玲': 350, '志豪': 450, '怡君': 550}　送出 1 句 SQL`;
+
+/* ---------- 6-3 的程式碼 ---------- */
+const M6_SYNC_PY = `"""同步訂單並寄出確認信；用 SQLite 記住寄過哪些，重跑不會重寄。
+用法：python sync_orders.py（在目前資料夾建立 state.db）
+模擬當機：CRASH_AT=A1003 python sync_orders.py（PowerShell：$env:CRASH_AT='A1003'）
+"""
+import os
+import sqlite3
+from datetime import datetime, timezone
+
+INCOMING = ["A1001", "A1002", "A1003", "A1004", "A1005"]  # 實務上是 API 抓回來的訂單編號
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS processed (
+  order_no TEXT PRIMARY KEY,
+  sent_at  TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS runs (
+  id          INTEGER PRIMARY KEY,
+  started_at  TEXT NOT NULL,
+  finished_at TEXT,
+  handled     INTEGER
+);
+"""
+
+
+def now() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def open_state(path: str) -> sqlite3.Connection:
+    conn = sqlite3.connect(path, timeout=10)  # 遇到鎖最多等 10 秒
+    conn.execute("PRAGMA journal_mode=WAL")
+    conn.executescript(SCHEMA)
+    return conn
+
+
+def send_confirmation(order_no: str) -> None:
+    if os.environ.get("CRASH_AT") == order_no:
+        raise RuntimeError(f"寄信時斷線：{order_no}")
+    print(f"  寄出確認信：{order_no}")
+
+
+def main() -> None:
+    conn = open_state("state.db")
+    with conn:
+        run_id = conn.execute("INSERT INTO runs (started_at) VALUES (?)", (now(),)).lastrowid
+    done = {row[0] for row in conn.execute("SELECT order_no FROM processed")}
+    handled = 0
+    for order_no in INCOMING:
+        if order_no in done:
+            continue
+        send_confirmation(order_no)
+        with conn:  # 寄完立刻記錄，一筆一個交易
+            conn.execute(
+                "INSERT INTO processed (order_no, sent_at) VALUES (?, ?)"
+                " ON CONFLICT(order_no) DO NOTHING",
+                (order_no, now()),
+            )
+        handled += 1
+    with conn:
+        conn.execute(
+            "UPDATE runs SET finished_at = ?, handled = ? WHERE id = ?",
+            (now(), handled, run_id),
+        )
+    print(f"這次寄出 {handled} 封，略過 {len(done)} 筆")
+    conn.close()
+
+
+if __name__ == "__main__":
+    main()
+`;
+
+const M6_SYNC_OUT = `$ CRASH_AT=A1003 python3 sync_orders.py
+  寄出確認信：A1001
+  寄出確認信：A1002
+Traceback (most recent call last):
+  …
+RuntimeError: 寄信時斷線：A1003
+$ python3 sync_orders.py
+  寄出確認信：A1003
+  寄出確認信：A1004
+  寄出確認信：A1005
+這次寄出 3 封，略過 2 筆
+$ python3 sync_orders.py
+這次寄出 0 封，略過 5 筆`;
+
+const M6_STATE_SETUP = `CREATE TABLE processed (order_no TEXT PRIMARY KEY, sent_at TEXT NOT NULL);
+CREATE TABLE runs (id INTEGER PRIMARY KEY, started_at TEXT NOT NULL, finished_at TEXT, handled INTEGER);
+-- 第 1 次執行寄完 A1001、A1002 後當掉
+INSERT INTO runs VALUES (1, '2026-12-04T01:00:00+00:00', NULL, NULL);
+INSERT INTO processed VALUES ('A1001', '2026-12-04T01:00:02+00:00'), ('A1002', '2026-12-04T01:00:03+00:00');`;
+
+defineLessons({
+  '6-1': {
+    minutes: 15, // 程式碼以字數計會高估，內文約 11 分鐘＋程式碼約 3 分鐘＋思考題
+    goals: [
+      '用 Python 內建的 sqlite3 開連線、執行、提交、關閉',
+      '用 `?` 與 `:name` 佔位符寫參數化查詢，說出它為什麼能擋住 SQL injection',
+      '知道哪些東西不能參數化（表名、欄位名），以及怎麼安全處理',
+    ],
+    analogy: {
+      text: ['餐廳的點餐單上有「品項」「數量」兩格，廚房只會把格子裡的字當成「要做什麼菜、做幾份」。就算客人在數量欄寫「3，然後把收銀機打開」，廚房也只會覺得這個數量看不懂。這是[[參數化查詢]]：SQL 是印好的單子，值只能填進格子。', '字串拼接則像讓客人直接在廚房的工作指示上手寫一句話，廚房照念照做。客人寫了什麼，廚房就做什麼，這就是 [[SQL injection]]。'],
+      limit: ['廚房的人看到奇怪的字會起疑；資料庫不會，它只照語法解析。另外點餐單的「格子」只能填值：菜單本身有哪幾道菜（表名、欄位名）不能讓客人填，要由程式從固定清單裡挑。'],
+    },
+    model: {
+      svg: `<svg viewBox="0 0 560 300" role="img" aria-label="兩種送 SQL 的方式：字串拼接時，SQL 文字和使用者輸入先黏成一串再交給資料庫解析，輸入可能變成 SQL 的一部分；參數化查詢時，資料庫先解析含問號的 SQL，結構固定後才把值綁進去，值只能是資料">
+        ${m6Marker('m6a1')}
+        <text x="10" y="26" font-size="18" font-weight="900">字串拼接</text>
+        ${m6Box(10, 40, 150, 64, '', 'SQL 文字', '＋輸入')}
+        ${m6Box(205, 40, 150, 64, 'm7', '黏成一串', '')}
+        ${m6Box(400, 40, 150, 64, 'm7', '一起解析', '輸入變程式')}
+        ${m6Line('M160 72 H203', 'm6a1')}${m6Line('M355 72 H398', 'm6a1')}
+        <text x="10" y="160" font-size="18" font-weight="900">參數化查詢</text>
+        ${m6Box(10, 174, 150, 64, '', 'SQL 含 ?', '')}
+        ${m6Box(205, 174, 150, 64, 'm3', '先解析', '結構固定')}
+        ${m6Box(400, 174, 150, 64, 'm3', '再綁值', '只能是資料')}
+        ${m6Line('M160 206 H203', 'm6a1')}${m6Line('M355 206 H398', 'm6a1')}
+        <text x="400" y="276" font-size="18">輸入從這裡進來</text>
+        ${m6Line('M475 258 V240', 'm6a1')}
+      </svg>`,
+      caption: '關鍵是順序：參數化時，資料庫在看到值之前就已經決定 SQL 的結構，值再怎麼寫都改不了結構。',
+    },
+    define: [
+      { term: '連線', en: 'connection', def: '程式和資料庫之間的通道；開啟後送 SQL、拿結果，用完關閉。', example: "`sqlite3.connect('shop.db')`" },
+      { term: '參數化查詢', en: 'parameterized query', def: 'SQL 裡的值用 `?` 或 `:name` 代替，另外交給驅動程式綁定。', example: "`execute('… WHERE name = ?', (name,))`" },
+      { term: 'SQL injection', en: 'SQL injection', def: '使用者輸入被拼進 SQL 字串、被當成 SQL 執行的漏洞。', example: "`' OR '1'='1`" },
+    ],
+    examples: {
+      blocks: [
+        { type: 'heading', id: 'basic', text: '一支完整的程式：連線、寫入、查詢、關閉' },
+        'Python 內建 `sqlite3` 模組，不用安裝套件。下面這支程式建表、用一個[[交易]]匯入 3 筆訂單、再查「台北信義」的營收。',
+        { type: 'code', lang: 'python', title: 'shop.py', code: M6_SHOP_PY },
+        { type: 'code', lang: 'text', title: '連跑兩次的輸出', code: '$ python3 shop.py\n台北信義：2 筆，共 3650 元\n$ python3 shop.py\n台北信義：2 筆，共 3650 元' },
+        { type: 'svg', svg: `<svg viewBox="0 0 560 210" role="img" aria-label="一條連線的生命週期：connect 開啟連線，execute 送出 SQL，with conn 區塊結束時 commit 或出錯時 rollback，最後 close 關閉連線">
+          ${m6Marker('m6a2')}
+          ${m6Box(10, 30, 120, 60, 'm0', 'connect', '')}
+          ${m6Box(150, 30, 120, 60, 'm2', 'execute', '送 SQL')}
+          ${m6Box(290, 30, 120, 60, 'm3', 'commit', '或 rollback')}
+          ${m6Box(430, 30, 120, 60, 'm7', 'close', '')}
+          ${m6Line('M130 60 H148', 'm6a2')}${m6Line('M270 60 H288', 'm6a2')}${m6Line('M410 60 H428', 'm6a2')}
+          <rect x="140" y="120" width="280" height="64" class="fill-surface stroke-ink" stroke-width="3" stroke-dasharray="8 6"/>
+          <text x="280" y="148" text-anchor="middle" font-size="18" font-weight="900">with conn：負責中間兩格</text>
+          <text x="280" y="172" text-anchor="middle" font-size="18">不負責 close</text>
+        </svg>`, caption: '`with conn:` 結束時成功就 commit、例外就 rollback，但不會關閉連線；關閉要自己呼叫 `close()`（這裡用 try／finally）。' },
+        '三個細節：`executemany` 把同一句 SQL 套用到每一筆資料；`ON CONFLICT … DO UPDATE` 讓重跑不會重複（3-3 的 [[UPSERT]]）；查詢用了具名佔位符 `:store`，參數傳字典。',
+        { type: 'table', head: ['佔位符', '寫法', '參數要傳'], rows: [
+          ['問號（qmark）', '`WHERE store = ? AND amount > ?`', '序列，數量要剛好：`("台北信義", 1000)`'],
+          ['具名（named）', '`WHERE store = :store`', '字典：`{"store": "台北信義"}`'],
+          ['只有一個值', '`WHERE id = ?`', '`(7,)`：逗號不能省，`(7)` 只是數字 7'],
+        ], caption: 'Python 的 sqlite3 支援這兩種；PostgreSQL 的 psycopg 用 `%s` 與 `%(name)s`，概念相同。' },
+        { type: 'heading', id: 'inject', text: 'SQL injection 是怎麼發生的' },
+        '搜尋框讓使用者輸入姓名，程式用 f-string 把它拼進 SQL。正常輸入時一切正常；但輸入裡只要有一個單引號，就能提早結束字串，接著寫的東西都會被當成 SQL。選下面的範例輸入，兩種寫法會在 SQLite 裡實際執行：',
+        { type: 'widget', name: 'm6inject', props: { setup: M6_MEMBERS_SETUP, presets: [
+          { label: '正常：小華', value: '小華' },
+          { label: "名字有撇號：O'Neil", value: "O'Neil" },
+          { label: "攻擊：' OR '1'='1", value: "' OR '1'='1" },
+          { label: '攻擊：刪表', value: "x'; DROP TABLE members; --" },
+        ] } },
+        '`O\'Neil` 這個例子提醒你：拼接不只是安全問題，連正常的名字都會讓查詢壞掉。參數化的版本不管輸入什麼，都只是在找「名字剛好等於這串字」的人。同樣的實驗用 Python 跑一次：',
+        { type: 'code', lang: 'python', title: 'members_demo.py', code: M6_INJECT_PY },
+        { type: 'code', lang: 'text', title: '輸出（Python 3.14，2026-12-04 實測）', code: M6_INJECT_OUT },
+        '第三個輸入被擋下，原因是 Python 的 `execute()` 一次只肯跑一句，不是因為拼接變安全了。換成 `executescript()`、或其他允許多句的驅動程式，這張表就真的被刪了；而 `\' OR \'1\'=\'1` 這種單句攻擊，任何驅動程式都擋不住。',
+        { type: 'heading', id: 'deep', text: '深入：為什麼參數化擋得住，跳脫字元擋不住' },
+        '資料庫執行一句 SQL 分成兩步：先解析（prepare），決定這句的結構是「SELECT 哪些欄、WHERE 哪個條件」；再執行，把值代進去。參數化查詢讓值在解析完成「之後」才出現，所以值裡面寫什麼都只是資料。自己幫輸入加跳脫字元（把 `\'` 換成 `\'\'`）則是在解析「之前」修補字串，只要漏掉一種情況（編碼、反斜線、數字欄位沒有引號）就破功。',
+        '參數只能代替「值」。表名、欄位名、`ORDER BY` 的方向這些屬於結構，不能用 `?`：`SELECT * FROM ?` 會得到 `near "?": syntax error`。要讓使用者選排序欄位，就用白名單：`allowed = {"amount", "created_at"}`，不在清單裡就拒絕，在清單裡才放進 SQL。',
+        { type: 'table', head: ['情況', '做法'], rows: [
+          ['值（姓名、金額、日期）', '一律參數化'],
+          ['表名、欄位名、排序方向', '白名單對照，絕不直接用使用者的字'],
+          ['`LIKE` 搜尋', "參數化，並把輸入裡的 `%`、`_` 跳脫：`LIKE ? ESCAPE '\\'`"],
+          ['`IN (…)` 清單', "依數量產生佔位符：`', '.join('?' * len(ids))`，值仍用參數傳"],
+        ] },
+        { type: 'timely', body: ['OWASP Top 10:2025 把 Injection 排在第 5 名（A05，2021 版是第 3 名），SQL injection 仍在其中；OWASP 的防範建議第一條就是參數化查詢。（查證日期 2026-12-04）'] },
+      ],
+    },
+    mistakes: [
+      { wrong: "`conn.execute(f\"SELECT * FROM members WHERE name = '{name}'\")`", why: '輸入裡的引號會結束字串，後面的內容變成 SQL；連 `O\'Neil` 這種正常名字都會語法錯誤。', right: "`conn.execute('SELECT * FROM members WHERE name = ?', (name,))`" },
+      { wrong: "`conn.execute('… WHERE id = ?', ('12'))`", why: "`('12')` 不是 tuple，只是字串 '12'；字串被當成兩個字元的序列，錯誤訊息是 `Incorrect number of bindings supplied. The current statement uses 1, and there are 2 supplied.`", right: "加逗號：`('12',)`，或改用 list：`['12']`。" },
+      { wrong: '以為 `with sqlite3.connect(...) as conn:` 結束時會關閉連線。', why: 'sqlite3 的連線當 context manager 時只負責 commit／rollback，官方文件寫明不會關閉。', right: '用 try／finally 呼叫 `conn.close()`，或 `contextlib.closing(sqlite3.connect(...))`。' },
+    ],
+    practice: [
+      { level: '深入思考', type: 'reveal', q: ['後台有個「依欄位排序」的功能，網址是 `/orders?sort=amount&dir=desc`。工程師寫了 `conn.execute(f"SELECT * FROM orders ORDER BY {sort} {dir}")`，理由是「排序欄位不能用 ? 參數化」。這個理由哪裡對、哪裡錯？該怎麼寫？'], answer: ['對的部分：欄位名和方向是 SQL 的結構，確實不能用 `?`；`ORDER BY ?` 只會依一個常數排序，等於沒排。', '錯的部分：不能參數化不代表可以直接拼使用者的字。`sort` 可以被填成 `(SELECT password FROM users LIMIT 1)` 之類的子查詢，用排序結果一點一點猜出資料。', '寫法：`SORTS = {"amount": "amount", "date": "created_at"}`、`DIRS = {"asc": "ASC", "desc": "DESC"}`；查不到就回 400。SQL 裡只放字典裡的值：`f"… ORDER BY {SORTS[sort]} {DIRS[dir]}"`，使用者的原字從來不進 SQL。'] },
+    ],
+    keypoints: [
+      '值一律用 `?` 或 `:name` 參數化：資料庫先解析結構、再綁值，輸入改不了結構。',
+      '表名、欄位名、排序方向不能參數化，要用白名單對照。',
+      '`with conn:` 管交易（commit／rollback），不管關閉；連線要自己 close。',
+    ],
+    sources: ['m6-py-sqlite3', 'm6-owasp-sqli', 'm6-owasp-top10'],
+  },
+
+  '6-2': {
+    minutes: 14, // 程式碼以字數計會高估，內文約 10 分鐘＋程式碼約 3 分鐘＋思考題
+    goals: [
+      '分辨原生 SQL、查詢產生器、ORM 三種寫法各自的位置',
+      '用 SQLAlchemy 寫出同一個查詢，並印出它實際送出的 SQL',
+      '認出 ORM 最常見的效能陷阱 N+1，用預先載入或讓資料庫彙總解決',
+    ],
+    analogy: {
+      text: ['開車有手排和自排。手排（原生 SQL）每一檔都自己決定；自排（[[ORM]]）幫你換檔，你只管油門方向盤；中間還有「手自排」（[[查詢產生器]]）：通常交給系統，需要時自己切。', '自排很方便，但上陡坡時它可能一直在錯的檔位。ORM 也一樣：大部分時候省事，少數情況會在背後送出一大堆你沒想到的 SQL。'],
+      limit: ['車換檔你感覺得到；ORM 送了幾句 SQL 你完全感覺不到，除非把 SQL 印出來。所以用 ORM 一定要知道怎麼看它產生的 SQL。'],
+    },
+    model: {
+      svg: `<svg viewBox="0 0 560 300" role="img" aria-label="三層寫法：最上層是 ORM，操作類別與物件；中間是查詢產生器，用函式組出查詢；下面是 SQL 字串；最底層是驅動程式把 SQL 送進資料庫。三種寫法都會變成參數化的 SQL">
+        ${m6Marker('m6b1')}
+        ${m6Box(10, 14, 300, 52, 'm6', 'ORM：物件', '')}
+        ${m6Box(10, 86, 300, 52, 'm1', '查詢產生器：函式', '')}
+        ${m6Box(10, 158, 300, 52, 'm0', 'SQL 字串（含 ?）', '')}
+        ${m6Box(10, 230, 300, 52, 'm2', '驅動程式 → 資料庫', '')}
+        ${m6Line('M160 66 V84', 'm6b1')}${m6Line('M160 138 V156', 'm6b1')}${m6Line('M160 210 V228', 'm6b1')}
+        <text x="330" y="46" font-size="18">m.orders</text>
+        <text x="330" y="118" font-size="18">select(Member)</text>
+        <text x="330" y="190" font-size="18">SELECT … ?</text>
+        <text x="330" y="262" font-size="18">sqlite3、psycopg</text>
+      </svg>`,
+      caption: '每往上一層，寫起來越省事，離實際送出的 SQL 也越遠。不論從哪一層寫，最後都是一句 SQL。',
+    },
+    define: [
+      { term: 'ORM', en: 'Object-Relational Mapping', def: '把表對應成類別、列對應成物件，由函式庫產生 SQL。', example: 'SQLAlchemy ORM、Django ORM、Prisma。' },
+      { term: '查詢產生器', en: 'query builder', def: '用函式組出 SQL，不把列變成物件；自動參數化、處理方言差異。', example: 'SQLAlchemy Core、Knex。' },
+    ],
+    examples: {
+      blocks: [
+        { type: 'heading', id: 'same', text: '同一個問題，三種寫法' },
+        '問題：每位會員的消費總額。原生 SQL 你已經會寫（2-2、1-2）；下面是 SQLAlchemy 的查詢產生器（Core）與 ORM 寫法。SQLAlchemy 是 Python 最常用的資料庫函式庫，2026 年 9 月發布 2.1 正式版，本課的範例在 2.1.9 實際執行過。',
+        { type: 'tabs', label: '三種寫法', tabs: [
+          { label: '原生 SQL', blocks: [{ type: 'code', lang: 'sql', code: 'SELECT m.name, SUM(o.amount)\nFROM members m JOIN orders o ON o.member_id = m.id\nGROUP BY m.id;' }] },
+          { label: '查詢產生器（Core）', blocks: [{ type: 'code', lang: 'python', code: 'stmt = (\n    select(Member.name, func.sum(Order.amount))\n    .join(Member.orders)\n    .group_by(Member.id)\n)\nrows = session.execute(stmt).all()' }, '每個方法對應 SQL 的一個子句；你仍然在想 SQL，只是不用自己拼字串。'] },
+          { label: 'ORM 物件', blocks: [{ type: 'code', lang: 'python', code: 'for m in session.scalars(select(Member)):\n    print(m.name, sum(o.amount for o in m.orders))' }, '最像一般的 Python：`m.orders` 看起來只是一個 list。問題就藏在這裡，下面會看到它送了幾句 SQL。'] },
+        ] },
+        { type: 'heading', id: 'nplus1', text: '實測：ORM 送了幾句 SQL？' },
+        '下面這支程式建 5 位會員、各 2 筆訂單，用事件監聽器數出每種寫法實際送出幾句 SQL。安裝 SQLAlchemy 請在虛擬環境裡做（見《Python 完整入門》）。',
+        { type: 'code', lang: 'python', title: 'orm_demo.py', code: M6_ORM_PY },
+        { type: 'code', lang: 'text', title: '輸出（SQLAlchemy 2.1.9、Python 3.14，2026-12-04 實測）', code: M6_ORM_OUT },
+        '答案都一樣，SQL 數量差很多。預設的 ORM 寫法先送 1 句拿全部會員，接著在迴圈裡每碰到一次 `m.orders`，就再送 1 句 `SELECT … FROM orders WHERE ? = orders.member_id`。5 位會員就是 1 + 5 = 6 句，這叫 N+1 查詢。',
+        { type: 'svg', svg: `<svg viewBox="0 0 560 260" role="img" aria-label="N+1 與預先載入的比較：延遲載入先查會員一次，再對每位會員各查一次訂單，共 N+1 次來回；selectinload 先查會員，再用一句 IN 查所有人的訂單，共 2 次來回">
+          <text x="10" y="26" font-size="18" font-weight="900">延遲載入：1 + N 次來回</text>
+          ${m6Box(10, 40, 110, 50, 'm2', '會員', '')}
+          ${[0, 1, 2, 3, 4].map((i) => m6Box(140 + i * 84, 40, 74, 50, 'm7', `訂單${i + 1}`, '')).join('')}
+          <text x="10" y="146" font-size="18" font-weight="900">selectinload：2 次來回</text>
+          ${m6Box(10, 160, 110, 50, 'm2', '會員', '')}
+          ${m6Box(140, 160, 410, 50, 'm3', 'WHERE member_id IN (?, ?, ?, ?, ?)', '')}
+          <text x="10" y="246" font-size="18">每個方塊是一次「送出 SQL、等回應」</text>
+        </svg>`, caption: '每次來回都有固定成本。SQLite 在同一台電腦上很小，連到網路上的資料庫時每次可能要 1 到幾毫秒。' },
+        '拉動看看會員數和每次來回的時間，N+1 會差到什麼程度：',
+        { type: 'widget', name: 'knobs', props: { title: 'N+1 的代價（只算來回等待）', sliders: [
+          { id: 'n', label: '清單上的會員數', min: 1, max: 500, step: 1, value: 50, unit: '位' },
+          { id: 'rtt', label: '每句 SQL 的來回時間', min: 0.1, max: 20, step: 0.1, value: 2, unit: 'ms' },
+        ], compute: (v) => {
+          const lazy = (v.n + 1) * v.rtt;
+          const eager = 2 * v.rtt;
+          const fmt = (ms) => `${ms.toFixed(1)} ms`;
+          return { rows: [
+            { label: `延遲載入（${v.n + 1} 句）`, value: fmt(lazy), ratio: 1 },
+            { label: 'selectinload（2 句）', value: fmt(eager), ratio: eager / lazy },
+            { label: 'JOIN＋GROUP BY（1 句）', value: fmt(v.rtt), ratio: v.rtt / lazy },
+          ], note: '預設 50 位會員、每句來回 2 ms：延遲載入 51 句約 102 ms，selectinload 約 4 ms，一句彙總約 2 ms。這裡只算等待來回的時間，沒算資料庫處理和傳資料的時間；網頁一次要顯示好幾份清單時，差距會疊加。' };
+        } } },
+        { type: 'table', head: ['做法', 'SQLAlchemy 寫法', '適合'], rows: [
+          ['延遲載入（預設）', '直接存取 `m.orders`', '只會碰到少數幾個物件時'],
+          ['selectinload', '`.options(selectinload(Member.orders))`', '一對多：先查主表，再一句 `IN` 查全部子表'],
+          ['joinedload', '`.options(joinedload(Order.member))`', '多對一：一句 JOIN 一起帶回'],
+          ['讓資料庫彙總', '`select(…, func.sum(…)).group_by(…)`', '只要數字不要物件時，最省'],
+        ] },
+        { type: 'heading', id: 'deep', text: '深入：什麼時候用哪一種' },
+        '沒有一種寫法永遠最好。原生 SQL 最透明，適合報表、複雜分析與效能調校；查詢產生器適合「條件會依使用者選擇而變」的查詢，例如搜尋頁有五個可選的篩選條件，用函式一段段加 `.where()` 比拼字串安全得多；ORM 適合一般的新增、修改、刪除與表單，程式碼最短。實務上常常混用：大部分用 ORM，慢的那幾句改寫成原生 SQL。',
+        '用 ORM 時記得兩件事。第一，開發時把 SQL 印出來：SQLAlchemy 的 `create_engine(url, echo=True)` 會印出每一句 SQL，N+1 一眼就看得到。第二，ORM 的參數化保護有缺口：`text(f"… WHERE name = \'{name}\'")` 這種在 ORM 裡手寫 SQL 又用 f-string 的寫法，一樣會被注入；`text()` 要搭配 `:name` 參數。',
+        { type: 'table', head: ['語言', '查詢產生器', 'ORM'], rows: [
+          ['Python', 'SQLAlchemy Core', 'SQLAlchemy ORM、Django ORM'],
+          ['JavaScript／TypeScript', 'Knex、Kysely、Drizzle（偏查詢產生器）', 'Prisma、TypeORM、Sequelize'],
+          ['C#', '—', 'Entity Framework Core'],
+        ], caption: '名稱供查詢起點用，沒有逐一比較版本與功能；選用前看官方文件的最新狀態。schema 變更另外用 migration 工具，例如 SQLAlchemy 搭配 Alembic（4-3）。' },
+      ],
+    },
+    mistakes: [
+      { wrong: '在迴圈裡存取 ORM 的關聯屬性（`for m in members: m.orders`），沒有設定載入方式。', why: '每碰到一次就送一句 SQL，清單 N 筆就變成 N+1 句；資料少時看不出來，上線後越來越慢。', right: '查詢時加 `selectinload` 或 `joinedload`；只要統計數字就直接用 `func.sum` 加 `group_by`。' },
+      { wrong: '用 ORM 就以為不會有 SQL injection，在 `text()` 裡用 f-string 拼使用者輸入。', why: '`text()` 是原樣送出的 SQL，f-string 拼進去的值一樣會被當成 SQL。', right: "`session.execute(text('SELECT * FROM members WHERE name = :name'), {'name': name})`" },
+      { wrong: '不看 ORM 產生的 SQL，查詢慢了只會加機器。', why: '慢的原因多半在 SQL：N+1、取回整張表、缺索引；不看 SQL 就找不到。', right: '開發時 `echo=True`，把可疑的那句拿去 `EXPLAIN QUERY PLAN`（5-2）。' },
+    ],
+    practice: [
+      { level: '深入思考', type: 'reveal', q: ['訂單列表頁一次顯示 20 筆訂單，每筆要顯示會員姓名和門市名稱（各在一張表）。用 ORM 預設寫法會送幾句 SQL？分別該用 selectinload 還是 joinedload？'], answer: ['預設：1 句查 20 筆訂單，每筆存取 `order.member` 一句、`order.store` 一句，最多 1 + 20 + 20 = 41 句。如果同一位會員出現好幾次，SQLAlchemy 的 Session 會從身分對照（identity map）直接拿已載入的物件，實際可能少一點。', '訂單 → 會員、訂單 → 門市都是多對一：每筆訂單只對到一位會員、一家門市，用 `joinedload` 一句 JOIN 就能帶回，不會讓列數變多。', '如果反過來是「會員 → 多筆訂單」這種一對多，JOIN 會讓會員資料重複很多列，這時 `selectinload` 比較好。結論：多對一用 joinedload，一對多用 selectinload。'] },
+    ],
+    keypoints: [
+      '原生 SQL、查詢產生器、ORM 由下往上越省事、離 SQL 越遠，最後都會變成參數化的 SQL。',
+      'ORM 的延遲載入在迴圈裡會變成 N+1 句；用 selectinload、joinedload，或讓資料庫直接彙總。',
+      '用 ORM 也要看它送出的 SQL（`echo=True`），`text()` 裡一樣要用參數。',
+    ],
+    sources: ['m6-sa-download', 'm6-sa-loading', 'm6-sa-tutorial'],
+  },
+
+  '6-3': {
+    goals: [
+      '用 SQLite 當自動化的狀態庫，記住處理到哪裡，重跑不重做',
+      '用主鍵、UPSERT 與「做完立刻提交」讓每一步可以安全重跑',
+      '用 WAL 與等待逾時避免 `database is locked`，並找出當掉的那次執行',
+    ],
+    analogy: {
+      text: ['物流司機每送到一件包裹，就在簽收簿上蓋章。司機半路車子拋錨，換一位司機接手，看一眼簽收簿就知道哪些已經送過、從哪一件繼續。', '自動化腳本的狀態庫就是這本簽收簿：每處理完一筆，就在 SQLite 裡記一筆。排程重跑、手動補跑、重試，都先翻簿子再做事。這正是《自動化》7-1 的冪等，只是把「記住做過什麼」交給資料庫。'],
+      limit: ['司機是送到、蓋章兩個動作；如果包裹送到了、還沒蓋章就倒下，下一位司機會再送一次。腳本也有這個空窗，資料庫只能把它縮到最小，深入段落會說怎麼處理。'],
+    },
+    model: {
+      svg: `<svg viewBox="0 0 560 300" role="img" aria-label="狀態庫的處理迴圈：抓回待處理清單，對每一筆先查狀態庫，已經處理過就略過，沒有的話才做事，做完立刻在交易裡寫入狀態庫並提交，再處理下一筆">
+        ${m6Marker('m6c1')}
+        ${m6Box(10, 20, 160, 60, 'm0', '抓回清單', '5 筆訂單')}
+        ${m6Box(200, 20, 160, 60, 'm6', '查狀態庫', '做過了嗎？')}
+        ${m6Box(420, 20, 130, 60, '', '略過', '')}
+        ${m6Box(200, 130, 160, 60, 'm2', '做事', '寄確認信')}
+        ${m6Box(200, 230, 160, 60, 'm3', '寫入並提交', '一筆一交易')}
+        ${m6Line('M170 50 H198', 'm6c1')}${m6Line('M360 50 H418', 'm6c1')}${m6Line('M280 80 V128', 'm6c1')}${m6Line('M280 190 V228', 'm6c1')}
+        ${m6Line('M200 260 H110 V82', 'm6c1')}
+        <text x="368" y="40" font-size="18">做過</text>
+        <text x="290" y="112" font-size="18">沒做過</text>
+        <text x="20" y="250" font-size="18">下一筆</text>
+      </svg>`,
+      caption: '每一筆都是「先查、再做、做完立刻記」；任何時候當掉，重跑都從還沒記錄的那一筆接著做。',
+    },
+    define: [
+      { term: '狀態庫', en: 'state store', def: '自動化流程用來記錄「哪些已經處理過、每次執行的結果」的地方。重跑時先查它，避免重做。', example: '`state.db` 裡的 `processed` 表。' },
+      { term: 'WAL 模式', en: 'write-ahead logging', def: 'SQLite 的一種日誌模式：寫入先附加到旁邊的 `-wal` 檔，讀取和寫入不互相阻擋；同一時間仍只有一個寫入者。', example: '`PRAGMA journal_mode=WAL;`' },
+    ],
+    examples: {
+      blocks: [
+        { type: 'heading', id: 'why', text: '為什麼用 SQLite，不用 JSON 檔' },
+        '《自動化》7-1 用「依鍵覆寫 CSV」和「完成標記檔」做到冪等。流程一多，這些檔案就開始難管：要記錄每一筆的狀態、每次執行的結果、還要讓兩支腳本同時讀寫。這時換成 SQLite，前面學過的東西剛好都派得上用場。',
+        { type: 'table', head: ['需求', 'JSON／CSV 檔', 'SQLite 狀態庫'], rows: [
+          ['同一筆不重複', '自己寫比對邏輯', '[[主鍵]]擋下重複，`ON CONFLICT` 決定怎麼處理（3-3）'],
+          ['寫到一半當掉', '要自己寫暫存檔再改名', '[[交易]]保證整筆寫入或完全沒寫（3-2）'],
+          ['查「哪幾次執行沒跑完」', '翻日誌', "`SELECT * FROM runs WHERE finished_at IS NULL`"],
+          ['兩支腳本同時讀寫', '容易互相覆蓋', '資料庫負責上鎖；WAL 模式讀寫不互相阻擋'],
+          ['資料量長到幾十萬筆', '每次整檔讀進記憶體', '用索引只查需要的那筆（5-1）'],
+        ] },
+        { type: 'heading', id: 'run', text: '完整範例：寄確認信，重跑不重寄' },
+        '情境：排程每小時從商店後台抓新訂單，替每一筆寄確認信。信寄出去就收不回來，所以「同一筆只寄一次」是硬需求。程式用兩張表：`processed` 記錄寄過的訂單，`runs` 記錄每次執行。',
+        { type: 'code', lang: 'python', title: 'sync_orders.py', code: M6_SYNC_PY },
+        { type: 'code', lang: 'text', title: '先模擬在 A1003 當掉，再重跑兩次（Python 3.14，2026-12-04 實測）', code: M6_SYNC_OUT },
+        '下面的動畫把同一個過程放慢，並對照「沒有狀態庫、每次從頭處理」的版本。切換做法後按「播放」或「下一步」：',
+        { type: 'widget', name: 'm6resume', props: { orders: ['A1001', 'A1002', 'A1003', 'A1004', 'A1005'], crashAt: 2 } },
+        { type: 'heading', id: 'sql', text: '狀態庫裡的 SQL' },
+        '把第 1 次當掉後的狀態放進 SQLite，執行第 2 次會做的事：用 `ON CONFLICT DO NOTHING` 寫入，同一筆寫兩次也只有一列；再找出沒跑完的那次執行。',
+        { type: 'widget', name: 'sqlrun', props: { title: '重跑時的寫入與檢查', setup: M6_STATE_SETUP, query: "-- 第 2 次執行：A1002 不小心又寫一次，A1003 是新的\nINSERT INTO processed VALUES ('A1002', '2026-12-04T02:00:01+00:00')\n  ON CONFLICT(order_no) DO NOTHING;\nINSERT INTO processed VALUES ('A1003', '2026-12-04T02:00:02+00:00')\n  ON CONFLICT(order_no) DO NOTHING;\n\nSELECT * FROM processed ORDER BY order_no;\n\n-- 哪幾次執行沒有跑完？\nSELECT id, started_at FROM runs WHERE finished_at IS NULL;", note: '預期 processed 有 3 列（A1001、A1002、A1003），A1002 的時間仍是第一次寫入的 01:00:03；沒跑完的執行是 id 1。' } },
+        { type: 'heading', id: 'lock', text: '兩支腳本同時用：WAL 與等待逾時' },
+        { type: 'svg', svg: `<svg viewBox="0 0 560 250" role="img" aria-label="WAL 模式下，讀取的腳本可以和寫入的腳本同時進行；但兩支腳本同時要寫入時，第二支要排隊，等第一支提交後才能寫；等待超過 timeout 就收到 database is locked 錯誤">
+          ${m6Marker('m6c2')}
+          ${m6Box(10, 20, 160, 56, 'm2', '腳本 A 寫入', '')}
+          ${m6Box(10, 96, 160, 56, 'm1', '腳本 B 讀取', '')}
+          ${m6Box(10, 172, 160, 56, 'm7', '腳本 C 寫入', '')}
+          ${m6Box(380, 60, 170, 120, 'm6', 'state.db', 'WAL 模式')}
+          ${m6Line('M170 48 L378 90', 'm6c2')}${m6Line('M170 124 H378', 'm6c2')}
+          <path d="M170 200 H280" class="stroke-ink" stroke-width="3" stroke-dasharray="8 6" fill="none" data-free-ends="排隊中，還沒接到資料庫"/>
+          <text x="196" y="42" font-size="18">寫</text>
+          <text x="196" y="112" font-size="18">同時讀，不受影響</text>
+          <text x="190" y="190" font-size="18">排隊等 A 提交</text>
+          <text x="190" y="236" font-size="18">超過 timeout：locked</text>
+        </svg>`, caption: 'SQLite 同一時間只有一個寫入者。WAL 讓讀者不必等寫者；寫者之間仍然要排隊，所以交易要短、做完立刻提交。' },
+        { type: 'list', items: [
+          '`PRAGMA journal_mode=WAL` 設一次就會記在資料庫檔裡；會多出 `state.db-wal`、`state.db-shm` 兩個檔，複製或備份時要一起處理（7-3）。',
+          '`sqlite3.connect(path, timeout=10)`：被鎖住時最多等 10 秒才報 `database is locked`。Python 的預設是 5 秒。',
+          '不要在交易裡做慢的事：範例是寄完信才開交易寫一筆，交易只持續幾毫秒。反過來先開交易再寄信，別的腳本就得一直等。',
+          'WAL 不能用在網路檔案系統（NAS 的共用資料夾）；狀態庫放在執行腳本的那台電腦的本機磁碟上。',
+        ] },
+        { type: 'heading', id: 'deep', text: '深入：寄出與記錄之間的空窗' },
+        '範例的順序是「寄信 → 寫入 processed」。如果信寄出去了、還沒寫入就當掉，重跑時會再寄一次。反過來「先寫入、再寄信」，當掉時就變成記錄說寄了、其實沒寄。兩個系統（郵件服務和資料庫）之間沒有共同的交易，這個空窗無法完全消除，只能選比較能接受的那一邊：多寄一封道歉信，通常好過漏寄。這和《自動化》7-1 說的「至少一次＋冪等」是同一件事。',
+        '縮小空窗的做法有三種。第一，記錄「處理中」：寄信前先寫一列 `status = sending`，寄完改成 `sent`；重跑時看到 `sending` 的就交給人確認，不自動重寄。第二，用對方的冪等鍵：很多 API（例如付款）接受 `Idempotency-Key`，把訂單編號當鍵，對方會擋下重複請求。第三，讓下游自己去重：收件端用訂單編號判斷是否收過。',
+        { type: 'table', head: ['放狀態庫的地方', '注意'], rows: [
+          ['本機排程（工作排程器、cron、launchd）', '放本機磁碟；路徑寫絕對路徑，排程的工作目錄常常不是你以為的那個'],
+          ['GitHub Actions 等雲端執行環境', '每次都是全新的機器，檔案跑完就消失；要存回儲存庫、外部儲存，或改用雲端資料庫'],
+          ['n8n 這類工作流工具', '多半有自己的資料庫可以存狀態；要跨流程共用時，再連到 SQLite 或 PostgreSQL（第 7 部）'],
+          ['雲端硬碟同步資料夾', '避免：同步程式可能在寫入途中複製檔案，`-wal` 與主檔不一致（未查證各家同步軟體的行為）'],
+        ] },
+      ],
+    },
+    mistakes: [
+      { wrong: '處理完全部再一次寫入狀態（例如迴圈跑完才 `commit()`）。', why: '中途當掉時前面處理過的都沒記到，重跑全部重做；寄信這類動作就會重寄。', right: '每處理完一筆就在自己的小交易裡寫入並提交（`with conn:` 包住那一筆）。' },
+      { wrong: '先 `BEGIN`，再呼叫外部 API 或寄信，最後才 `COMMIT`。', why: '交易開著的期間，其他寫入者都得等；外部呼叫一慢，別的腳本就收到 `database is locked`。', right: '先做外部動作，再開一個很短的交易寫入結果。' },
+      { wrong: '用 `INSERT` 記錄處理過的項目，重複時讓程式丟例外再 `except: pass`。', why: '吞掉例外會連真正的錯誤（磁碟滿、表不存在）一起吞掉。', right: '用 `INSERT … ON CONFLICT(order_no) DO NOTHING` 明確表達「重複就略過」。' },
+    ],
+    practice: [
+      { level: '深入思考', type: 'reveal', q: ['同一支 sync_orders.py 被設定成每 5 分鐘跑一次，但某天寄信服務很慢，一次要跑 8 分鐘。結果兩個執行同時存在。會發生什麼事？要怎麼改？'], answer: ['兩個執行在開始時各自讀了一次 processed，看到的「還沒寄」清單一樣。兩邊都會去寄同一批訂單，寫入時 `ON CONFLICT DO NOTHING` 讓資料表不會重複，但信已經寄了兩封。狀態庫只防得了「依序重跑」，防不了「同時跑」。', '改法一：同一時間只允許一個執行。開始時在 runs 表找「未結束而且開始不到 30 分鐘」的執行，有就直接結束；或用作業系統的鎖檔。', '改法二：逐筆認領（processed 表加一個 status 欄）。寄之前先`INSERT INTO processed (order_no, status, sent_at) VALUES (?, \'sending\', ?) ON CONFLICT DO NOTHING`，看 `rowcount` 是否為 1；是 1 才代表這筆是我認領的，再寄信。SQLite 一次只有一個寫入者，同一筆只會有一個執行認領成功。'] },
+    ],
+    keypoints: [
+      '狀態庫記錄做過什麼：每一筆先查、再做、做完立刻在小交易裡寫入並提交。',
+      '主鍵＋`ON CONFLICT DO NOTHING` 讓重複寫入無害；`runs` 表的 `finished_at IS NULL` 找出當掉的執行。',
+      '開 WAL、設 timeout、交易要短；外部動作與記錄之間的空窗消除不了，要選擇偏向哪一邊。',
+    ],
+    sources: ['m6-sqlite-wal', 'm6-sqlite-upsert', 'm6-py-sqlite3'],
+  },
+});
+</script>

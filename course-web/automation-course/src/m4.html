@@ -1,0 +1,519 @@
+<script>
+/* ==========================================================================
+   模組 4：網路：API、Webhook、網頁
+   ========================================================================== */
+defineTerms({
+  'API': { en: 'Application Programming Interface', def: '服務開給程式使用的窗口：規定要送什麼格式的請求、會拿回什麼格式的回應。網路服務的 API 多半走 HTTP、回傳 JSON。', example: 'GitHub API 的 `GET /repos/n8n-io/n8n` 會回傳這個專案的資料。', lesson: '4-1' },
+  'HTTP 狀態碼': { en: 'HTTP status code', def: '伺服器在每個回應開頭放的三位數，告訴程式這次請求的結果：2xx 成功、3xx 轉址、4xx 請求有問題、5xx 伺服器有問題。', example: '`404` 是找不到，`429` 是請求太快。', lesson: '4-1' },
+  'API 金鑰': { en: 'API key／access token', def: '證明「這個請求是誰發的、有什麼權限」的一串字。等同密碼，只能放在環境變數或秘密管理工具裡。', example: 'GitHub 的 personal access token，放在 `Authorization: Bearer …` 標頭裡送出。', lesson: '4-1' },
+  'Webhook': { en: 'webhook', def: '反過來的 API：事情發生時，服務主動對你事先登記的網址送一個 HTTP POST 請求。', example: 'GitHub 有人開了 issue，就 POST 一份 JSON 到你的接收網址。', lesson: '4-2' },
+  '輪詢': { en: 'polling', def: '每隔一段時間主動去問服務「有沒有新的」。簡單，但大多數請求會空手而回，而且最多晚一個間隔才知道。', example: '每 5 分鐘呼叫一次「列出新訂單」的 API。', lesson: '4-2' },
+  '速率限制': { en: 'rate limit', def: '服務限制一段時間內能送多少請求，超過會回 `429` 或 `403`，並常用標頭告訴你要等多久。', example: 'GitHub API 帶金鑰時每小時 5,000 次。', lesson: '4-1' },
+  '網頁抓取': { en: 'web scraping', def: '用程式下載網頁的 HTML，再從裡面取出需要的資料。沒有 API 時才考慮，而且要守網站條款、robots.txt、速率與個資的界線。', example: '每天抓一次書店新書列表的書名與價格。', lesson: '4-3' },
+  '無頭瀏覽器': { en: 'headless browser', def: '沒有視窗的真瀏覽器，由程式控制開網頁、點按鈕、等 JavaScript 跑完。能處理一般抓取做不到的頁面，但最慢、最容易因改版而壞。', example: 'Playwright 預設用無頭模式開 Chromium。', lesson: '4-3' },
+});
+
+defineSources({
+  'm4-rfc9110': { title: 'IETF：RFC 9110 HTTP Semantics（方法與狀態碼）', url: 'https://www.rfc-editor.org/rfc/rfc9110' },
+  'm4-rfc6585': { title: 'IETF：RFC 6585（429 Too Many Requests 與 Retry-After）', url: 'https://www.rfc-editor.org/rfc/rfc6585' },
+  'm4-mdn-status': { title: 'MDN：HTTP response status codes', url: 'https://developer.mozilla.org/en-US/docs/Web/HTTP/Status' },
+  'm4-gh-repo': { title: 'GitHub Docs：Get a repository（REST API）', url: 'https://docs.github.com/en/rest/repos/repos#get-a-repository' },
+  'm4-gh-rate': { title: 'GitHub Docs：Rate limits for the REST API', url: 'https://docs.github.com/en/rest/using-the-rest-api/rate-limits-for-the-rest-api' },
+  'm4-ps-irm': { title: 'Microsoft Learn：Invoke-RestMethod（PowerShell 7.6）', url: 'https://learn.microsoft.com/en-us/powershell/module/microsoft.powershell.utility/invoke-restmethod' },
+  'm4-gh-validate': { title: 'GitHub Docs：Validating webhook deliveries', url: 'https://docs.github.com/en/webhooks/using-webhooks/validating-webhook-deliveries' },
+  'm4-gh-best': { title: 'GitHub Docs：Best practices for using webhooks', url: 'https://docs.github.com/en/webhooks/using-webhooks/best-practices-for-using-webhooks' },
+  'm4-node-crypto': { title: 'Node.js 文件：crypto.timingSafeEqual 與 createHmac', url: 'https://nodejs.org/api/crypto.html' },
+  'm4-rfc9309': { title: 'IETF：RFC 9309 Robots Exclusion Protocol', url: 'https://www.rfc-editor.org/rfc/rfc9309' },
+  'm4-pdpa': { title: '全國法規資料庫：個人資料保護法（114 年 11 月 11 日修正）', url: 'https://law.moj.gov.tw/LawClass/LawAll.aspx?pcode=I0050021' },
+  'm4-gdpr': { title: 'EUR-Lex：一般資料保護規則（GDPR，Regulation (EU) 2016/679）', url: 'https://eur-lex.europa.eu/eli/reg/2016/679/oj' },
+  'm4-playwright': { title: 'Playwright 文件：Library（安裝與無頭模式）', url: 'https://playwright.dev/docs/library' },
+  'm4-toscrape': { title: 'Books to Scrape：給人練習抓取的示範書店', url: 'https://books.toscrape.com/' },
+});
+
+/* 水平或垂直的箭頭：線段停在箭頭底部，箭頭尖端落在 (x2, y2) */
+const M4_HEAD = 10;
+function m4Arrow(x1, y1, x2, y2) {
+  const dx = Math.sign(x2 - x1);
+  const dy = Math.sign(y2 - y1);
+  const bx = x2 - dx * M4_HEAD;
+  const by = y2 - dy * M4_HEAD;
+  const head = dx ? `${x2},${y2} ${bx},${y2 - 6} ${bx},${y2 + 6}` : `${x2},${y2} ${x2 - 6},${by} ${x2 + 6},${by}`;
+  return `<path d="M${x1} ${y1} L${bx} ${by}" class="stroke-ink" stroke-width="3" fill="none"/><polygon points="${head}" class="fill-ink"/>`;
+}
+
+defineLessons({
+  '4-1': {
+    goals: [
+      '看懂一次 HTTP 請求的四個零件：方法、網址、標頭、內容',
+      '用 PowerShell 與 curl 呼叫真的 API，從 JSON 取出要的欄位',
+      '依狀態碼決定程式下一步：照常處理、修正請求，還是等一下再試',
+    ],
+    analogy: {
+      text: [
+        '去速食店點餐：你不能自己走進廚房翻冰箱，只能在櫃台照菜單點，店員把餐點或「這個賣完了」交還給你。[[API]] 就是服務的櫃台：你的程式照文件寫好請求，服務照規則回應，資料庫永遠在廚房裡。',
+        '會員卡就是 [[API 金鑰]]：亮出來可以點更多、更快，但借給別人，對方就能用你的名義點餐。回應開頭的三位數 [[HTTP 狀態碼]]，就像店員那句「好的」「沒有這道」「請稍等」。',
+      ],
+      limit: ['店員會通融、會猜你想點什麼；API 不會。欄位名稱拼錯一個字、少一個標頭，就直接回 `400` 或 `401`，而且同一張單送兩次，可能真的做兩份（見 7-1 [[冪等]]）。'],
+    },
+    model: {
+      svg: `<svg viewBox="0 0 560 250" role="img" aria-label="API 的心智模型：左邊是你的程式，右邊是 API 伺服器；上方箭頭是請求，包含方法、網址與金鑰；下方箭頭是回應，包含狀態碼與 JSON；一次來回就是一個請求加一個回應">
+        <text x="280" y="36" text-anchor="middle" font-size="18" font-weight="900">API 是對外開放的窗口，不是後門</text>
+        <rect x="10" y="70" width="150" height="110" style="fill:var(--m2)" class="stroke-ink" stroke-width="4"/>
+        <text x="85" y="120" text-anchor="middle" font-size="20" font-weight="900" class="on-color">你的程式</text>
+        <text x="85" y="150" text-anchor="middle" font-size="16" class="on-color">腳本、平台</text>
+        <rect x="400" y="70" width="150" height="110" style="fill:var(--m4)" class="stroke-ink" stroke-width="4"/>
+        <text x="475" y="120" text-anchor="middle" font-size="20" font-weight="900" class="on-color">API 伺服器</text>
+        <text x="475" y="150" text-anchor="middle" font-size="16" class="on-color">GitHub 等服務</text>
+        ${m4Arrow(160, 100, 400, 100)}
+        <text x="280" y="88" text-anchor="middle" font-size="16" font-weight="700">請求：方法＋網址＋金鑰</text>
+        ${m4Arrow(400, 150, 160, 150)}
+        <text x="280" y="176" text-anchor="middle" font-size="16" font-weight="700">回應：狀態碼＋JSON</text>
+        <text x="280" y="230" text-anchor="middle" font-size="16">一次來回＝一個請求、一個回應</text>
+      </svg>`,
+      caption: '自動化裡的「讀資料、寫資料、發通知」，九成都是這張圖：組一個請求、讀一個回應、看狀態碼決定下一步。',
+    },
+    define: [
+      { term: 'API', en: 'Application Programming Interface', def: '服務開給程式使用的窗口，規定請求與回應的格式。網路 API 多半走 HTTP、回傳 JSON。', example: '`GET https://api.github.com/repos/n8n-io/n8n`。' },
+      { term: 'HTTP 狀態碼', en: 'HTTP status code', def: '回應開頭的三位數。第一位數決定大類：2 成功、3 轉址、4 請求有問題、5 伺服器有問題。定義在 RFC 9110。429 與 5xx 適合[[重試]]，其他 4xx 不適合。', example: '`401 Unauthorized`：金鑰沒帶或無效。' },
+      { term: 'API 金鑰', en: 'API key／access token', def: '代表身分與權限的字串，通常放在 `Authorization` 標頭。等同密碼。', example: '`Authorization: Bearer $GITHUB_TOKEN`。' },
+    ],
+    examples: {
+      blocks: [
+        { type: 'heading', id: 'parts', text: '一個請求的四個零件' },
+        '先看清楚你要送出去的是什麼。不管用 PowerShell、curl、Python 還是 Zapier，送出去的都是同一種文字訊息，只是工具幫你排好格式。',
+        { type: 'table', caption: 'HTTP 請求的零件', head: ['零件', '例子', '作用'], rows: [
+          ['方法（method）', '`GET`、`POST`、`PATCH`、`DELETE`', '要做什麼：讀、建立、修改、刪除'],
+          ['網址（URL）', '`https://api.github.com/repos/n8n-io/n8n`', '對哪個東西做；`?` 後面是查詢參數'],
+          ['標頭（headers）', '`Authorization`、`Accept`、`User-Agent`', '附帶資訊：你是誰、想要什麼格式'],
+          ['內容（body）', '`{"title": "新的 issue"}`', '要送出的資料；`GET` 通常沒有'],
+        ] },
+        '下面的動畫把一次來回拆成五步。換不同情境，看看同一個請求可能拿回哪些狀態碼，以及程式收到後該怎麼反應。',
+        { type: 'widget', name: 'm4http', props: { scenarios: [
+          { label: '200 成功', method: 'GET', status: 200,
+            req: 'GET /repos/n8n-io/n8n HTTP/1.1\nHost: api.github.com\nAccept: application/vnd.github+json\nUser-Agent: my-script',
+            res: 'HTTP/1.1 200 OK\nContent-Type: application/json\nx-ratelimit-remaining: 59\n\n{ "full_name": "n8n-io/n8n", "stargazers_count": … }',
+            server: '伺服器檢查：網址存在、這是公開專案、這個 IP 這小時還有額度。全部通過。',
+            handle: '`2xx`：照常處理，從 JSON 取出 `stargazers_count` 寫進報表。' },
+          { label: '401 金鑰錯', method: 'GET', status: 401,
+            req: 'GET /user HTTP/1.1\nHost: api.github.com\nAuthorization: Bearer ghp_過期的金鑰\nUser-Agent: my-script',
+            res: 'HTTP/1.1 401 Unauthorized\nContent-Type: application/json\n\n{ "message": "Bad credentials" }',
+            server: '伺服器檢查金鑰：這把金鑰已經過期或被撤銷。',
+            handle: '`401`：重試一百次也一樣。停下來、通知自己更新金鑰（8-1）。' },
+          { label: '404 打錯', method: 'GET', status: 404,
+            req: 'GET /repos/n8n-io/n8n-typo HTTP/1.1\nHost: api.github.com\nUser-Agent: my-script',
+            res: 'HTTP/1.1 404 Not Found\nContent-Type: application/json\n\n{ "message": "Not Found" }',
+            server: '伺服器找不到這個專案。私人專案沒權限時，GitHub 也常回 404，避免透露它存在。',
+            handle: '`404`：檢查網址拼字與權限。不要重試，也不要把錯誤訊息當資料寫進報表。' },
+          { label: '429 太快', method: 'GET', status: 429,
+            req: 'GET /search/code?q=automation HTTP/1.1\nHost: api.github.com\nUser-Agent: my-script',
+            res: 'HTTP/1.1 429 Too Many Requests\nretry-after: 60\nx-ratelimit-remaining: 0\n\n{ "message": "rate limit exceeded" }',
+            server: '伺服器檢查額度：這段時間的請求已經用完。',
+            handle: '`429`：讀 `retry-after` 或 `x-ratelimit-reset`，等到時間再試。繼續硬送，可能整個被封鎖。' },
+          { label: '503 忙線', method: 'POST', status: 503,
+            req: 'POST /repos/you/notes/issues HTTP/1.1\nHost: api.github.com\nAuthorization: Bearer ***\nContent-Type: application/json\n\n{ "title": "每日報表" }',
+            res: 'HTTP/1.1 503 Service Unavailable\nretry-after: 30\n\n（暫時無法服務）',
+            server: '伺服器自己出狀況：維護中或過載，和你的請求內容無關。',
+            handle: '`5xx`：等一下再試，間隔越拉越長（7-2）。`POST` 重試前要確認不會建立兩筆。' },
+        ] } },
+        { type: 'heading', id: 'worked', text: '完整範例：查一個 GitHub 專案有幾顆星' },
+        'GitHub 的公開資料不帶金鑰也能讀，很適合第一次練習。不帶金鑰時，每個 IP 每小時 60 次；帶個人金鑰時每小時 5,000 次（2026-11-26 查證）。',
+        { type: 'tabs', label: '選作業系統', tabs: [
+          { label: 'Windows：PowerShell', blocks: [
+            { type: 'code', lang: 'powershell', title: 'stars.ps1', code: `# 不帶金鑰：每小時 60 次（依 IP 計）
+$repo = Invoke-RestMethod -Uri 'https://api.github.com/repos/n8n-io/n8n'
+'{0}：{1} 顆星' -f $repo.full_name, $repo.stargazers_count
+
+# 帶金鑰：金鑰放在環境變數，不寫進檔案
+$headers = @{ Authorization = "Bearer $env:GITHUB_TOKEN"; Accept = 'application/vnd.github+json' }
+$limit = Invoke-RestMethod -Uri 'https://api.github.com/rate_limit' -Headers $headers
+'這小時還剩 {0} / {1} 次' -f $limit.rate.remaining, $limit.rate.limit` },
+          ] },
+          { label: 'macOS：zsh', blocks: [
+            { type: 'code', lang: 'bash', title: 'stars.sh', code: `# 不帶金鑰：每小時 60 次（依 IP 計）
+curl -s https://api.github.com/repos/n8n-io/n8n \\
+  | jq -r '"\\(.full_name)：\\(.stargazers_count) 顆星"'
+
+# 帶金鑰：金鑰放在環境變數，不寫進檔案
+curl -s -H "Authorization: Bearer $GITHUB_TOKEN" \\
+  -H "Accept: application/vnd.github+json" \\
+  https://api.github.com/rate_limit | jq '.rate | {remaining, limit}'` },
+          ] },
+        ] },
+        '`Invoke-RestMethod` 會自動把 JSON 轉成物件，所以直接寫 `$repo.stargazers_count`；curl 只負責拿回文字，要交給 [[jq]] 取欄位（見 3-2）。在 Windows PowerShell 5.1 裡打 `curl`，其實會跑 `Invoke-WebRequest` 的別名，參數完全不同；要用真正的 curl 請打 `curl.exe`。',
+        '執行結果：第一段印出「n8n-io/n8n：212200 顆星」這類的一行（數字會變）。還沒設定 `GITHUB_TOKEN` 時，第二段會拿到 `401`，這正是下一節要處理的情況。在 Windows PowerShell 5.1 執行含中文的 `.ps1`，檔案要存成 UTF-8 with BOM，否則中文字串會讓解析失敗（見 1-4 的 [[BOM]]）。',
+        { type: 'heading', id: 'status', text: '用狀態碼決定下一步' },
+        '上面的範例假設一切順利。放著自己跑的腳本，一定要先看狀態碼，再決定要不要處理內容。下面兩段做同一件事：故意查一個不存在的專案，依狀態碼分流。',
+        { type: 'tabs', label: '選作業系統', tabs: [
+          { label: 'PowerShell 7', blocks: [
+            { type: 'code', lang: 'powershell', title: 'check-status.ps1', code: `# -SkipHttpErrorCheck 與 -StatusCodeVariable：PowerShell 7 起才有
+$body = Invoke-RestMethod -Uri 'https://api.github.com/repos/n8n-io/n8n-typo' -SkipHttpErrorCheck -StatusCodeVariable code
+switch ($code) {
+  { $_ -ge 200 -and $_ -lt 300 } { $body.stargazers_count; break }
+  { $_ -in 401, 403 }            { Write-Error "金鑰無效或權限不足：$code"; exit 1 }
+  404                            { Write-Error "網址或名稱打錯：$code"; exit 1 }
+  { $_ -eq 429 -or $_ -ge 500 }  { Write-Error "稍後重試：$code"; exit 75 }
+  default                        { Write-Error "未預期的狀態碼：$code"; exit 1 }
+}` },
+          ] },
+          { label: 'zsh／bash', blocks: [
+            { type: 'code', lang: 'bash', title: 'check-status.sh', code: `code=$(curl -s -o body.json -w '%{http_code}' https://api.github.com/repos/n8n-io/n8n-typo)
+case "$code" in
+  2??)      jq '.stargazers_count' body.json ;;
+  401|403)  echo "金鑰無效或權限不足：$code" >&2; exit 1 ;;
+  404)      echo "網址或名稱打錯：$code" >&2; exit 1 ;;
+  429|5??)  echo "稍後重試：$code" >&2; exit 75 ;;
+  *)        echo "未預期的狀態碼：$code" >&2; exit 1 ;;
+esac` },
+          ] },
+        ] },
+        '執行結果：兩段都印出「網址或名稱打錯：404」，結束碼是 1。結束碼 75 在 Unix 慣例裡代表「暫時失敗，可以再試」，排程器或 7-2 的重試包裝可以靠它分辨「該重試」和「該叫人」。',
+        { type: 'svg', svg: `<svg viewBox="0 0 560 300" role="img" aria-label="狀態碼四大類與對應動作：2xx 成功，照常處理；3xx 轉址，跟著 Location 走；4xx 你的請求有問題，先修不要重試；5xx 伺服器的問題，等待後重試">
+          ${[['2xx', 'success', '成功：照常處理資料', '200 OK、201 Created、204 No Content'],
+             ['3xx', 'm2', '轉址：跟著 Location 走', '301、302、304；curl 要加 -L 才會跟'],
+             ['4xx', 'warning', '請求有問題：先修，不要重試', '400 格式、401 金鑰、404 網址、429 太快'],
+             ['5xx', 'danger', '伺服器的問題：等一下再試', '500、502、503、504；間隔逐次拉長']].map(([code, color, head, sub], i) => `
+            <rect x="10" y="${12 + i * 70}" width="110" height="58" style="fill:var(--${color})" class="stroke-ink" stroke-width="3"/>
+            <text x="65" y="${49 + i * 70}" text-anchor="middle" font-size="22" font-weight="900" class="on-color mono">${code}</text>
+            <rect x="130" y="${12 + i * 70}" width="420" height="58" class="fill-surface stroke-ink" stroke-width="3"/>
+            <text x="146" y="${36 + i * 70}" font-size="18" font-weight="900">${head}</text>
+            <text x="146" y="${60 + i * 70}" font-size="16">${sub}</text>`).join('')}
+        </svg>`, caption: '429 雖然是 4xx，處理方式卻和 5xx 一樣：等。這是唯一一個「請求本身沒錯，只是太快」的 4xx。' },
+        { type: 'heading', id: 'deep', text: '深入：文件、分頁與額度標頭' },
+        '**每個 API 的文件才是規格書。** HTTP 只規定了信封的格式，信裡要寫什麼欄位、網址怎麼排、錯誤長什麼樣，每家服務都不同。所謂 REST 是一種慣例而不是標準：多數服務會用名詞當網址、用方法表示動作，但細節仍要查文件。',
+        '清單型的 API 幾乎都會分頁：一次只回 30 或 100 筆，下一頁的位置放在回應標頭（GitHub 用 `Link`）或 JSON 欄位裡。自動化腳本最常見的漏資料，就是只讀了第一頁。看到「總共只有 30 筆」這種剛好的數字時，先懷疑分頁。',
+        '[[速率限制]]的剩餘量通常寫在回應標頭裡，GitHub 用 `x-ratelimit-remaining` 與 `x-ratelimit-reset`（UTC 秒數）。批次腳本每次請求後讀一下這兩個值，快用完就主動暫停，比撞到 `429` 再處理更穩。GitHub 文件也提醒：額度用完還繼續送，整合可能被封鎖。',
+      ],
+    },
+    mistakes: [
+      { wrong: '把金鑰直接寫在腳本裡：`$token = \'ghp_…\'`。', why: '腳本一 commit 上 GitHub 或傳給同事，金鑰就外洩；外洩的金鑰能用你的權限做任何事。', right: '從[[環境變數]]讀：PowerShell 用 `$env:GITHUB_TOKEN`、zsh 用 `$GITHUB_TOKEN`；長期存放見 8-1 [[秘密]]。' },
+      { wrong: '只看「有沒有回東西」，不看狀態碼，就把內容寫進報表。', why: '`401`、`404` 也會回一段 JSON（錯誤訊息），程式會把 `"Bad credentials"` 當成資料存起來，報表默默變成垃圾。', right: '先判斷狀態碼：2xx 才處理內容，4xx 停下來通知，429 與 5xx 等待後重試。' },
+      { wrong: '在 Windows PowerShell 5.1 照網路教學打 `curl -H "Authorization: …" 網址`。', why: '5.1 的 `curl` 是 `Invoke-WebRequest` 的別名，`-H` 不是它的參數，會直接報錯或行為不同。', right: '打 `curl.exe`（Windows 10 起內建），或改用 `Invoke-RestMethod` 的 `-Headers @{…}`。' },
+    ],
+    practice: [
+      { level: '深入思考', type: 'reveal', q: ['你要每天早上把 300 個開源專案的星星數寫進試算表。先不帶金鑰寫好腳本，在自己電腦跑得很順。搬到公司的排程主機後，卻常常只寫進前 60 筆。可能是什麼原因？要怎麼改？'], answer: [
+        '推理：不帶金鑰的額度是「每個 IP 每小時 60 次」。在自己電腦測試時可能只試了幾筆；300 筆一次跑，第 61 筆開始就拿到 `403` 或 `429`。公司主機還可能和同事共用對外 IP，額度更早用完。',
+        '改法：用 [[API 金鑰]]（每小時 5,000 次，從環境變數讀）；每次請求後讀 `x-ratelimit-remaining`，快用完就等到 `x-ratelimit-reset`；最重要的是依狀態碼分流，額度用完時不能把錯誤訊息當成星星數寫進去。',
+      ] },
+    ],
+    keypoints: [
+      '一個請求＝方法＋網址＋標頭＋內容；一個回應＝狀態碼＋標頭＋內容。',
+      '先看狀態碼再看內容：2xx 處理、4xx 修正、429 與 5xx 等待後重試。',
+      'API 金鑰等同密碼，一律從環境變數讀，不寫進檔案。',
+    ],
+    sources: ['m4-rfc9110', 'm4-mdn-status', 'm4-gh-repo', 'm4-gh-rate', 'm4-ps-irm', 'm4-rfc6585'],
+  },
+
+  '4-2': {
+    goals: [
+      '分辨輪詢與 Webhook，算出兩者在請求數與延遲上的差別',
+      '寫一個會驗證簽章的 Webhook 接收端，並在自己電腦測試',
+      '照「先回應、再處理」與「用編號擋重複」設計接收端',
+    ],
+    analogy: {
+      text: [
+        '等一封掛號信有兩種方法：每 5 分鐘下樓看一次信箱，或請郵差到了直接按你家門鈴。前者是[[輪詢]]，後者是 [[Webhook]]。',
+        '輪詢很好寫，但大部分時候白跑一趟，而且信到了最多要等 5 分鐘才知道。Webhook 讓服務在事情發生的那一刻打電話給你，你只要準備好一個「門鈴」：一個能收 HTTP POST 的網址。',
+      ],
+      limit: ['郵差按了門鈴沒人應，通常會留招領單；Webhook 沒送到，很多服務不會自動再送。而且任何人都能按你家門鈴，所以接收端一定要驗證「真的是郵差」，這就是簽章。'],
+    },
+    model: {
+      svg: `<svg viewBox="0 0 560 300" role="img" aria-label="輪詢與 Webhook 的方向相反：輪詢是你的程式一直去問服務有沒有新的，大多得到沒有；Webhook 是服務在事情發生時主動 POST 到你的網址">
+        <text x="20" y="34" font-size="18" font-weight="900">輪詢：你一直去問</text>
+        <rect x="20" y="50" width="130" height="70" style="fill:var(--m2)" class="stroke-ink" stroke-width="4"/>
+        <text x="85" y="92" text-anchor="middle" font-size="18" font-weight="900" class="on-color">你的程式</text>
+        <rect x="410" y="50" width="130" height="70" style="fill:var(--m4)" class="stroke-ink" stroke-width="4"/>
+        <text x="475" y="92" text-anchor="middle" font-size="18" font-weight="900" class="on-color">服務</text>
+        ${m4Arrow(150, 72, 410, 72)}
+        <text x="280" y="62" text-anchor="middle" font-size="16">有新的嗎？（每 5 分鐘）</text>
+        ${m4Arrow(410, 102, 150, 102)}
+        <text x="280" y="134" text-anchor="middle" font-size="16">大多回答「沒有」</text>
+        <path d="M10 152 H550" class="stroke-ink" stroke-width="2" stroke-dasharray="8 6"/>
+        <text x="20" y="186" font-size="18" font-weight="900">Webhook：服務主動通知</text>
+        <rect x="20" y="202" width="130" height="70" style="fill:var(--m4)" class="stroke-ink" stroke-width="4"/>
+        <text x="85" y="244" text-anchor="middle" font-size="18" font-weight="900" class="on-color">服務</text>
+        <rect x="410" y="202" width="130" height="70" style="fill:var(--m3)" class="stroke-ink" stroke-width="4"/>
+        <text x="475" y="244" text-anchor="middle" font-size="18" font-weight="900" class="on-color">你的網址</text>
+        ${m4Arrow(150, 237, 410, 237)}
+        <text x="280" y="226" text-anchor="middle" font-size="16">POST：有事發生了</text>
+        <text x="280" y="294" text-anchor="middle" font-size="16">箭頭方向反過來：誰先開口</text>
+      </svg>`,
+      caption: '輪詢是你主動、服務被動；Webhook 是服務主動、你被動。被動的那一方，必須一直開著等。',
+    },
+    define: [
+      { term: 'Webhook', en: 'webhook', def: '事件發生時，服務主動對你登記的網址送出 HTTP POST，內容通常是 JSON。', example: 'GitHub 的 `issues` 事件、金流的「付款成功」通知。' },
+      { term: '輪詢', en: 'polling', def: '定時呼叫 API 問有沒有新資料。延遲最多一個間隔，空請求很多。', example: '無程式碼平台的「每 15 分鐘檢查一次」觸發器。' },
+    ],
+    examples: {
+      blocks: [
+        { type: 'heading', id: 'timeline', text: '同一個小時，兩種做法差多少' },
+        '下面這條時間軸裡，一小時內發生 5 件事（第 3、4、17、38、52 分鐘）。按播放看時間往前走：輪詢每到一個間隔就問一次，橘色長條是「事情已經發生、你還不知道」的時間。拉動間隔，看請求數和延遲怎麼互相拉扯。',
+        { type: 'widget', name: 'm4push', props: { events: [3, 4, 17, 38, 52], duration: 60, interval: 5 } },
+        '預設每 5 分鐘一次：一小時送 12 次請求，其中 8 次空手而回，平均晚 2.2 分鐘才知道。把間隔縮到 1 分鐘，延遲變小，請求卻變成 60 次；Webhook 兩邊都贏，代價是你要有一個一直開著的網址。',
+        { type: 'table', caption: '輪詢與 Webhook 的取捨', head: ['比較', '輪詢', 'Webhook'], rows: [
+          ['誰先開口', '你的程式', '服務'],
+          ['延遲', '最多一個間隔', '通常幾秒內'],
+          ['請求數', '固定，和事件多寡無關', '和事件數一樣'],
+          ['你需要什麼', '能排程的地方（2-1）', '一個外面連得到的網址'],
+          ['漏掉事件時', '下一輪會補到', '要靠重送或對帳'],
+          ['適合', '服務沒有 Webhook、可以接受延遲', '要即時、事件量大'],
+        ] },
+        { type: 'heading', id: 'receiver', text: '完整範例：會驗證簽章的接收端' },
+        '下面是一個只用 Node.js 內建模組的接收端，照 GitHub 的規格驗證：服務用你們共享的密語，對整包原始內容算 HMAC-SHA256，放在 `X-Hub-Signature-256` 標頭；你用同一個密語再算一次，兩者相同才相信。',
+        { type: 'code', lang: 'javascript', title: 'webhook-server.mjs', code: `// 收 GitHub 格式的 Webhook：驗證簽章、先回應、再處理
+import http from 'node:http';
+import crypto from 'node:crypto';
+
+const SECRET = process.env.WEBHOOK_SECRET;
+const PORT = 8787;
+if (!SECRET) { console.error('缺少環境變數 WEBHOOK_SECRET'); process.exit(1); }
+
+const seen = new Set();   // 處理過的 delivery 編號
+
+function isValidSignature(rawBody, header) {
+  const expected = 'sha256=' + crypto.createHmac('sha256', SECRET).update(rawBody).digest('hex');
+  const a = Buffer.from(expected);
+  const b = Buffer.from(header || '');
+  return a.length === b.length && crypto.timingSafeEqual(a, b);
+}
+
+http.createServer((req, res) => {
+  if (req.method !== 'POST') { res.writeHead(405).end(); return; }
+  const chunks = [];
+  req.on('data', (c) => chunks.push(c));
+  req.on('end', () => {
+    const rawBody = Buffer.concat(chunks);
+    if (!isValidSignature(rawBody, req.headers['x-hub-signature-256'])) {
+      res.writeHead(401).end('bad signature');
+      return;
+    }
+    res.writeHead(202).end('accepted');            // 先回應：GitHub 要求 10 秒內
+    const id = req.headers['x-github-delivery'] || '';
+    if (seen.has(id)) return;                      // 同一筆重送：略過
+    seen.add(id);
+    const event = JSON.parse(rawBody.toString('utf8'));
+    setImmediate(() => console.log(new Date().toISOString(), id, event.action ?? '(no action)'));
+  });
+}).listen(PORT, () => console.log(\`listening on http://localhost:\${PORT}\`));` },
+        '開兩個終端機視窗：一個跑接收端，另一個假裝自己是 GitHub，算好簽章送一筆測試事件。密語只是測試值，正式的放在秘密管理工具裡（8-1）。',
+        { type: 'tabs', label: '選作業系統', tabs: [
+          { label: 'Windows：PowerShell', blocks: [
+            { type: 'code', lang: 'powershell', title: '視窗 1：啟動接收端', code: `$env:WEBHOOK_SECRET = 'test-only-secret'
+node webhook-server.mjs` },
+            { type: 'code', lang: 'powershell', title: '視窗 2：送一筆簽好名的事件', code: `$env:WEBHOOK_SECRET = 'test-only-secret'
+$body = '{"action":"opened","number":1}'
+$hmac = [System.Security.Cryptography.HMACSHA256]::new([Text.Encoding]::UTF8.GetBytes($env:WEBHOOK_SECRET))
+$hex = -join ($hmac.ComputeHash([Text.Encoding]::UTF8.GetBytes($body)) | ForEach-Object { $_.ToString('x2') })
+$request = @{
+  Uri = 'http://localhost:8787'; Method = 'Post'; Body = $body; ContentType = 'application/json'; UseBasicParsing = $true
+  Headers = @{ 'X-GitHub-Delivery' = 'test-001'; 'X-Hub-Signature-256' = "sha256=$hex" }
+}
+(Invoke-WebRequest @request).StatusCode` },
+          ] },
+          { label: 'macOS：zsh', blocks: [
+            { type: 'code', lang: 'bash', title: '視窗 1：啟動接收端', code: `export WEBHOOK_SECRET='test-only-secret'
+node webhook-server.mjs` },
+            { type: 'code', lang: 'bash', title: '視窗 2：送一筆簽好名的事件', code: `export WEBHOOK_SECRET='test-only-secret'
+body='{"action":"opened","number":1}'
+sig="sha256=$(printf '%s' "$body" | openssl dgst -sha256 -hmac "$WEBHOOK_SECRET" | sed 's/^.* //')"
+curl -s -o /dev/null -w '%{http_code}\\n' -X POST http://localhost:8787 \\
+  -H 'Content-Type: application/json' \\
+  -H 'X-GitHub-Delivery: test-001' \\
+  -H "X-Hub-Signature-256: $sig" \\
+  --data "$body"` },
+          ] },
+        ] },
+        '結果：視窗 2 印出 `202`，視窗 1 印出時間、`test-001` 與 `opened`。把密語改掉一個字再送，會拿到 `401`；同一個 `test-001` 再送一次，仍回 `202`，但視窗 1 不會再印，因為已經處理過。',
+        { type: 'svg', svg: `<svg viewBox="0 0 560 230" role="img" aria-label="接收端的四個關卡：收到請求，用原始位元組驗證 HMAC-SHA256 簽章，失敗就回 401；通過後先在 10 秒內回 2xx，再排隊處理並去除重複">
+          ${[['收到請求', '原始位元組', 'm2'], ['驗證簽章', 'HMAC-SHA256', 'm0'], ['先回 2xx', '10 秒內', 'success'], ['排隊處理', '去重、重試', 'm5']].map(([a, b, c], i) => `
+            <rect x="${8 + i * 142}" y="30" width="118" height="80" style="fill:var(--${c})" class="stroke-ink" stroke-width="3"/>
+            <text x="${67 + i * 142}" y="66" text-anchor="middle" font-size="18" font-weight="900" class="on-color">${a}</text>
+            <text x="${67 + i * 142}" y="94" text-anchor="middle" font-size="16" class="on-color">${b}</text>`).join('')}
+          ${m4Arrow(126, 70, 150, 70)}${m4Arrow(268, 70, 292, 70)}${m4Arrow(410, 70, 434, 70)}
+          ${m4Arrow(209, 110, 209, 160)}
+          <rect x="150" y="160" width="118" height="50" style="fill:var(--danger)" class="stroke-ink" stroke-width="3"/>
+          <text x="209" y="191" text-anchor="middle" font-size="16" font-weight="900" class="on-color">失敗：401</text>
+          <text x="430" y="191" text-anchor="middle" font-size="16">通過才往右走</text>
+        </svg>`, caption: '最常見的錯誤是把順序倒過來：先花 30 秒處理完才回應，服務早就判定這次送達失敗了。' },
+        { type: 'callout', variant: 'tip', title: '本機的網址，外面連不到', body: ['`localhost:8787` 只有你的電腦連得到。要讓 GitHub 真的送進來，需要一個公開網址：部署到雲端主機、用 Cloudflare Tunnel 或 ngrok 這類通道工具（本課不示範指令），或直接用 n8n、Zapier 提供的 Webhook 網址（5-1、5-2）。'] },
+        { type: 'heading', id: 'deep', text: '深入：Webhook 會漏、會重複、會亂序' },
+        '網路上沒有「剛好送到一次」這種保證。服務沒收到你的 2xx，可能會重送，所以同一事件會來兩次；你的伺服器剛好在重開機，那一筆可能就漏了。GitHub 的文件建議用 `X-GitHub-Delivery` 辨認重送，並在伺服器恢復後手動補送漏掉的事件；它沒有說會自動重送失敗的投遞（2026-11-26 查證）。',
+        '所以接收端要設計成[[冪等]]：同一個編號處理兩次，結果和一次一樣（7-1）。上面範例的 `seen` 放在記憶體裡，重開機就忘了；正式環境要存進檔案或資料庫。另外，事件不保證照發生的順序到達，「已付款」可能比「已建立」先到，處理時以事件裡的時間或狀態為準，而不是收到的順序。',
+        '實務上最穩的組合是「Webhook 負責快，輪詢負責全」：平常靠 Webhook 即時反應，每天再用 API 對一次帳，把漏掉的補回來。這樣兩邊的缺點都被另一邊補上。',
+      ],
+    },
+    mistakes: [
+      { wrong: '收到 Webhook 後，先呼叫三個 API、寫完資料庫，最後才回應。', why: 'GitHub 要求 10 秒內回 2xx，超過就斷線並記為失敗；處理越久，越容易被判定沒送到，甚至引來重送。', right: '驗完簽章就立刻回 `202`，真正的處理丟進佇列或背景執行。' },
+      { wrong: '不驗簽章，覺得「網址很長，別人猜不到」。', why: '網址會出現在日誌、截圖、瀏覽器紀錄裡；任何拿到網址的人都能偽造「付款成功」之類的事件。', right: '用共享密語算 HMAC 並比對；比對要用 `timingSafeEqual` 這類固定時間的函式，不能用 `==`。' },
+      { wrong: '先 `JSON.parse` 再 `JSON.stringify`，拿重新排過的字串去算簽章。', why: '空白、欄位順序、跳脫字元只要差一點，算出來就不一樣，合法的請求也會被拒絕。', right: '一律用收到的原始位元組（raw body）算簽章，驗證通過後才解析 JSON。' },
+    ],
+    practice: [
+      { level: '深入思考', type: 'reveal', q: ['網店的「新訂單」Webhook 每個月大約漏 1、2 筆，老闆要求「一筆都不能漏、也不能重複出貨」。你會怎麼設計？'], answer: [
+        '先接受事實：Webhook 本身無法保證一定送達，所以「不漏」要靠第二條路。每天固定時間用 API 列出前一天所有訂單，和自己處理過的訂單編號比對，缺的補做，這就是對帳。',
+        '「不重複」要靠冪等：以訂單編號當唯一鍵，出貨前先查「這個編號出過貨了嗎」，Webhook 重送或對帳補做都會被擋下。常見的錯誤想法是把輪詢間隔縮到很短來取代 Webhook，請求數暴增，卻仍然沒有解決重複出貨。',
+      ] },
+    ],
+    keypoints: [
+      '輪詢是你一直問；Webhook 是服務主動 POST 到你的網址。',
+      '接收端：驗證簽章、10 秒內先回 2xx、用編號擋重複。',
+      'Webhook 負責快，定期對帳負責全，兩者一起用最穩。',
+    ],
+    sources: ['m4-gh-validate', 'm4-gh-best', 'm4-node-crypto'],
+  },
+
+  '4-3': {
+    goals: [
+      '依序判斷：有 API 先用 API，沒有才抓網頁，最後才開瀏覽器',
+      '分清網站條款、robots.txt、速率限制、個資這四條界線各管什麼',
+      '寫一支會自我介紹、會放慢、遇到 429 就停下的抓取腳本',
+    ],
+    analogy: {
+      text: [
+        '把網站想成一間書店。店規（網站條款）是你走進門就同意的契約；門口的告示「這幾區請勿拍照」是 robots.txt；店員請你別一次帶一百個人擠進來，是[[速率限制]]；而櫃台的會員名單，不管有沒有擺在桌上，都不是你可以抄走的東西，那是個人資料。',
+        '[[網頁抓取]]就是派一個小幫手去書店抄書名與價格；[[無頭瀏覽器]]則是讓小幫手真的走進店裡翻書、按按鈕，能做的事更多，也更容易打擾店家。',
+      ],
+      limit: ['書店告示是給人看的，人會自覺遵守；robots.txt 擋不住不守規矩的程式，它只是請求，不是鎖。反過來，告示沒寫「禁止」的地方，也不代表條款或法律允許你抓。'],
+    },
+    model: {
+      svg: `<svg viewBox="0 0 560 330" role="img" aria-label="選擇方法的階梯：第一層有 API 就用 API；沒有的話第二層用 HTTP 抓取靜態網頁；還不行才用第三層無頭瀏覽器；右邊標出每一層都要遵守的四條界線：網站條款、robots.txt、速率限制、個人資料">
+        ${[['① 有 API？用 API', '最穩、最省、有授權', 'success'], ['② 靜態網頁？HTTP 抓取', '下載 HTML 再解析', 'm4'], ['③ 要登入或跑 JS？', '無頭瀏覽器：最慢最易壞', 'm7']].map(([a, b, c], i) => `
+          <rect x="10" y="${20 + i * 100}" width="340" height="70" style="fill:var(--${c})" class="stroke-ink" stroke-width="4"/>
+          <text x="26" y="${50 + i * 100}" font-size="18" font-weight="900" class="on-color">${a}</text>
+          <text x="26" y="${76 + i * 100}" font-size="16" class="on-color">${b}</text>`).join('')}
+        ${m4Arrow(180, 90, 180, 120)}${m4Arrow(180, 190, 180, 220)}
+        <text x="192" y="111" font-size="16">否</text>
+        <text x="192" y="211" font-size="16">否</text>
+        <rect x="370" y="20" width="180" height="270" class="fill-surface stroke-ink" stroke-width="4" stroke-dasharray="10 6"/>
+        <text x="460" y="54" text-anchor="middle" font-size="18" font-weight="900">四條界線</text>
+        ${['網站條款', 'robots.txt', '速率限制', '個人資料'].map((t, i) => `<text x="460" y="${104 + i * 50}" text-anchor="middle" font-size="18">${t}</text>`).join('')}
+        <text x="280" y="318" text-anchor="middle" font-size="16">不管在哪一層，右邊四條都要守</text>
+      </svg>`,
+      caption: '越往下，能拿到的東西越多，但越慢、越容易壞、越容易越界。能停在上面一層就不要往下走。',
+    },
+    define: [
+      { term: '網頁抓取', en: 'web scraping', def: '下載網頁 HTML 並取出資料。只在沒有 API 時考慮。', example: '抓書店列表頁的書名與價格。' },
+      { term: '無頭瀏覽器', en: 'headless browser', def: '沒有視窗、由程式控制的真瀏覽器，能執行 JavaScript、登入、點擊。', example: 'Playwright 的 Chromium。' },
+      { term: '速率限制', en: 'rate limit', def: '一段時間內允許的請求數。對網站的禮貌是自己先設限，不是等對方擋你。', example: '每 5 秒抓一頁、一次只開一條連線。' },
+    ],
+    examples: {
+      blocks: [
+        { type: 'heading', id: 'lines', text: '四條界線各管什麼' },
+        { type: 'table', caption: '動手抓之前，逐條確認', head: ['界線', '管什麼', '怎麼遵守', '踩線的後果'], rows: [
+          ['網站條款（Terms of Service）', '你和網站之間的契約，很多條款明文禁止自動化存取或轉作商業用途', '抓之前讀條款，搜尋 automated、scrape、robot、crawl 等字', '帳號停權、被要求停止；可能有民事責任（依各國法律與個案）'],
+          ['robots.txt', '網站希望爬蟲避開哪些路徑；RFC 9309 明說它不是存取授權', '照它做；用自己的名字當 User-agent', 'IP 被封鎖；也可能成為「明知故犯」的證據'],
+          ['速率限制', '伺服器的負荷與其他使用者的體驗', '一次一條連線、每頁間隔幾秒、遇到 429 或 503 就停', '被擋、拖慢網站；過量時近似攻擊'],
+          ['個人資料', '姓名、電話、email、帳號、照片等能識別個人的資料，公開的也算', '不蒐集；確實需要時要有法律依據並告知目的', '台灣個資法、歐盟 GDPR 的責任'],
+        ] },
+        '這四條彼此獨立：robots.txt 允許，不代表條款允許；條款允許，也不代表可以蒐集個資。2025 年 11 月 11 日修正公布的台灣個資法，把主管機關改成個人資料保護委員會，部分條文的施行日由行政院另定（查證於 2026-11-26，施行進度請以全國法規資料庫為準）。',
+        { type: 'heading', id: 'robots', text: '讀懂 robots.txt' },
+        'robots.txt 放在網站根目錄，例如 `https://example.com/robots.txt`。它由一組組規則構成：`User-agent` 說這組給誰，`Allow`／`Disallow` 列出路徑。下面的檢查器照 RFC 9309 的規則判斷：先找寫給你名字的群組，沒有才用 `*`；多條規則同時符合時，路徑最長的那條勝出，一樣長時 Allow 優先。',
+        { type: 'widget', name: 'm4robots', props: {
+          robots: 'User-agent: *\nDisallow: /search\nDisallow: /account/\nAllow: /account/help\nCrawl-delay: 10\n\nUser-agent: BadBot\nDisallow: /',
+          ua: 'MyBookBot',
+          paths: ['/books/123', '/search?q=ai', '/account/settings', '/account/help', '/robots.txt'],
+        } },
+        '試試三件事：`/account/help` 同時符合兩條，較長的 Allow 勝出；把爬蟲名稱改成 `BadBot`，整個網站都不允許；`Crawl-delay` 不在 RFC 9309 定義的規則裡，各家爬蟲的處理方式不同，保守的做法是照它寫的秒數放慢。',
+        { type: 'heading', id: 'worked', text: '完整範例：有禮貌的抓取腳本' },
+        '`books.toscrape.com` 是專門給人練習抓取的示範書店，資料是假的。腳本做四件事：用自己的名字與聯絡方式自我介紹、一次只抓一頁、每頁間隔 5 秒、遇到 `429` 或 `503` 就讀 `Retry-After` 並停下。先建立 `urls.txt`：',
+        { type: 'code', lang: 'text', title: 'urls.txt', code: `https://books.toscrape.com/catalogue/page-1.html
+https://books.toscrape.com/catalogue/page-2.html
+https://books.toscrape.com/catalogue/page-3.html` },
+        { type: 'tabs', label: '選作業系統', tabs: [
+          { label: 'PowerShell 7', blocks: [
+            { type: 'code', lang: 'powershell', title: 'polite-fetch.ps1', code: `$ua = 'MyBookBot/1.0 (+mailto:you@example.com)'
+$delaySeconds = 5
+New-Item -ItemType Directory -Force pages | Out-Null
+$n = 0
+foreach ($url in Get-Content urls.txt) {
+  $n++
+  $res = Invoke-WebRequest -Uri $url -UserAgent $ua -SkipHttpErrorCheck
+  if ($res.StatusCode -in 429, 503) {
+    Write-Error "第 $n 頁：$($res.StatusCode)，伺服器要求等 $($res.Headers['Retry-After']) 秒，先停下"
+    exit 75
+  }
+  Set-Content -Path "pages/$n.html" -Value $res.Content -Encoding utf8
+  "第 $n 頁：$($res.StatusCode) $url"
+  Start-Sleep -Seconds $delaySeconds
+}` },
+          ] },
+          { label: 'zsh／bash', blocks: [
+            { type: 'code', lang: 'bash', title: 'polite-fetch.sh', code: `#!/usr/bin/env bash
+set -euo pipefail
+UA='MyBookBot/1.0 (+mailto:you@example.com)'
+DELAY=5
+mkdir -p pages
+n=0
+while read -r url || [ -n "$url" ]; do        # 最後一行沒有換行也要讀到
+  n=$((n + 1))
+  code=$(curl -s -A "$UA" -D headers.txt -o "pages/$n.html" -w '%{http_code}' "$url")
+  if [ "$code" = 429 ] || [ "$code" = 503 ]; then
+    wait_s=$(grep -i '^retry-after:' headers.txt | tr -dc '0-9')
+    echo "第 $n 頁：$code，伺服器要求等 \${wait_s:-60} 秒，先停下" >&2
+    exit 75
+  fi
+  echo "第 $n 頁：$code $url"
+  sleep "$DELAY"
+done < urls.txt` },
+          ] },
+        ] },
+        '結果：約 15 秒後印出三行「第 N 頁：200 網址」，`pages/` 裡有三個 HTML 檔。解析 HTML 取出書名與價格，是 3-2 處理結構化資料的延伸；先存原始檔再解析，解析寫錯時不用重抓，也減少對網站的請求。',
+        { type: 'widget', name: 'knobs', props: { title: '放慢一點，要等多久？（實際計算）', sliders: [
+          { id: 'pages', label: '要抓的頁數', min: 10, max: 5000, step: 10, value: 500, unit: '頁' },
+          { id: 'delay', label: '每頁間隔', min: 1, max: 30, step: 1, value: 5, unit: '秒' },
+        ], compute: (v) => {
+          const minutes = (v.pages * v.delay) / 60;
+          const perMin = 60 / v.delay;
+          const burst = 10 * 60 / 0.5;
+          return { rows: [
+            { label: '總共要跑', value: minutes >= 60 ? `${(minutes / 60).toFixed(1)} 小時` : `${minutes.toFixed(1)} 分鐘`, ratio: Math.min(1, minutes / 600) },
+            { label: '對網站的請求速度', value: `每分鐘 ${perMin.toFixed(1)} 次`, ratio: Math.min(1, perMin / burst) },
+            { label: '對照：10 條並行、不等待', value: `每分鐘約 ${burst.toLocaleString()} 次`, ratio: 1 },
+          ], note: '預設 500 頁、每頁 5 秒：約 41.7 分鐘跑完，對網站是每分鐘 12 次。對照組假設每個回應 0.5 秒、10 條連線同時抓，每分鐘約 1,200 次，是 100 倍。放在排程裡半夜跑，慢一點幾乎沒有代價（2-1）。' };
+        } } },
+        { type: 'heading', id: 'headless', text: '什麼時候才需要無頭瀏覽器' },
+        '如果用 curl 抓回來的 HTML 裡找不到你在瀏覽器看到的資料，代表資料是 JavaScript 事後載入的。先打開瀏覽器的開發者工具，看「網路」分頁裡有沒有一支回傳 JSON 的請求；直接呼叫它，通常比開瀏覽器簡單得多。真的需要點擊、登入、等畫面載入時，才用 Playwright 這類工具：',
+        { type: 'code', lang: 'javascript', title: 'titles.mjs（先執行 npm i -D playwright 與 npx playwright install chromium）', code: `// 用無頭 Chromium 開頁，取前 5 本書名並存一張截圖
+import { chromium } from 'playwright';
+
+const browser = await chromium.launch();   // 預設無頭模式
+const page = await browser.newPage({ userAgent: 'MyBookBot/1.0 (+mailto:you@example.com)' });
+await page.goto('https://books.toscrape.com/');
+const titles = await page.locator('article.product_pod h3 a').evaluateAll((links) => links.map((a) => a.title));
+console.log(titles.slice(0, 5));
+await page.screenshot({ path: 'home.png' });
+await browser.close();` },
+        { type: 'svg', svg: `<svg viewBox="0 0 560 260" role="img" aria-label="三種方法的比較：API 快、資料乾淨，會因版本停用而壞，成本是申請金鑰；HTML 抓取速度中等，會因版面改版而壞，成本是寫解析；無頭瀏覽器慢又吃記憶體，會因改版與驗證碼而壞，維護成本最高">
+          ${[['API', 'success', '快、資料乾淨', '壞：版本停用', '成本：申請金鑰'], ['HTML 抓取', 'm4', '速度中等', '壞：版面改版', '成本：寫解析'], ['無頭瀏覽器', 'm7', '慢、吃記憶體', '壞：改版、驗證碼', '成本：維護最高']].map(([h, c, a, b, d], i) => `
+            <rect x="${10 + i * 185}" y="20" width="170" height="50" style="fill:var(--${c})" class="stroke-ink" stroke-width="3"/>
+            <text x="${95 + i * 185}" y="52" text-anchor="middle" font-size="20" font-weight="900" class="on-color">${h}</text>
+            <rect x="${10 + i * 185}" y="70" width="170" height="150" class="fill-surface stroke-ink" stroke-width="3"/>
+            <text x="${22 + i * 185}" y="110" font-size="16">${a}</text>
+            <text x="${22 + i * 185}" y="150" font-size="16">${b}</text>
+            <text x="${22 + i * 185}" y="190" font-size="16">${d}</text>`).join('')}
+          <text x="280" y="248" text-anchor="middle" font-size="16">由左到右：能做的越多，越常要修</text>
+        </svg>`, caption: '無頭瀏覽器遇到驗證碼（CAPTCHA）時，就是網站明確表示「不歡迎程式」。停下來，不要想辦法繞過。' },
+        { type: 'heading', id: 'deep', text: '深入：公開不等於授權' },
+        'RFC 9309 第 2 節寫得很直接：這些規則「不是一種存取授權」。它是爬蟲與網站之間的君子協定，真正有約束力的是網站條款與各國法律。所以順序是：條款禁止，就算 robots.txt 允許也不抓；條款沒提，也要照 robots.txt 與速率的禮貌來。',
+        '登入後才看得到的頁面，界線更嚴：你用的是自己的帳號，條款對你直接生效，帳號可能被停權；把登入後的 cookie 交給腳本，也等於把帳號權限交給它，要當成[[秘密]]保管（8-1）。服務有提供 API 或資料匯出時，用官方管道幾乎總是更好的選擇。',
+        '個資的判斷不看「公不公開」，看「能不能識別到某個人」。社群頁面上的姓名、照片、留言都是個資，蒐集、整理、再利用都要有法律依據。做自動化時最省事的做法是設計上就不碰：只抓商品、價格、公告這類非個人資料，抓到的頁面裡出現個資就在存檔前濾掉。',
+      ],
+    },
+    mistakes: [
+      { wrong: '「網頁是公開的，所以可以隨便抓。」', why: '公開只代表看得到。網站條款、著作權、個資法都還在，robots.txt 也不是授權。', right: '先找 API；沒有 API 就讀條款與 robots.txt，個資一律不抓。' },
+      { wrong: '迴圈裡不加等待，還開 20 條並行連線，想快點抓完。', why: '對小網站來說這和攻擊差不多：拖慢所有人、觸發防護，你的 IP 被封鎖，整個流程就停了。', right: '一次一條連線、每頁間隔幾秒、遇到 429 或 503 讀 `Retry-After` 並停下；放在半夜排程跑。' },
+      { wrong: '一開始就用無頭瀏覽器抓一個普通的列表頁。', why: '每頁要啟動瀏覽器、載入圖片與腳本，慢好幾倍；網頁一改版就壞，維護成本最高。', right: '先用 curl 看 HTML 裡有沒有資料，再看開發者工具裡有沒有 JSON 請求；兩者都不行才開瀏覽器。' },
+    ],
+    practice: [
+      { level: '深入思考', type: 'reveal', q: ['你想每天追蹤 20 家競爭對手網店的商品價格。其中 12 家有公開的商品 API（需要申請金鑰、每天限 1,000 次），8 家沒有 API，而且有 3 家的條款寫著「禁止以自動化方式存取」。你會怎麼安排？'], answer: [
+        '先分三類處理：12 家走 API，20 家每天各一次也只用掉很少額度，最穩；5 家沒有 API、條款沒禁止的，照 robots.txt 用禮貌的抓取腳本，每天一次、每頁間隔數秒；3 家條款明文禁止的，不做自動化。',
+        '那 3 家可以改成人工每週看一次，或找它們有沒有公開的資料授權管道。常見的錯誤想法是「robots.txt 沒擋就可以」，但條款是你和網站之間的契約，優先順序在 robots.txt 之上。',
+      ] },
+    ],
+    keypoints: [
+      '先 API，再 HTML 抓取，最後才是無頭瀏覽器。',
+      '條款、robots.txt、速率、個資四條界線各自獨立，都要守。',
+      '自我介紹、一次一頁、間隔幾秒、遇到 429 就停。',
+    ],
+    sources: ['m4-rfc9309', 'm4-rfc6585', 'm4-pdpa', 'm4-gdpr', 'm4-playwright', 'm4-toscrape'],
+  },
+});
+</script>

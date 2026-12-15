@@ -1,0 +1,119 @@
+<script>
+/* ==========================================================================
+   課程資料：模組與單元清單。標題用 | 標出可以換行的詞組邊界。
+   單元內容由後面各模組的 defineLessons() 區塊補上。
+   ========================================================================== */
+const SITE = {
+  name: '自動化：讓電腦替你做重複的事',
+  updated: '2026 年 11 月',
+  verifiedOn: '2026-11-26',
+  version: 'v1',
+};
+
+/* 首頁主視覺：自動化的四個零件與兩道護欄（結構圖，不是動畫） */
+const HERO_SVG = `<svg viewBox="0 0 560 400" role="img" aria-label="自動化的四個零件：觸發器啟動動作，動作讀取並處理資料，產生結果；外面包著可靠性與安全兩道護欄">
+  <rect x="10" y="10" width="540" height="380" class="fill-surface stroke-ink" stroke-width="4"/>
+  <text x="30" y="44" font-size="16" font-weight="900">護欄：可靠性 ＋ 安全</text>
+  ${[['觸發器', '時間、事件、手動', 'm2', 40, 80], ['動作', '腳本、平台、AI', 'm1', 300, 80], ['資料', '檔案、表格、API', 'm3', 40, 230], ['結果', '檔案、通知、紀錄', 'm4', 300, 230]].map(([t, d, c, x, y]) => `<rect x="${x}" y="${y}" width="220" height="110" style="fill:var(--${c})" class="stroke-ink" stroke-width="4"/><text x="${x + 110}" y="${y + 50}" text-anchor="middle" font-size="22" font-weight="900" class="on-color">${t}</text><text x="${x + 110}" y="${y + 80}" text-anchor="middle" font-size="14" class="on-color">${d}</text>`).join('')}
+  <path d="M260 135 H300" class="stroke-ink" stroke-width="4"/>
+  <path d="M410 190 V230" class="stroke-ink" stroke-width="4"/>
+  <path d="M150 190 V230" class="stroke-ink" stroke-width="4"/>
+  <path d="M260 285 H300" class="stroke-ink" stroke-width="4"/>
+</svg>`;
+
+const COURSES = [
+  { id: 0, title: '起點：|值不值得自動化', short: '起點', desc: '自動化的四個零件、時間帳怎麼算、該用腳本、排程、平台還是 AI。', lessons: [
+    ['0-1', '自動化是什麼：|觸發、動作、結果'],
+    ['0-2', '值不值得：|算一筆時間帳'],
+    ['0-3', '選工具：|一張決策地圖'],
+  ]},
+  { id: 1, title: '腳本：|自動化的基本功', short: '腳本', desc: 'PowerShell 與 bash 的第一支腳本、變數條件迴圈、什麼時候換 Python、跨平台的坑。', lessons: [
+    ['1-1', '第一支腳本：|PowerShell 與 bash'],
+    ['1-2', '變數、條件、迴圈：|一次處理一百個檔案'],
+    ['1-3', 'Python：|當腳本長大的時候'],
+    ['1-4', '跨平台：|路徑、換行、編碼'],
+  ]},
+  { id: 2, title: '觸發：|排程與事件', short: '觸發', desc: '工作排程器、launchd、cron 運算式；檔案變更與登入事件；雲端排程與時區。', lessons: [
+    ['2-1', '時間觸發：|排程器與 cron'],
+    ['2-2', '事件觸發：|檔案、開機、登入'],
+    ['2-3', '雲端排程：|GitHub Actions 與時區'],
+  ]},
+  { id: 3, title: '檔案|與資料', short: '資料', desc: '整理與備份檔案、處理 CSV 與 JSON、自動產出 Excel 與 PDF 報表。', lessons: [
+    ['3-1', '檔案整理：|改名、分類、備份'],
+    ['3-2', '表格與結構化資料：|CSV 與 JSON'],
+    ['3-3', '報表：|Excel、PDF 與寄送'],
+  ]},
+  { id: 4, title: '網路：|API、Webhook、網頁', short: '網路', desc: 'HTTP 請求與 API 金鑰、Webhook 的反向通知、網頁抓取與瀏覽器自動化的界線。', lessons: [
+    ['4-1', 'API：|讓程式跟服務說話'],
+    ['4-2', 'Webhook：|讓服務主動通知你'],
+    ['4-3', '網頁自動化：|抓取與瀏覽器操作'],
+  ]},
+  { id: 5, title: '無程式碼|平台', short: '平台', desc: 'Zapier、Make、n8n、Power Automate 的模型與計費；n8n 工作流；Apple 捷徑與桌面 RPA。', lessons: [
+    ['5-1', '四大平台：|模型與計費'],
+    ['5-2', 'n8n：|一條工作流從頭到尾'],
+    ['5-3', '手機與桌面：|捷徑與 RPA'],
+  ]},
+  { id: 6, title: 'AI|自動化', short: 'AI', desc: '把 LLM 放進流程做分類摘要抽取、Claude Code 無頭模式與 hooks、排程的 AI 任務與人工確認點。', lessons: [
+    ['6-1', 'LLM 放進流程：|分類、摘要、抽取'],
+    ['6-2', 'Claude Code：|無頭模式與 hooks'],
+    ['6-3', 'AI 排程任務：|什麼時候要人確認'],
+  ]},
+  { id: 7, title: '可靠性：|放著跑也不出事', short: '可靠', desc: '冪等與可以重跑、錯誤處理與重試、日誌與心跳監控。', lessons: [
+    ['7-1', '冪等：|跑兩次結果一樣'],
+    ['7-2', '錯誤處理、|重試與通知'],
+    ['7-3', '日誌|與監控'],
+  ]},
+  { id: 8, title: '安全|與一頁地圖', short: '地圖', desc: '秘密怎麼放、最小權限與危險操作護欄，以及整本書的一頁地圖。', lessons: [
+    ['8-1', '秘密：|金鑰與密碼放哪裡'],
+    ['8-2', '權限|與護欄'],
+    ['8-3', '全書|一頁地圖'],
+  ]},
+];
+
+/** 中英文交界的斷點要補回空格，例如「Claude Code|與 Cowork」→「Claude Code 與 Cowork」 */
+function needsSpaceBetween(left, right) {
+  const latinEnd = /[A-Za-z0-9.)]$/;
+  const latinStart = /^[A-Za-z0-9(`]/;
+  const hanEnd = /\p{Script=Han}$/u;
+  const hanStart = /^\p{Script=Han}/u;
+  return (latinEnd.test(left) && hanStart.test(right)) || (hanEnd.test(left) && latinStart.test(right));
+}
+function splitPhrases(text) { return String(text).split('|'); }
+/** 去掉 | 斷點的純文字：給 <title>、搜尋、aria-label 用 */
+function plainTitle(text) {
+  return splitPhrases(text).reduce((out, phrase) => (out && needsSpaceBetween(out, phrase) ? `${out} ${phrase}` : out + phrase), '');
+}
+
+/* 由 COURSES 展開的單元清單與索引 */
+const LESSONS = [];
+const LESSON_BY_ID = {};
+COURSES.forEach((mod) => {
+  mod.lessons = mod.lessons.map(([id, title], i) => {
+    const lesson = { id, title, plain: plainTitle(title), moduleId: mod.id, index: i, content: null };
+    LESSONS.push(lesson);
+    LESSON_BY_ID[id] = lesson;
+    return lesson;
+  });
+});
+
+/** 由各模組的資料區塊呼叫，把內容掛到對應的單元上 */
+function defineLessons(map) {
+  Object.entries(map).forEach(([id, content]) => {
+    if (!LESSON_BY_ID[id]) throw new Error(`defineLessons：找不到單元 ${id}`);
+    LESSON_BY_ID[id].content = content;
+  });
+}
+
+/** 術語表：key 是內文中 [[key]] 的寫法；{ en, def, example?, lesson? } */
+const GLOSSARY = {};
+function defineTerms(map) {
+  Object.entries(map).forEach(([key, term]) => {
+    if (GLOSSARY[key]) console.warn('術語重複定義，保留第一個：', key);
+    else GLOSSARY[key] = term;
+  });
+}
+
+/** 參考資料：頁尾列表與單元來源共用 */
+const SOURCES = {};
+function defineSources(map) { Object.assign(SOURCES, map); }
+</script>

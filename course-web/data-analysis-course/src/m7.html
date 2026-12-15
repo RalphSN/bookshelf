@@ -1,0 +1,593 @@
+<script>
+/* ==========================================================================
+   模組 7：溝通與規模
+   ========================================================================== */
+defineTerms({
+  '資料墨水比': { en: 'data-ink ratio', def: 'Edward Tufte 提出的圖表設計指標：圖上用來呈現資料的墨水，占全部墨水的比例。格線、外框、裝飾越多，比例越低。', example: '把深色格線改淡、拿掉外框，資料線就變成畫面的主角。', lesson: '7-1' },
+  'Polars': { en: 'Polars', def: '用 Rust 寫成的 DataFrame 函式庫，自動用多個 CPU 核心，支援惰性求值與串流執行；語法和 pandas 不同，但概念相通。', example: '`pl.scan_parquet("sales.parquet").filter(...).collect()`', lesson: '7-3' },
+  'DuckDB': { en: 'DuckDB', def: '嵌入在程式裡的分析型資料庫：不用架伺服器，直接用 SQL 查 CSV、Parquet 檔，或查記憶體裡的 pandas、Polars 表格。', example: '`duckdb.sql("SELECT store, SUM(amount) FROM \'sales.parquet\' GROUP BY store")`', lesson: '7-3' },
+  '惰性求值': { en: 'lazy evaluation', def: '每一步先記成計畫，不立刻計算；等到要結果（Polars 的 `collect()`）時，才一次最佳化整個計畫再執行。', example: '`scan_csv` 讀了 0 列，`collect()` 時才只讀需要的欄與列。', lesson: '7-3' },
+});
+
+defineSources({
+  'm7-tufte': { title: 'Edward Tufte：The Visual Display of Quantitative Information（1983，資料墨水比）', url: 'https://www.edwardtufte.com/book/the-visual-display-of-quantitative-information/' },
+  'm7-useful-junk': { title: 'Bateman et al. (2010) Useful Junk? The Effects of Visual Embellishment on Comprehension and Memorability of Charts（CHI 2010）', url: 'https://dl.acm.org/doi/10.1145/1753326.1753716' },
+  'm7-cvd': { title: 'Birch (2012) Worldwide prevalence of red-green color deficiency（JOSA A）', url: 'https://pubmed.ncbi.nlm.nih.gov/22472762/' },
+  'm7-okabe-ito': { title: 'Okabe & Ito：Color Universal Design（色盲友善配色）', url: 'https://jfly.uni-koeln.de/color/' },
+  'm7-mpl-spines': { title: 'matplotlib 文件：Spines（隱藏上、右邊框）', url: 'https://matplotlib.org/stable/gallery/spines/spines.html' },
+  'm7-nbconvert': { title: 'nbconvert 文件：Using as a command line tool（--execute、--to html、--no-input）', url: 'https://nbconvert.readthedocs.io/en/latest/usage.html' },
+  'm7-papermill': { title: 'papermill 文件：Parameterize（parameters 標籤、-p 參數）', url: 'https://papermill.readthedocs.io/en/latest/usage-parameterize.html' },
+  'm7-polars-lazy': { title: 'Polars 使用者指南：Lazy API', url: 'https://docs.pola.rs/user-guide/lazy/' },
+  'm7-polars-opt': { title: 'Polars 使用者指南：Optimizations（謂詞下推、投影下推）', url: 'https://docs.pola.rs/user-guide/lazy/optimizations/' },
+  'm7-polars-2': { title: 'Polars：Version 2 升級指南（collect 預設串流引擎、列順序）', url: 'https://docs.pola.rs/releases/upgrade/2/' },
+  'm7-polars-pypi': { title: 'PyPI：polars（2.2.0，2026-11-24）', url: 'https://pypi.org/project/polars/' },
+  'm7-duckdb-2': { title: 'DuckDB 部落格：Announcing DuckDB 2.0.0 LTS（2026-10-21）', url: 'https://duckdb.org/2026/10/21/announcing-duckdb-200' },
+  'm7-duckdb-pandas': { title: 'DuckDB 文件：SQL on Pandas', url: 'https://duckdb.org/docs/stable/guides/python/sql_on_pandas' },
+  'm7-duckdb-pypi': { title: 'PyPI：duckdb（2.0.1，2026-11-20）', url: 'https://pypi.org/project/duckdb/' },
+  'm7-pandas-scale': { title: 'pandas 使用者指南：Scaling to large datasets', url: 'https://pandas.pydata.org/docs/user_guide/scale.html' },
+  'm7-pyodide-pkgs': { title: 'Pyodide 文件：Packages built in Pyodide', url: 'https://pyodide.org/en/stable/usage/packages-in-pyodide.html' },
+});
+
+/* 圖用的小工具 */
+function m7Box(x, y, w, h, color, title, sub, size = 19) {
+  const look = color ? `style="fill:var(--${color})" class="stroke-ink"` : 'class="fill-surface stroke-ink"';
+  const ink = color ? ' class="on-color"' : '';
+  const ty = sub ? y + h / 2 - 4 : y + h / 2 + 7;
+  return `<rect x="${x}" y="${y}" width="${w}" height="${h}" ${look} stroke-width="3"/>`
+    + `<text x="${x + w / 2}" y="${ty}" text-anchor="middle" font-size="${size}" font-weight="900"${ink}>${title}</text>`
+    + (sub ? `<text x="${x + w / 2}" y="${y + h / 2 + 22}" text-anchor="middle" font-size="18"${ink}>${sub}</text>` : '');
+}
+function m7Marker(id) {
+  return `<defs><marker id="${id}" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" class="fill-ink"/></marker></defs>`;
+}
+function m7Line(d, id) { return `<path d="${d}" class="stroke-ink" stroke-width="3" fill="none" marker-end="url(#${id})"/>`; }
+/* 縮圖用的折線：values 映射到 (x0..x1, y0..y1)，範圍 24–48 */
+function m7Spark(values, x0, x1, y0, y1, style, width) {
+  const pts = values.map((v, i) => `${(x0 + ((x1 - x0) * i) / (values.length - 1)).toFixed(1)},${(y1 - ((y1 - y0) * (v - 24)) / 24).toFixed(1)}`).join(' ');
+  return `<polyline points="${pts}" fill="none" style="stroke:${style}" stroke-width="${width}" stroke-linejoin="round"/>`;
+}
+
+/* 7-1 的門市資料：單位萬元，台中店 7 月改裝 */
+const M7_STORES = [
+  { name: '台北', values: [42, 41, 43, 42, 44, 43, 42, 43, 44, 45, 46, 47] },
+  { name: '台中', values: [30, 31, 30, 29, 31, 30, 33, 36, 38, 40, 41, 42] },
+  { name: '台南', values: [26, 25, 27, 26, 25, 26, 27, 26, 25, 27, 26, 27] },
+  { name: '高雄', values: [29, 30, 28, 29, 30, 29, 30, 31, 29, 30, 31, 30] },
+];
+
+const M7_DECLUTTER_PY = `import matplotlib.pyplot as plt
+import pandas as pd
+
+sales = pd.DataFrame({
+    "month": range(1, 13),
+    "Taipei":    [42, 41, 43, 42, 44, 43, 42, 43, 44, 45, 46, 47],
+    "Taichung":  [30, 31, 30, 29, 31, 30, 33, 36, 38, 40, 41, 42],
+    "Tainan":    [26, 25, 27, 26, 25, 26, 27, 26, 25, 27, 26, 27],
+    "Kaohsiung": [29, 30, 28, 29, 30, 29, 30, 31, 29, 30, 31, 30],
+}).set_index("month")
+
+# 改之前：預設樣式＋格線＋圖例
+ax = sales.plot(marker="o", grid=True, title="Sales by store 2026")
+ax.set_ylabel("sales (10k TWD)")
+
+# 改之後：灰色當背景、一條線強調、直接標註、標題寫結論
+fig, ax = plt.subplots()
+for store in sales.columns:
+    is_focus = store == "Taichung"
+    color = "#d1495b" if is_focus else "#bbbbbb"
+    ax.plot(sales.index, sales[store], color=color,
+            linewidth=3 if is_focus else 1.5)
+    ax.text(12.3, sales[store].iloc[-1], store, va="center",
+            color=color if is_focus else "#777777")
+ax.spines[["top", "right"]].set_visible(False)
+ax.set_xlim(1, 13.8)
+ax.set_xticks([1, 4, 7, 10, 12])
+ax.set_title("Taichung up 40% since the July remodel", loc="left")
+ax.set_ylabel("sales (10k TWD)")`;
+
+/* 7-2 的月報資料：2026-01～2026-11，四家門市 */
+const M7_SALES_CSV = 'month,store,amount\n2026-01,Taipei,444920\n2026-01,Taichung,276851\n2026-01,Tainan,234355\n2026-01,Kaohsiung,268944\n2026-02,Taipei,394509\n2026-02,Taichung,334101\n2026-02,Tainan,289538\n2026-02,Kaohsiung,296572\n2026-03,Taipei,383151\n2026-03,Taichung,277530\n2026-03,Tainan,246576\n2026-03,Kaohsiung,284650\n2026-04,Taipei,429698\n2026-04,Taichung,308324\n2026-04,Tainan,241183\n2026-04,Kaohsiung,262779\n2026-05,Taipei,435313\n2026-05,Taichung,328766\n2026-05,Tainan,222615\n2026-05,Kaohsiung,259093\n2026-06,Taipei,416170\n2026-06,Taichung,301298\n2026-06,Tainan,291026\n2026-06,Kaohsiung,291339\n2026-07,Taipei,413609\n2026-07,Taichung,304450\n2026-07,Tainan,273306\n2026-07,Kaohsiung,296943\n2026-08,Taipei,393826\n2026-08,Taichung,329027\n2026-08,Tainan,280539\n2026-08,Kaohsiung,326501\n2026-09,Taipei,442896\n2026-09,Taichung,292736\n2026-09,Tainan,245599\n2026-09,Kaohsiung,301883\n2026-10,Taipei,432029\n2026-10,Taichung,325697\n2026-10,Tainan,289540\n2026-10,Kaohsiung,273417\n2026-11,Taipei,455100\n2026-11,Taichung,270119\n2026-11,Tainan,226153\n2026-11,Kaohsiung,327876\n';
+
+const M7_REPORT_PY = `"""把 sales.csv 做成一份單一 HTML 的月報。
+用法：uv run python make_report.py 2026-11
+"""
+import base64
+import io
+import sys
+from datetime import datetime
+from html import escape
+
+import matplotlib
+matplotlib.use("Agg")
+import matplotlib.pyplot as plt
+import pandas as pd
+
+
+def chart_to_base64(fig) -> str:
+    buffer = io.BytesIO()
+    fig.savefig(buffer, format="png", dpi=150, bbox_inches="tight")
+    plt.close(fig)
+    return base64.b64encode(buffer.getvalue()).decode()
+
+
+def build_report(sales: pd.DataFrame, month: str) -> str:
+    monthly = sales.groupby("month")["amount"].sum()
+    current = monthly[month]
+    previous = monthly.shift(1)[month]
+    change = (current - previous) / previous
+    by_store = (sales[sales["month"] == month]
+                .groupby("store")["amount"].sum()
+                .sort_values(ascending=False))
+
+    fig, ax = plt.subplots(figsize=(6, 3))
+    monthly.plot(ax=ax, color="#888888")
+    ax.plot(month, current, "o", color="#d1495b")
+    ax.spines[["top", "right"]].set_visible(False)
+    ax.set_title(f"Monthly sales, {month} highlighted", loc="left")
+    chart = chart_to_base64(fig)
+
+    headline = f"{month} 營業額 {current:,} 元，比上月 {change:+.1%}"
+    generated = datetime.now().strftime("%Y-%m-%d %H:%M")
+    return f"""<!doctype html><meta charset="utf-8"><title>{escape(month)} 月報</title>
+<h1>{escape(headline)}</h1>
+<img alt="每月營業額折線圖，標出 {escape(month)}" src="data:image/png;base64,{chart}">
+<h2>各門市</h2>
+{by_store.to_frame("營業額").to_html()}
+<p>資料：sales.csv，共 {len(sales)} 列。產生時間：{generated}</p>"""
+
+
+if __name__ == "__main__":
+    month = sys.argv[1]
+    sales = pd.read_csv("sales.csv")
+    html = build_report(sales, month)
+    with open(f"report-{month}.html", "w", encoding="utf-8") as f:
+        f.write(html)
+    print(f"已寫入 report-{month}.html（{len(html):,} 字元）")
+`;
+
+const M7_REPORT_BROWSER_PY = `import matplotlib.pyplot as plt
+import pandas as pd
+
+sales = pd.read_csv("sales.csv")
+month = "2026-11"          # 參數：換成 2026-10 再執行一次
+
+monthly = sales.groupby("month")["amount"].sum()
+current = monthly[month]
+previous = monthly.shift(1)[month]
+change = (current - previous) / previous
+print(f"{month} 營業額 {current:,} 元，比上月 {change:+.1%}")
+
+by_store = (sales[sales["month"] == month]
+            .groupby("store")["amount"].sum()
+            .sort_values(ascending=False))
+print(by_store)
+
+fig, ax = plt.subplots(figsize=(6, 3))
+monthly.plot(ax=ax, color="#888888")
+ax.plot(month, current, "o", color="#d1495b")
+ax.spines[["top", "right"]].set_visible(False)
+ax.set_title(f"Monthly sales, {month} highlighted", loc="left")`;
+
+const M7_THREE_PY = `import time
+import numpy as np
+import pandas as pd
+import polars as pl
+import duckdb
+
+rng = np.random.default_rng(7)
+n = 300_000
+data = {
+    "month": rng.integers(1, 13, n),
+    "store": rng.choice(["Taipei", "Taichung", "Tainan", "Kaohsiung"], n),
+    "amount": rng.integers(50, 3000, n),
+}
+sales_pd = pd.DataFrame(data)
+sales_pl = pl.DataFrame(data)
+
+t = time.perf_counter()
+a = (sales_pd[sales_pd["month"] >= 7]
+     .groupby("store")["amount"].sum()
+     .sort_values(ascending=False))
+print(f"pandas {time.perf_counter() - t:.3f} s")
+print(a.to_dict())
+
+t = time.perf_counter()
+b = (sales_pl.lazy()
+     .filter(pl.col("month") >= 7)
+     .group_by("store").agg(pl.col("amount").sum())
+     .sort("amount", descending=True)
+     .collect())
+print(f"polars {time.perf_counter() - t:.3f} s")
+print(dict(b.iter_rows()))
+
+t = time.perf_counter()
+c = duckdb.sql("""
+    SELECT store, SUM(amount)::BIGINT AS amount
+    FROM sales_pd
+    WHERE month >= 7
+    GROUP BY store
+    ORDER BY amount DESC
+""").fetchall()
+print(f"duckdb {time.perf_counter() - t:.3f} s")
+print(dict(c))`;
+
+/* 7-3 本機實測（i5-12400、32 GB、Windows 11；Python 3.14.6、pandas 3.1.2、polars 2.2.0、duckdb 2.0.1；1,000 萬列，三次取中位數，不含 import） */
+const M7_BENCH = [
+  { tool: 'pandas', csv: [0.68, 917], parquet: [0.70, 1016], color: 'm1' },
+  { tool: 'Polars', csv: [0.17, 555], parquet: [0.02, 132], color: 'm7' },
+  { tool: 'DuckDB', csv: [0.37, 322], parquet: [0.07, 101], color: 'm3' },
+];
+function m7BenchSvg() {
+  const rows = [];
+  M7_BENCH.forEach((b, i) => {
+    const top = 44 + i * 96;
+    rows.push(`<text x="10" y="${top + 18}" font-size="19" font-weight="900">${b.tool}</text>`);
+    [['csv', 'CSV'], ['parquet', 'Parquet']].forEach(([key, label], j) => {
+      const y = top + 26 + j * 34;
+      const [sec, mb] = b[key];
+      const tw = Math.max(4, Math.round((sec / 0.8) * 150));
+      const mw = Math.max(4, Math.round((mb / 1100) * 150));
+      rows.push(`<text x="96" y="${y + 21}" text-anchor="end" font-size="18">${label}</text>`
+        + `<rect x="104" y="${y}" width="${tw}" height="28" style="fill:var(--${b.color})" class="stroke-ink" stroke-width="2"/>`
+        + `<text x="${110 + tw}" y="${y + 21}" font-size="18">${sec.toFixed(2)}</text>`
+        + `<rect x="352" y="${y}" width="${mw}" height="28" style="fill:var(--${b.color})" class="stroke-ink" stroke-width="2"/>`
+        + `<text x="${358 + mw}" y="${y + 21}" font-size="18">${mb}</text>`);
+    });
+  });
+  return `<svg viewBox="0 0 560 340" role="img" aria-label="本機實測長條圖，1,000 萬列的篩選加分組加總。查詢秒數：pandas 讀 CSV 0.68、讀 Parquet 0.70；Polars 0.17 與 0.02；DuckDB 0.37 與 0.07。峰值記憶體 MB：pandas 917 與 1016；Polars 555 與 132；DuckDB 322 與 101">
+    <text x="104" y="26" font-size="19" font-weight="900">查詢秒數</text>
+    <text x="352" y="26" font-size="19" font-weight="900">峰值記憶體 MB</text>
+    <path d="M104 64 V332 M352 64 V332" class="stroke-ink" stroke-width="2" data-free-ends="基準線"/>
+    ${rows.join('')}
+  </svg>`;
+}
+
+defineLessons({
+  '7-1': {
+    goals: [
+      '說出資料墨水比的意思，認出圖上哪些元素不是在畫資料',
+      '用刪、強調、說結論三個動作，把一張預設圖改到一眼看懂',
+      '分辨會誤導人的坐標軸，畫出誠實的圖',
+    ],
+    analogy: {
+      text: ['捷運路線圖不畫真實的街道彎曲，也不照比例畫站距，只留下站的順序和轉乘點。拿掉的資訊越多，你越快找到要搭哪條線。', '圖表也一樣：5-1 選對了圖之後，下一步是把不在說資料的東西拿掉，再把要說的那件事放大。'],
+      limit: ['路線圖可以扭曲距離，因為乘客不在乎；資料圖不能扭曲數值。長度、高度、坐標軸的比例都要誠實，刪的只能是裝飾，不能是事實。'],
+    },
+    model: {
+      svg: `<svg viewBox="0 0 560 320" role="img" aria-label="改圖前後對照：左邊是預設圖，有格線、外框、圖例、四條彩色線，標題寫各門市營業額；右邊改過，其他線改灰、台中用紅色加粗、名字直接寫在線尾、標題寫台中改裝後成長 40%">
+        <text x="10" y="28" font-size="19" font-weight="900">改之前</text>
+        <text x="290" y="28" font-size="19" font-weight="900">改之後</text>
+        <rect x="10" y="44" width="260" height="264" class="fill-surface stroke-ink" stroke-width="3"/>
+        <rect x="290" y="44" width="260" height="264" class="fill-surface stroke-ink" stroke-width="3"/>
+        <text x="22" y="72" font-size="18">各門市營業額</text>
+        ${[0, 1, 2, 3].map((k) => `<rect x="${22 + k * 60}" y="84" width="14" height="14" style="fill:var(--m${[1, 3, 5, 6][k]})" class="stroke-ink" stroke-width="1"/>`).join('')}
+        ${[0, 1, 2, 3, 4].map((k) => `<path d="M22 ${120 + k * 40} H258" class="stroke-ink" stroke-width="1" opacity=".35" data-free-ends="格線"/>`).join('')}
+        ${M7_STORES.map((s, k) => m7Spark(s.values, 22, 258, 120, 280, `var(--m${[1, 3, 5, 6][k]})`, 3)).join('')}
+        <text x="302" y="72" font-size="18" font-weight="900">台中改裝後成長 40%</text>
+        ${M7_STORES.map((s) => m7Spark(s.values, 302, 470, 120, 280, s.name === '台中' ? 'var(--m7)' : 'var(--ink-muted)', s.name === '台中' ? 5 : 2)).join('')}
+        <text x="478" y="166" font-size="18" font-weight="900">台中</text>
+        <path d="M302 288 H470" class="stroke-ink" stroke-width="2" data-free-ends="x 軸"/>
+      </svg>`,
+      caption: '資料完全一樣；右邊刪掉格線、外框、圖例，只留一個顏色給要說的那條線，標題直接寫答案。',
+    },
+    define: [
+      { term: '資料墨水比', en: 'data-ink ratio', def: '圖上呈現資料的墨水 ÷ 全部墨水；Tufte 主張在不損失資訊的前提下盡量提高。', example: '淡化格線、拿掉外框與陰影。' },
+    ],
+    examples: {
+      blocks: [
+        '改圖只有三個動作，順序也固定：先刪（不在說資料的東西）、再強調（要說的那一條）、最後說結論（標題與標註）。下表列出每個動作在 [[matplotlib]] 裡的寫法。',
+        { type: 'table', head: ['動作', '做法', 'matplotlib 寫法'], rows: [
+          ['刪', '拿掉上、右邊框與深色格線', '`ax.spines[["top", "right"]].set_visible(False)`'],
+          ['刪', '圖例改成直接標註在線尾', '`ax.text(x, y, "Taichung")`，不呼叫 `legend()`'],
+          ['強調', '其他系列改灰，只留一個顏色', '`color="#bbbbbb"`；重點線 `linewidth=3`'],
+          ['強調', '標出事件', '`ax.axvline(7, linestyle="--")`，再加一段文字'],
+          ['說結論', '標題寫「看到什麼」，不是「這是什麼」', '`ax.set_title("Taichung up 40% ...", loc="left")`'],
+        ], caption: '標題靠左對齊：讀者的視線從左上角開始。' },
+        { type: 'heading', id: 'worked', text: '完整範例：同一份資料，改圖前後' },
+        '情境：老闆問「台中店 7 月改裝有沒有用？」。資料是四家門市 2026 年每月營業額（萬元）。先用預設樣式畫一張，再照三個動作改一張，兩張圖都會顯示。',
+        { type: 'widget', name: 'pyrun', props: { title: '改圖前後（matplotlib）', packages: ['pandas', 'matplotlib'], code: M7_DECLUTTER_PY, note: '第一張是預設樣式：格線、圓點、圖例，四條線一樣顯眼。第二張只有台中是紅色，名字寫在線尾，標題直接寫結論。台中 6 月 30 萬、12 月 42 萬，成長 (42 − 30) ÷ 30 = 40%。圖裡的文字用英文，原因見 5-2。' } },
+        '讀法：迴圈裡用 `is_focus` 決定顏色與粗細，所以要改強調哪一家，只要改一個字串。`ax.text(12.3, ...)` 把名字放在最後一個點的右邊，`set_xlim(1, 13.8)` 替名字留出位置。',
+        { type: 'heading', id: 'annotate', text: '標註：把重點數字寫在圖上' },
+        '讀者最想知道的那個數字（台中 12 月 42 萬），直接寫在點旁邊，比要他對著 y 軸估算可靠。matplotlib 用 `ax.annotate`：第一個參數是文字，`xy` 是要指的點，`xytext` 是文字放的位置。只標一兩個點；每個點都標，畫面又會回到雜亂。',
+        { type: 'code', lang: 'python', title: '接在上面範例的最後（本機實測 matplotlib 3.11.2）', code: 'ax.annotate("42 in Dec", xy=(12, 42), xytext=(10.2, 35),\n            color="#d1495b",\n            arrowprops={"arrowstyle": "->", "color": "#d1495b"})' },
+        '文字的位置要避開其他線：先畫一次看結果，再調 `xytext`。給讀者看的圖，這種微調值得花兩分鐘；自己探索時就不必。',
+        '下面的互動把五個改動拆開，一次套一項，看非資料元素一個個消失。先按「全部套用」看終點，再「全部還原」逐項按，感受哪一步的差別最大。',
+        { type: 'widget', name: 'm7declutter', props: {
+          months: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12],
+          series: M7_STORES,
+          focus: '台中',
+          unit: '萬元',
+          yMin: 24, yMax: 48, yStep: 6,
+          titles: { before: '2026 各門市營業額', after: '台中店 7 月改裝後，營業額成長 40%' },
+          event: { at: 6, label: '改裝', y: 40 },
+        } },
+        { type: 'heading', id: 'honest', text: '誠實：長條圖的坐標軸要從 0 開始' },
+        { type: 'svg', svg: `<svg viewBox="0 0 560 300" role="img" aria-label="同樣兩個數字 98 與 100：左圖坐標軸從 97 開始，100 的長條看起來是 98 的 3 倍高；右圖從 0 開始，兩根長條幾乎一樣高">
+          <text x="10" y="28" font-size="19" font-weight="900">軸從 97 開始：差 3 倍？</text>
+          <text x="290" y="28" font-size="19" font-weight="900">軸從 0 開始：差 2%</text>
+          <path d="M60 260 H250 M60 260 V60" class="stroke-ink" stroke-width="2" data-free-ends="坐標軸"/>
+          <text x="52" y="266" text-anchor="end" font-size="18">97</text>
+          <text x="52" y="68" text-anchor="end" font-size="18">100</text>
+          <rect x="84" y="193" width="60" height="67" style="fill:var(--ink-muted)" class="stroke-ink" stroke-width="2"/>
+          <rect x="170" y="60" width="60" height="200" style="fill:var(--m7)" class="stroke-ink" stroke-width="2"/>
+          <text x="114" y="185" text-anchor="middle" font-size="18">98</text>
+          <text x="200" y="288" text-anchor="middle" font-size="18">B 店</text>
+          <text x="114" y="288" text-anchor="middle" font-size="18">A 店</text>
+          <path d="M340 260 H530 M340 260 V60" class="stroke-ink" stroke-width="2" data-free-ends="坐標軸"/>
+          <text x="332" y="266" text-anchor="end" font-size="18">0</text>
+          <text x="332" y="68" text-anchor="end" font-size="18">100</text>
+          <rect x="364" y="64" width="60" height="196" style="fill:var(--ink-muted)" class="stroke-ink" stroke-width="2"/>
+          <rect x="450" y="60" width="60" height="200" style="fill:var(--m7)" class="stroke-ink" stroke-width="2"/>
+          <text x="394" y="288" text-anchor="middle" font-size="18">A 店</text>
+          <text x="480" y="288" text-anchor="middle" font-size="18">B 店</text>
+        </svg>`, caption: '長條圖用「長度」比較大小，砍掉底部就是在改長度。折線圖看的是變化，可以不從 0 開始，但坐標軸要標清楚。' },
+        '顏色也要誠實：紅綠色覺差異是最常見的一種，歐洲血統男性約 8%，華人與日本男性約 4%～6.5%。所以「好／壞」除了顏色，還要有文字或符號；配色可以用 Okabe-Ito 這類為色覺差異設計的色盤。',
+        { type: 'heading', id: 'color', text: '顏色的三種用途' },
+        '顏色不是裝飾，它在圖上一定代表某件事。先決定顏色要代表什麼，再挑顏色；三種用途各有固定的配法。',
+        { type: 'table', head: ['顏色代表', '例子', '配法'], rows: [
+          ['類別：哪一家、哪一組', '四家門市', '灰色當背景，只給要說的那一組一個顏色；真的要全部區分，最多 5～6 色'],
+          ['大小：多或少', '各區氣溫、用電量', '單一色相由淺到深，淺色是小、深色是大'],
+          ['方向：比基準高或低', '比上月增減、比預算多少', '兩種色相，0 在中間用最淺的顏色'],
+        ], caption: '最常見的錯誤是用「彩虹色」表示大小：彩虹沒有自然的順序，讀者看不出黃色比綠色多還是少。' },
+        { type: 'heading', id: 'fivesec', text: '交出去前的五秒測試' },
+        '把圖給一位沒參與分析的同事看五秒，然後拿走，請他說出這張圖在說什麼。說得出你要的結論，這張圖就及格；說不出來，通常是標題沒寫結論，或強調的線不夠突出。',
+        { type: 'list', items: [
+          '看標題：五秒內知道答案嗎？（標題寫結論）',
+          '看顏色：第一眼落在哪條線？是不是你要說的那條？（強調）',
+          '看軸：單位、起點、時間範圍都寫了嗎？（誠實）',
+          '看來源：資料從哪裡來、截至什麼時候？（7-2 的報告會自動寫上）',
+        ] },
+        '五秒測試也適合在職場以外用：做家庭電費比較、社團活動報名統計時，讓家人或社員看五秒，效果一樣。',
+        { type: 'heading', id: 'deep', text: '深入：資料墨水比不是越高越好' },
+        'Tufte 在 1983 年的《The Visual Display of Quantitative Information》提出資料墨水比，主張在不損失資訊的前提下刪掉非資料墨水。它是好用的起點，但不是要把圖刪到只剩線條：坐標軸的刻度、單位、資料來源也是非資料墨水，刪了讀者就無法判斷數字。',
+        '2010 年 Bateman 等人在 CHI 發表的實驗發現，加了插畫的「裝飾圖」在理解正確率上沒有比較差，兩到三週後讀者反而記得更清楚。這個效果有條件：插畫要和主題相關，後續研究發現無關的裝飾反而讓人記不住主題。實務上的取捨是看用途：給同事查數字的儀表板，越乾淨越好；要讓一群人記住一個結論的簡報，可以加一個和主題相關的視覺元素。',
+        { type: 'table', head: ['用途', '偏向', '理由'], rows: [
+          ['分析時自己看', '預設樣式就好', '還不知道結論，不用強調任何一條'],
+          ['報告、月報（7-2）', '刪＋強調＋標題寫結論', '讀者時間少，要一眼看到答案'],
+          ['儀表板', '刪到最乾淨、保留格線', '要讀精確數字、天天看'],
+          ['簡報、公開文章', '可以加一點裝飾', '目標是被記住'],
+        ] },
+      ],
+    },
+    mistakes: [
+      { wrong: '四條線用四種鮮豔的顏色，再加一個圖例。', why: '每條線一樣顯眼，讀者不知道該看哪條，還要在圖例和線之間來回對顏色。', right: '其他線改灰，只有要說的那條用顏色；名字直接標在線尾。' },
+      { wrong: '標題寫「2026 各門市營業額」。', why: '這只說了圖是什麼，讀者要自己找結論，每個人可能看出不同的東西。', right: '標題寫結論：「台中店 7 月改裝後，營業額成長 40%」，圖負責證明。' },
+      { wrong: '長條圖的 y 軸從 97 開始，讓 98 和 100 差很多。', why: '長條圖靠長度比較，截掉底部就把 2% 的差異畫成 3 倍。', right: '長條圖從 0 開始；想看小變化就改用折線圖，或直接畫差值。' },
+    ],
+    practice: [
+      { level: '深入思考', type: 'reveal', q: ['你要在週會報告：電費從 9 月的 12,400 元降到 11 月的 11,800 元，原因是 10 月換了變頻冷氣。但 11 月本來就比 9 月涼。你會怎麼畫這張圖，標題怎麼寫，才不會說得比資料更多？'], answer: ['先想清楚資料能支持什麼：電費降了 4.8%，但季節（混淆變數，見 4-2）也會讓 11 月變便宜，光看兩個月分不出是冷氣還是天氣。', '比較誠實的圖：畫去年同期（2025 年 9～11 月）當灰色背景線，今年用顏色強調，加一條「10 月換冷氣」的標記。如果今年下降幅度明顯大於去年同期，才有理由歸功於冷氣。', '標題寫觀察到的事，不寫推論：「11 月電費比 9 月少 4.8%，去年同期只少 X%」。如果沒有去年資料，就寫「換冷氣後電費下降，季節影響還無法排除」。強調的動作讓重點清楚，但結論的強度要跟資料一致。'] },
+    ],
+    keypoints: [
+      '改圖三步：刪掉不在說資料的東西、強調要說的那一條、標題寫結論。',
+      '其他系列用灰色、名字直接標在線尾，比四種顏色加圖例更快讀懂。',
+      '長條圖從 0 開始、好壞不只靠顏色；刪的是裝飾，不是事實。',
+    ],
+    sources: ['m7-tufte', 'm7-useful-junk', 'm7-cvd', 'm7-okabe-ito', 'm7-mpl-spines'],
+  },
+
+  '7-2': {
+    goals: [
+      '把一份分析寫成一個指令就能重跑的報告程式',
+      '用參數（例如月份）產生每個月的版本：腳本或 notebook 都可以',
+      '交出去前檢查報告能不能重現、讀者看不看得懂',
+    ],
+    analogy: {
+      text: ['手動做月報像每次憑記憶炒一盤菜：這個月少放一匙鹽，下個月換了鍋，味道就不一樣。自動產出的報告是寫好的食譜：換成下個月的食材（資料），照著做就好。', '食譜的「參數」是份量和食材；報告的參數通常是月份、門市、日期範圍。'],
+      limit: ['食譜照做，每次味道還是有點差；報告程式照跑，結果應該完全一樣。前提是資料快照和套件版本都固定，否則同一個月份重跑也會變。'],
+    },
+    model: {
+      svg: `<svg viewBox="0 0 560 330" role="img" aria-label="報告的流程：參數月份加上資料快照，交給分析程式，產生單一 HTML 報告，再分享出去；排程見自動化 2-1，轉 PDF 與寄信見自動化 3-3">
+        ${m7Marker('m7a1')}
+        ${m7Box(10, 20, 160, 76, 'm2', '參數', 'month=2026-11')}
+        ${m7Box(10, 128, 160, 76, 'm3', '資料快照', 'sales.csv')}
+        ${m7Box(220, 74, 140, 76, 'm7', '分析程式', '.py／.ipynb')}
+        ${m7Box(410, 74, 140, 76, 'm5', '報告', '單一 HTML')}
+        ${m7Line('M170 58 L218 96', 'm7a1')}${m7Line('M170 166 L218 128', 'm7a1')}${m7Line('M360 112 H408', 'm7a1')}
+        ${m7Box(220, 236, 140, 76, '', '排程', '自動化 2-1')}
+        ${m7Box(410, 236, 140, 76, '', '轉 PDF、寄信', '自動化 3-3')}
+        ${m7Line('M290 234 V152', 'm7a1')}${m7Line('M480 152 V234', 'm7a1')}
+      </svg>`,
+      caption: '這一課做中間兩格：分析程式與報告。排程與寄送在《自動化》已經教過，接上就好。',
+    },
+    define: [
+      { term: '參數化報告', en: 'parameterized report', def: '同一份分析程式，靠參數（月份、門市）產生不同版本的報告。', example: '`python make_report.py 2026-11`' },
+      { term: '可重現', en: 'reproducible', def: '別人（或一個月後的你）用同樣的資料和程式，能得到完全相同的結果。', example: '固定資料快照與套件版本。' },
+    ],
+    examples: {
+      blocks: [
+        '分析做完之後，最常見的交付方式是「截圖貼進簡報」。問題是下個月要重做一次，而且沒人知道截圖背後跑了哪些步驟。把分析寫成報告程式，有兩條路：',
+        { type: 'table', head: ['做法', '怎麼產生', '適合'], rows: [
+          ['腳本產生 HTML', '`python make_report.py 2026-11`', '格式固定、要排程的月報'],
+          ['notebook 轉 HTML', '`jupyter nbconvert --to html --execute`', '探索完直接分享，要保留說明文字'],
+          ['notebook＋參數', '`papermill` 注入參數後再轉 HTML', '同一份 notebook 產生很多個月份或門市的版本'],
+        ] },
+        { type: 'heading', id: 'worked', text: '完整範例：一支腳本產生月報' },
+        '情境：每個月初要交上個月的營業額報告，內容是一句結論、一張趨勢圖、各門市排行。資料是 `sales.csv`（月份、門市、金額，44 列）。',
+        { type: 'code', lang: 'python', title: 'make_report.py', code: M7_REPORT_PY },
+        { type: 'code', lang: 'text', title: '執行結果（本機實測）', code: '$ uv run python make_report.py 2026-11\n已寫入 report-2026-11.html（50,498 字元）\n\n<h1>2026-11 營業額 1,279,248 元，比上月 -3.1%</h1>' },
+        '三個重點：第一，`build_report` 只接收資料和月份、回傳 HTML 字串，不碰檔案，所以好測試。第二，圖用 base64 直接嵌進 HTML，產出的是**一個檔案**，寄出去或放共用資料夾都不會掉圖。第三，結論那一句由程式算出來，數字和圖永遠一致；標題寫結論的理由見 7-1。',
+        '下面是同一段分析的瀏覽器版本（只印出結果、不寫檔）。把 `month` 改成 `"2026-10"` 再執行，結論句和圖都會跟著換，這就是參數化。',
+        { type: 'widget', name: 'pyrun', props: { title: '月報的核心：結論句、排行、趨勢圖', packages: ['pandas', 'matplotlib'], files: { 'sales.csv': M7_SALES_CSV }, code: M7_REPORT_BROWSER_PY, note: '預期第一行：`2026-11 營業額 1,279,248 元，比上月 -3.1%`；排行第一是 Taipei 455,100。`shift(1)` 把每個月往後移一格，對到的就是上個月。' } },
+        { type: 'heading', id: 'notebook', text: '用 notebook 做報告：nbconvert 與 papermill' },
+        '在 [[Jupyter]] 裡探索完，可以直接把 notebook 變成報告。`--execute` 會從第一格依序重跑，`--no-input` 把程式碼藏起來，讀者只看到文字、表格和圖。',
+        { type: 'code', lang: 'bash', title: 'notebook 轉成 HTML 報告（Windows、macOS 相同）', code: 'uv add --dev nbconvert papermill ipykernel\n\n# 從頭執行一次，輸出不含程式碼的 HTML\nuv run jupyter nbconvert --to html --execute --no-input report.ipynb\n\n# 參數化：把 month 換成 2026-10，存成新的 notebook，再轉 HTML\nuv run papermill report.ipynb out/report-2026-10.ipynb -p month 2026-10\nuv run jupyter nbconvert --to html --no-input out/report-2026-10.ipynb' },
+        'papermill 要知道參數放在哪一格：在 notebook 裡把寫著 `month = "2026-11"` 的那一格加上 `parameters` 標籤（JupyterLab 右側的屬性檢查器可以加）。執行時，papermill 會在它下面插入一格 `injected-parameters`，覆蓋預設值。',
+        { type: 'svg', svg: `<svg viewBox="0 0 560 300" role="img" aria-label="notebook 的執行順序陷阱：互動時依 1、3、2 的順序執行，第 2 格用到第 3 格才定義的變數，畫面上看起來正常；從頭依序重跑時，第 2 格會出錯">
+          <text x="10" y="28" font-size="19" font-weight="900">互動時：照 [1] [3] [2] 執行</text>
+          <text x="300" y="28" font-size="19" font-weight="900">--execute：照順序重跑</text>
+          ${m7Box(10, 44, 260, 64, 'm3', '[1] 讀 sales.csv', '', 18)}
+          ${m7Box(10, 120, 260, 64, 'm3', '[2] 用 monthly 畫圖', '', 18)}
+          ${m7Box(10, 196, 260, 64, 'm3', '[3] 定義 monthly', '', 18)}
+          ${m7Box(300, 44, 250, 64, 'm3', '[1] 讀 sales.csv', '', 18)}
+          ${m7Box(300, 120, 250, 64, 'danger', '[2] NameError', '', 18)}
+          ${m7Box(300, 196, 250, 64, 'neutral', '[3] 沒執行到', '', 18)}
+          <text x="140" y="288" text-anchor="middle" font-size="18">看起來正常 ✓</text>
+          <text x="425" y="288" text-anchor="middle" font-size="18">交出去就壞 ✗</text>
+        </svg>`, caption: '交報告前，先在 Jupyter 按「Restart Kernel and Run All Cells」。能從頭跑完，nbconvert 和 papermill 才跑得完。' },
+        { type: 'heading', id: 'check', text: '交出去之前' },
+        { type: 'widget', name: 'checklist', props: { key: 'm7-report', items: [
+          '關掉重開，從頭跑一次（notebook 用 Restart and Run All），結果和上次一樣',
+          '報告寫出資料來源、資料筆數、資料截止時間與產生時間',
+          '第一行就是結論，數字由程式算出，不是手打',
+          '圖照 7-1 改過：標題寫結論、只強調一條、軸標清楚',
+          '報告是單一檔案（圖已嵌入），在別台電腦打開不會掉圖',
+          '沒有寫進金鑰、帳密或不該外流的個資',
+          '要寄出或轉 PDF 時，照《自動化》3-3 先預覽再送出',
+        ] } },
+        { type: 'heading', id: 'deep', text: '深入：可重現的三個敵人' },
+        { type: 'table', head: ['會變的東西', '例子', '固定的方法'], rows: [
+          ['資料', '資料庫每天新增、有人改了 CSV', '每次報告存一份資料快照，報告裡印出筆數與截止時間'],
+          ['套件版本', 'pandas 3.0 起字串欄預設是 `str` 型別（見 2-1），舊程式的型別判斷可能變', '`uv.lock` 鎖住版本（見 0-2），升級時重跑舊報告比對'],
+          ['環境', '時區、語系、亂數', '日期一律帶時區、抽樣固定 `seed`（見 4-3）'],
+        ] },
+        'notebook 的另一個問題是「隱藏狀態」：畫面上的輸出可能來自已經刪掉的格子，或來自不同順序的執行。nbconvert 的 `--execute` 與 papermill 都從乾淨的 kernel 依序執行，等於替你做了一次重現測試；這也是為什麼要用它們產生報告，而不是把當下的 notebook 直接匯出。',
+        '單一 HTML 的取捨：檔案會變大（上面的月報約 5 萬字元，大部分是圖），但不依賴網路和伺服器。要互動圖可以用 5-3 的 Plotly 輸出 HTML；它預設會內嵌整個 Plotly 函式庫，檔案會到數 MB，寄信前要注意附件大小。',
+      ],
+    },
+    mistakes: [
+      { wrong: '每個月複製上個月的 notebook，手動改月份再執行。', why: '每份 notebook 都會慢慢長得不一樣，錯誤也會被複製下去，沒有人知道哪一份是對的。', right: '只維護一份程式，月份當參數：腳本讀命令列參數，notebook 用 papermill 的 `-p`。' },
+      { wrong: '結論句的數字手動打進報告。', why: '資料更新後圖變了，文字沒變，報告自己打架。', right: '結論句用 f-string 從計算結果產生，數字永遠和圖一致。' },
+      { wrong: '直接匯出正在用的 notebook，不重跑。', why: '畫面上的結果可能依賴執行順序或已刪除的格子，別人重跑就壞。', right: '用 `nbconvert --execute` 或 papermill 從乾淨的 kernel 依序執行再輸出。' },
+    ],
+    practice: [
+      { level: '深入思考', type: 'reveal', q: ['主管要你每個月產生 12 家門市各自的報告，並寄給各店店長。你會怎麼設計程式與流程，才能在某一家資料有問題時，不影響其他 11 家，也不會寄錯人？'], answer: ['程式：`build_report(sales, month, store)` 多一個門市參數，外層迴圈跑 12 次；每一家用 try/except 包起來，失敗就記錄在日誌、跳過，最後列出失敗清單（《自動化》7-2 的重試與通知觀念）。', '檢查：每份報告產生後先做數量檢查，例如該店該月筆數為 0、營業額比上月變化超過 50% 就標記為「需人工確認」，不自動寄出。', '寄送：門市與收件人的對照放在一個設定檔，產生與寄送拆成兩步；先產生全部報告並列出「哪份寄給誰」的預覽，確認後才寄（《自動化》3-3）。這樣一家壞掉只影響一家，寄錯也能在預覽時發現。'] },
+    ],
+    keypoints: [
+      '報告寫成程式：一個指令重跑、月份當參數，結論句由程式算出。',
+      '腳本適合固定格式的月報；notebook 用 nbconvert `--execute`，要多個版本再加 papermill。',
+      '可重現要固定資料快照、套件版本與環境；排程、轉 PDF、寄信交給《自動化》2-1 與 3-3。',
+    ],
+    sources: ['m7-nbconvert', 'm7-papermill'],
+  },
+
+  '7-3': {
+    goals: [
+      '判斷什麼時候 pandas 不夠用，要換 Polars 或 DuckDB',
+      '把同一個查詢寫成 pandas、Polars、DuckDB 三種版本',
+      '說出惰性求值怎麼讓 Polars 少讀資料、少用記憶體',
+    ],
+    analogy: {
+      text: ['[[pandas]] 像一道菜點一次外送：你說「拿整間店的食材來」，送到了再說「只要蔬菜」，再說「切好」。每一步都立刻做，桌上堆滿用不到的東西。', 'Polars 的[[惰性求值]]像先寫好整張訂單再送出：店家看完整張單，只拿蔬菜、一次切好送來。DuckDB 則像把一間小廚房裝進你的電腦，用 SQL 點菜。'],
+      limit: ['外送合併訂單一定比較省；資料很小時，寫計畫和最佳化的時間反而比直接做還久。換工具也不會讓錯的分析變對：篩選條件寫錯，三種工具都會給你同一個錯的答案。'],
+    },
+    model: {
+      svg: `<svg viewBox="0 0 560 330" role="img" aria-label="選工具的階梯：資料小於記憶體的四分之一用 pandas；放得下但吃緊或很多檔案用 Polars 的 lazy 模式；想用 SQL 或檔案比記憶體大用 DuckDB；再大就是資料倉儲或叢集，超出本書">
+        ${m7Box(10, 250, 260, 70, 'm1', 'pandas', '小於記憶體的 1/4')}
+        ${m7Box(150, 170, 260, 70, 'm7', 'Polars lazy', '吃緊、很多檔案')}
+        ${m7Box(290, 90, 260, 70, 'm3', 'DuckDB', '想用 SQL、比記憶體大')}
+        ${m7Box(290, 10, 260, 70, '', '資料倉儲、叢集', '超出本書')}
+      </svg>`,
+      caption: '越往上越能處理大資料，但也離 pandas 的寫法越遠。大部分的分析停在最下面兩格。',
+    },
+    define: [
+      { term: 'Polars', en: 'Polars', def: '用 Rust 寫成、多核心的 DataFrame 函式庫，有 lazy 模式。', example: '`pl.scan_parquet(...)`' },
+      { term: 'DuckDB', en: 'DuckDB', def: '嵌入式分析資料庫，用 SQL 直接查檔案或 DataFrame。', example: '`duckdb.sql("SELECT ...")`' },
+      { term: '惰性求值', en: 'lazy evaluation', def: '先記下計畫，要結果時才最佳化並執行。', example: '`.lazy()` … `.collect()`' },
+    ],
+    examples: {
+      blocks: [
+        { type: 'table', head: ['症狀', '原因', '先試', '再換'], rows: [
+          ['`MemoryError`、電腦開始卡', '整個檔案讀進記憶體，中間結果又複製一份', '`usecols` 只讀需要的欄、存成 Parquet', 'Polars lazy、DuckDB'],
+          ['讀檔要好幾分鐘', 'CSV 是文字，每次都要重新解析', '轉成 Parquet，之後都讀 Parquet', 'Polars、DuckDB 直接查 Parquet'],
+          ['一個資料夾有幾百個檔案', '要自己寫迴圈再 `concat`', '—', '`pl.scan_parquet("data/*.parquet")`、DuckDB `FROM \'data/*.parquet\'`'],
+          ['只是覺得 pandas 寫法很繞', '語法習慣', '方法鏈（見 8-1）', '不用換；換工具要付學習成本'],
+        ], caption: '先試的那一欄常常就夠了；換工具是最後一步。' },
+        { type: 'heading', id: 'worked', text: '完整範例：同一個問題，三種寫法' },
+        '問題：下半年（7 月起）每家門市的營業額總和，由高到低。資料是 30 萬筆交易，在頁面裡產生（固定亂數種子）。三種工具算出來的數字應該完全一樣。',
+        { type: 'widget', name: 'pyrun', props: { title: 'pandas、Polars、DuckDB 跑同一個查詢', packages: ['pandas', 'polars', 'duckdb'], code: M7_THREE_PY, note: '三個字典應該完全相同，第一名是 Taichung 57,320,490。秒數是你的瀏覽器實測，每次會不同，瀏覽器版只能用一個執行緒，Polars 的多核心優勢發揮不出來；瀏覽器版用的是 Pyodide 內建的舊版（polars 1.33.1、duckdb 1.5.1、pandas 3.0.2），本機請以最新版為準。30 萬筆對三者都太小，差距看不出來，下面看 1,000 萬筆的本機實測。' } },
+        { type: 'tabs', label: '本機查檔案的三種寫法', tabs: [
+          { label: 'pandas', blocks: [
+            { type: 'code', lang: 'python', title: '本機執行', code: 'import pandas as pd\n\ndf = pd.read_parquet("sales.parquet")          # 整個檔案讀進來\nout = (df[(df["date"] >= "2026-01-01") & (df["category"] == "fresh")]\n       .groupby("store")["amount"].sum()\n       .sort_values(ascending=False).head(5))\nprint(out)' },
+          ] },
+          { label: 'Polars', blocks: [
+            { type: 'code', lang: 'python', title: '本機執行', code: 'import polars as pl\n\nout = (pl.scan_parquet("sales.parquet")       # 只記下要讀，還沒讀\n       .filter((pl.col("date") >= "2026-01-01") & (pl.col("category") == "fresh"))\n       .group_by("store").agg(pl.col("amount").sum())\n       .sort("amount", descending=True).head(5)\n       .collect())                               # 這裡才最佳化並執行\nprint(out)' },
+          ] },
+          { label: 'DuckDB', blocks: [
+            { type: 'code', lang: 'python', title: '本機執行', code: 'import duckdb\n\nout = duckdb.sql("""\n    SELECT store, SUM(amount)::BIGINT AS amount\n    FROM \'sales.parquet\'\n    WHERE date >= \'2026-01-01\' AND category = \'fresh\'\n    GROUP BY store\n    ORDER BY amount DESC\n    LIMIT 5\n""").df()                                         # 結果轉成 pandas DataFrame\nprint(out)' },
+          ] },
+        ] },
+        { type: 'code', lang: 'bash', title: '安裝（Windows、macOS 相同）', code: 'uv add polars duckdb pyarrow\nuv run python -c "import polars, duckdb; print(polars.__version__, duckdb.__version__)"\n# 2026-12-10 查證：2.2.0 2.0.1' },
+        { type: 'svg', svg: m7BenchSvg(), caption: '本機實測：i5-12400、32 GB、Windows 11，Python 3.14.6、pandas 3.1.2、polars 2.2.0、duckdb 2.0.1。1,000 萬列 × 4 欄（CSV 267 MB、Parquet 38 MB），三次取中位數，不含 import 時間。換一台電腦數字會變，比例大致相同。' },
+        '這張圖最值得看的是右半邊：時間差距在 1 秒以內，對每月跑一次的報告沒差；記憶體差距是 7 到 10 倍，這才是 pandas 撐不住的原因。Polars 和 DuckDB 讀 Parquet 時只讀需要的欄，而且邊讀邊篩，不會先把整份資料放進記憶體。',
+        { type: 'heading', id: 'lazy', text: '惰性求值：一步一步看' },
+        '下面把同一個查詢一行一行執行。左邊 pandas 每一行都立刻產生一份新表格；右邊 Polars 只把步驟記成計畫，到 `collect()` 才整理計畫、一次執行。',
+        { type: 'widget', name: 'm7lazy', props: { steps: [
+          { code: '# 1,000 萬列 × 4 欄：date, store, category, amount',
+            pandas: { plan: [], rows: '記憶體裡：0 列' },
+            polars: { plan: [], rows: '已讀：0 列' },
+            note: '起點：兩邊都還沒做事。查詢要的是生鮮類（fresh）的各店營業額，用到 category、store、amount 三欄，date 用不到。' },
+          { code: 'pandas: df = pd.read_csv("sales.csv")\npolars: lf = pl.scan_csv("sales.csv")',
+            pandas: { plan: [{ label: '讀檔：4 欄 × 1,000 萬列', kind: 'done' }], rows: '記憶體裡：1,000 萬列 × 4 欄' },
+            polars: { plan: [{ label: 'SCAN sales.csv', kind: 'plan' }], rows: '已讀：0 列（只記下要讀哪個檔）' },
+            note: '`read_csv` 立刻把整個檔案讀進記憶體；`scan_csv` 只回傳一個 LazyFrame，連檔案內容都還沒打開。' },
+          { code: 'pandas: df2 = df[df["category"] == "fresh"]\npolars: lf = lf.filter(pl.col("category") == "fresh")',
+            pandas: { plan: [{ label: '讀檔：4 欄 × 1,000 萬列', kind: 'done' }, { label: '篩選：產生新表格 約 200 萬列', kind: 'done' }], rows: '記憶體裡：原表＋篩選後的新表' },
+            polars: { plan: [{ label: 'SCAN sales.csv', kind: 'plan' }, { label: 'FILTER category', kind: 'plan' }], rows: '已讀：0 列' },
+            note: 'pandas 先算出一個[[布林遮罩]]，再複製出符合的列；原表還在記憶體裡。Polars 的計畫多了一個 FILTER 節點，還是什麼都沒算。' },
+          { code: 'pandas: out = df2.groupby("store")["amount"].sum()\npolars: lf = lf.group_by("store").agg(pl.col("amount").sum())',
+            pandas: { plan: [{ label: '讀檔：4 欄 × 1,000 萬列', kind: 'done' }, { label: '篩選：產生新表格 約 200 萬列', kind: 'done' }, { label: '分組加總：40 列', kind: 'done' }], rows: '完成：40 家門市' },
+            polars: { plan: [{ label: 'SCAN sales.csv', kind: 'plan' }, { label: 'FILTER category', kind: 'plan' }, { label: 'AGG sum(amount) BY store', kind: 'plan' }], rows: '已讀：0 列' },
+            note: 'pandas 已經算完了。Polars 的計畫完整了，但仍然一列都沒讀。' },
+          { code: 'polars: lf.collect()   # 先最佳化計畫',
+            pandas: { plan: [{ label: '讀檔：4 欄 × 1,000 萬列', kind: 'done' }, { label: '篩選：產生新表格 約 200 萬列', kind: 'done' }, { label: '分組加總：40 列', kind: 'done' }], rows: '完成：40 家門市' },
+            polars: { plan: [{ label: 'SCAN sales.csv：只讀 3 欄，讀的時候就篩選', kind: 'opt' }, { label: 'AGG sum(amount) BY store', kind: 'plan' }], rows: '已讀：0 列（計畫已最佳化）' },
+            note: '最佳化器看完整張計畫，做了兩件事：FILTER 被推進讀檔那一步（謂詞下推）；整個查詢只用到 3 欄，date 那一欄乾脆不讀（投影下推）。`lf.explain()` 印得出這份計畫。' },
+          { code: 'polars: 執行最佳化後的計畫',
+            pandas: { plan: [{ label: '讀檔：4 欄 × 1,000 萬列', kind: 'done' }, { label: '篩選：產生新表格 約 200 萬列', kind: 'done' }, { label: '分組加總：40 列', kind: 'done' }], rows: '完成：40 家門市' },
+            polars: { plan: [{ label: 'SCAN＋FILTER：邊讀邊丟掉不符合的列', kind: 'run' }, { label: 'AGG：40 列', kind: 'run' }], rows: '完成：40 家門市，結果和 pandas 相同' },
+            note: '答案一樣，差別在過程：Polars 從頭到尾沒有把 1,000 萬列整份放進記憶體。這就是上面實測裡記憶體差 7 到 10 倍的來源。' },
+        ] } },
+        { type: 'code', lang: 'text', title: 'lf.explain() 的輸出（本機 polars 2.2.0，對照上面第 5 步）', code: 'AGGREGATE[maintain_order: false]\n  [col("amount").sum()] BY [col("store")]\n  FROM\n  simple π 2/2 ["store", "amount"]\n    Csv SCAN [sales.csv]\n    PROJECT 3/4 COLUMNS\n    SELECTION: col("category") == "fresh"' },
+        '讀法：`PROJECT 3/4 COLUMNS` 是只讀 4 欄中的 3 欄；`SELECTION` 出現在 `Csv SCAN` 裡面，表示篩選在讀檔時就做了。DuckDB 也有同樣的最佳化，用 `EXPLAIN SELECT ...` 看計畫（見《資料庫與 SQL》5-2）。',
+        { type: 'heading', id: 'size', text: '估算：你的資料要多少記憶體' },
+        { type: 'widget', name: 'knobs', props: { title: 'pandas 峰值記憶體粗估（本機實測換算）', sliders: [
+          { id: 'rows', label: '列數', min: 1, max: 200, step: 1, value: 10, unit: '百萬列' },
+          { id: 'cols', label: '欄數', min: 2, max: 50, step: 1, value: 4, unit: '欄' },
+          { id: 'ram', label: '電腦記憶體', min: 8, max: 64, step: 8, value: 16, unit: 'GB' },
+        ], compute: (v) => {
+          const gb = (v.rows * 1e6 * v.cols * 25) / 1e9;
+          const pct = Math.round((gb / v.ram) * 100);
+          const advice = pct < 25 ? 'pandas 就夠' : pct <= 60 ? '只讀需要的欄、改存 Parquet，或換 Polars' : '換 Polars lazy 或 DuckDB';
+          return { rows: [
+            { label: '估計 pandas 峰值', value: `${gb.toFixed(1)} GB`, ratio: gb / v.ram },
+            { label: '占電腦記憶體', value: `${pct}%`, ratio: pct / 100 },
+            { label: '建議', value: advice, ratio: Math.min(1, pct / 60) },
+          ], note: '每格約 25 bytes，來自上面的實測（1,000 萬列 × 4 欄，峰值約 917 MB～1 GB）；文字欄多、字串長時會更多。預設 1,000 萬列 × 4 欄：約 1.0 GB，占 16 GB 的 6%，pandas 就夠。把列數拉到 100（1 億列）：約 10.0 GB、占 63%，就該換工具。' };
+        } } },
+        { type: 'heading', id: 'rosetta', text: '三種語法對照' },
+        { type: 'table', head: ['要做的事', 'pandas', 'Polars', 'DuckDB SQL'], rows: [
+          ['篩選列', '`df[df["amount"] > 100]`', '`.filter(pl.col("amount") > 100)`', '`WHERE amount > 100`'],
+          ['選欄', '`df[["store", "amount"]]`', '`.select("store", "amount")`', '`SELECT store, amount`'],
+          ['新增欄', '`df.assign(tax=df["amount"] * 0.05)`', '`.with_columns((pl.col("amount") * 0.05).alias("tax"))`', '`SELECT *, amount * 0.05 AS tax`'],
+          ['分組彙總（3-1）', '`.groupby("store")["amount"].sum()`', '`.group_by("store").agg(pl.col("amount").sum())`', '`GROUP BY store`'],
+          ['合併（3-2）', '`a.merge(b, on="store", how="left")`', '`a.join(b, on="store", how="left")`', '`LEFT JOIN b USING (store)`'],
+          ['排序', '`.sort_values("amount", ascending=False)`', '`.sort("amount", descending=True)`', '`ORDER BY amount DESC`'],
+          ['和 pandas 互轉', '—', '`pl.from_pandas(df)`、`.to_pandas()`', '`duckdb.sql("... FROM df").df()`'],
+        ], caption: 'SQL 的 GROUP BY 與 JOIN 見《資料庫與 SQL》1-2、2-2。互轉需要 pyarrow。' },
+        { type: 'heading', id: 'deep', text: '深入：2026 年底的現況與取捨' },
+        'Polars 2.0（2026-10-06 發布）把 LazyFrame 的 `collect()` 預設改成串流引擎：資料分批處理，可以處理比記憶體大的資料。代價是 `group_by`、`join` 這類操作不保證輸出的列順序，結果要固定順序就明確 `sort`。其他常見改名：`melt` 改成 `unpivot`、`join(how="outer")` 改成 `how="full"`。截至 2026-12-10 最新是 2.2.0。',
+        'DuckDB 2.0.0（2026-10-21）是長期支援版，官方寫明支援到至少 2027 年 10 月；它刻意改了資料庫檔案格式，2.0 寫出的 `.duckdb` 檔，舊版讀不了。只用 DuckDB 查 CSV、Parquet 或 DataFrame 時不受影響。最新是 2.0.1（2026-11-20）。',
+        { type: 'table', head: ['', '優點', '代價'], rows: [
+          ['留在 pandas', '教學、範例、套件生態最多；seaborn、statsmodels 直接吃', '大資料吃記憶體；單核心為主'],
+          ['Polars', '多核心、lazy 最佳化、記憶體省', '語法要重學；部分套件要先 `.to_pandas()`'],
+          ['DuckDB', '會 SQL 就會用；直接查一整個資料夾的檔案', '複雜的逐列邏輯用 SQL 寫比較繞'],
+        ], caption: '實務上常見的組合：用 DuckDB 或 Polars 把大資料篩到幾萬列，再 `.df()`／`.to_pandas()` 交給 pandas 畫圖與統計。' },
+      ],
+    },
+    mistakes: [
+      { wrong: '資料只有幾萬列，為了「比較快」改寫成 Polars。', why: '幾萬列時三種工具都在 0.1 秒內，換工具省不到時間，反而多了兩套語法要維護。', right: '先量：真的遇到記憶體不足或讀檔太慢才換；先試只讀需要的欄與 Parquet。' },
+      { wrong: '用 Polars 2 的 lazy 查詢，假設 `group_by` 的結果順序固定。', why: '2.0 起 `collect()` 預設用串流引擎，不保證列順序，每次執行可能不同，報告就會跳來跳去。', right: '需要順序時明確 `.sort(...)`。' },
+      { wrong: '寫完 `pl.scan_csv(...).filter(...)` 就去讀結果，發現印出來是一份計畫。', why: 'lazy 模式下每一步只是在寫計畫，還沒有執行。', right: '最後呼叫 `.collect()` 才會執行並得到 DataFrame。' },
+    ],
+    practice: [
+      { level: '深入思考', type: 'reveal', q: ['公司有 3 年的捷運刷卡紀錄，存成 36 個 Parquet 檔，總共 20 億列、12 欄。你的筆電 16 GB。主管要「每個站每個月的平均進站人次」，再畫成 7-1 那種強調一條線的圖。你會怎麼分工使用這三種工具？'], answer: ['先估算：20 億列 × 12 欄 × 25 bytes 約 600 GB，pandas 完全放不下；就算只讀 3 欄也要 150 GB。所以第一步不能用 pandas。', '彙總交給 DuckDB 或 Polars lazy：`FROM \'data/*.parquet\'` 或 `pl.scan_parquet("data/*.parquet")`，只讀站名、日期、人次 3 欄，按站與月份分組。兩者都邊讀邊彙總，記憶體用量和結果的大小有關，不和原始資料大小成正比。', '結果只有「站數 × 36 個月」列，大約幾千列，`.df()` 或 `.to_pandas()` 交給 pandas 和 matplotlib 畫圖。重點是：大資料在前面就縮小，畫圖與統計用熟悉的工具，不需要整條流程都換。'] },
+    ],
+    keypoints: [
+      'pandas 撐不住的主因是記憶體；先試只讀需要的欄、改存 Parquet，真的不夠再換工具。',
+      'Polars 用惰性求值，`collect()` 時把篩選和選欄推到讀檔那一步；DuckDB 用 SQL 直接查檔案。',
+      '常見分工：DuckDB 或 Polars 把大資料縮小，結果交回 pandas 畫圖；Polars 2 要明確排序。',
+    ],
+    sources: ['m7-polars-lazy', 'm7-polars-opt', 'm7-polars-2', 'm7-polars-pypi', 'm7-duckdb-2', 'm7-duckdb-pandas', 'm7-duckdb-pypi', 'm7-pandas-scale', 'm7-pyodide-pkgs'],
+  },
+});
+</script>

@@ -1,0 +1,294 @@
+<script>
+/* ==========================================================================
+   模組 8：安全與一頁地圖（秘密外洩的處理、全書地圖）
+   ========================================================================== */
+defineSources({
+  'm8-gh-remove': { title: 'GitHub Docs：Removing sensitive data from a repository', url: 'https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/removing-sensitive-data-from-a-repository' },
+  'm8-filter-repo': { title: 'git-filter-repo（README、INSTALL.md）', url: 'https://github.com/newren/git-filter-repo' },
+  'm8-filter-repo-doc': { title: 'git-filter-repo 使用手冊（--sensitive-data-removal、--replace-text）', url: 'https://github.com/newren/git-filter-repo/blob/main/Documentation/git-filter-repo.txt' },
+  'm8-gh-push-protection': { title: 'GitHub Docs：About push protection', url: 'https://docs.github.com/en/code-security/secret-scanning/introduction/about-push-protection' },
+  'm8-gh-secret-scanning': { title: 'GitHub Docs：About secret scanning', url: 'https://docs.github.com/en/code-security/secret-scanning/introduction/about-secret-scanning' },
+  'm8-gh-gsp': { title: 'GitHub Changelog：Introducing GitHub Secret Protection and GitHub Code Security（2025-03-04）', url: 'https://github.blog/changelog/2025-03-04-introducing-github-secret-protection-and-github-code-security/' },
+  'm8-git-install': { title: 'git-scm.com：Install（最新版本號）', url: 'https://git-scm.com/install/' },
+});
+
+/* 圖用的小工具：方框、箭頭 */
+function m8Box(x, y, w, h, color, title, sub) {
+  const look = color ? `style="fill:var(--${color})" class="stroke-ink"` : 'class="fill-surface stroke-ink"';
+  const ink = color ? ' class="on-color"' : '';
+  const ty = sub ? y + h / 2 - 4 : y + h / 2 + 7;
+  return `<rect x="${x}" y="${y}" width="${w}" height="${h}" ${look} stroke-width="3"/>`
+    + `<text x="${x + w / 2}" y="${ty}" text-anchor="middle" font-size="19" font-weight="900"${ink}>${title}</text>`
+    + (sub ? `<text x="${x + w / 2}" y="${y + h / 2 + 20}" text-anchor="middle" font-size="18"${ink}>${sub}</text>` : '');
+}
+function m8Marker(id) {
+  return `<defs><marker id="${id}" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" class="fill-ink"/></marker></defs>`;
+}
+function m8Line(d, id) { return `<path d="${d}" class="stroke-ink" stroke-width="3" fill="none" marker-end="url(#${id})"/>`; }
+
+const M8_FILTER_REPO = `# 0. 安裝 2.47 以上的 git-filter-repo（需要 Python 3）
+#    兩個系統都可以：pipx install git-filter-repo
+#    macOS 也可以用 Homebrew；Windows 也可以用 Scoop
+
+# 1. 用全新的 clone 做，不要在平常工作的資料夾裡做
+git clone https://github.com/you/app.git app-clean
+cd app-clean
+
+# 2a. 把整個檔案從所有歷史移除（寫完整路徑，不是只寫檔名）
+git filter-repo --sensitive-data-removal --invert-paths --path config/settings.env
+
+# 2b. 或只把字串換掉：secrets-to-remove.txt 每行一個要換掉的字串，
+#     預設換成 ***REMOVED***
+git filter-repo --sensitive-data-removal --replace-text ../secrets-to-remove.txt
+
+# 3. 確認歷史裡已經找不到
+git log --all --oneline -- config/settings.env
+git log --all --oneline -S "金鑰的前幾個字"
+
+# 4. 看得到 origin 嗎？看不到就加回來
+git remote -v
+# git remote add origin https://github.com/you/app.git
+
+# 5. 改寫後的歷史要強制推送，會覆蓋 GitHub 上所有分支與 tag
+git push --force --mirror origin
+`;
+
+/* 8-2 一頁地圖：遇到的情況 → 去哪幾課 */
+const M8_SITUATIONS = [
+  { q: '改壞了，還沒 commit，想回到上一版', lessons: ['4-1'], first: 'git restore <檔案>' },
+  { q: '已經 push 的 commit 有錯', lessons: ['4-1'], first: 'git revert <commit>' },
+  { q: 'reset 之後 commit 不見了', lessons: ['4-2'], first: 'git reflog' },
+  { q: '合併時出現 <<<<<<< 衝突標記', lessons: ['2-3'], first: 'git status' },
+  { q: '改到一半，要先去修急件', lessons: ['4-3'], first: 'git stash' },
+  { q: 'push 被拒絕：遠端有你沒有的 commit', lessons: ['3-1', '2-2'], first: 'git pull' },
+  { q: 'push 時認證失敗、一直要密碼', lessons: ['3-2'], first: 'gh auth status' },
+  { q: '想改別人的開源專案', lessons: ['3-3', '5-3'], first: '在 GitHub 按 Fork' },
+  { q: '團隊不知道分支要怎麼開', lessons: ['5-1', '5-2'], first: 'git switch -c feat/<名稱>' },
+  { q: '想要每次 push 都自動跑測試', lessons: ['6-1', '6-2'], first: '建立 .github/workflows/ci.yml' },
+  { q: 'Windows 與 macOS 之間每一行都顯示被改過', lessons: ['7-1', '0-2'], first: 'git ls-files --eol' },
+  { q: '要發第一個正式版', lessons: ['7-2'], first: 'git tag -a v1.0.0 -m "…"' },
+  { q: '推送被擋：檔案超過 100 MiB', lessons: ['7-3'], first: 'git lfs track "*.副檔名"' },
+  { q: '金鑰或密碼被 commit 了', lessons: ['8-1'], first: '先到服務商撤銷金鑰' },
+];
+
+defineLessons({
+  '8-1': {
+    goals: [
+      '照正確順序處理外洩：先撤銷金鑰，再決定要不要清歷史',
+      '用 git filter-repo 清掉歷史裡的檔案或字串，說得出強制推送對協作者的影響',
+      '用 .gitignore、push protection、secret scanning 從源頭擋住外洩',
+    ],
+    analogy: {
+      text: ['家門鑰匙掉在捷運上，第一件事是找鎖匠換鎖，不是回捷運站找鑰匙。就算找回來了，你也不知道中間有沒有人拿去打了一把備份。', '金鑰被 commit 也一樣：任何拿到那個 commit 的人、程式、快取，都可能已經有了副本。換鎖（撤銷金鑰）讓所有副本一起失效；清歷史只是把你看得到的那一把收回來。'],
+      limit: ['換鎖要錢要時間，撤銷金鑰通常只要幾秒。真正花時間的是找出所有用到舊金鑰的地方，例如伺服器、CI 的 secrets、同事電腦上的 `.env`，一個一個換成新的。'],
+    },
+    model: {
+      svg: `<svg viewBox="0 0 560 280" role="img" aria-label="金鑰外洩的處理順序，共六步：一、撤銷金鑰，最先做；二、換上新金鑰，包含伺服器與 CI；三、查使用紀錄，看有沒有被用過；四、判斷要不要清歷史，通常只有個資才必要；五、改寫歷史並強制推送；六、通知協作者重新 clone">
+        ${m8Marker('m8a1')}
+        ${m8Box(10, 20, 160, 90, 'm7', '1 撤銷金鑰', '最先做')}
+        ${m8Box(200, 20, 160, 90, 'm4', '2 換上新金鑰', '伺服器、CI')}
+        ${m8Box(390, 20, 160, 90, 'm2', '3 查使用紀錄', '有沒有被用過')}
+        ${m8Box(390, 170, 160, 90, 'm0', '4 要不要清？', '個資才必要')}
+        ${m8Box(200, 170, 160, 90, 'm5', '5 改寫＋強推', 'filter-repo')}
+        ${m8Box(10, 170, 160, 90, 'm6', '6 通知協作者', '重新 clone')}
+        ${m8Line('M170 65 H198', 'm8a1')}${m8Line('M360 65 H388', 'm8a1')}${m8Line('M470 110 V168', 'm8a1')}
+        ${m8Line('M390 215 H362', 'm8a1')}${m8Line('M200 215 H172', 'm8a1')}
+      </svg>`,
+      caption: '前三步和 Git 無關，卻是最重要的三步。第 4 步判斷「不需要」時，5、6 可以跳過。',
+    },
+    define: [
+      { term: '撤銷金鑰', en: 'revoke / rotate a credential', def: '讓舊的金鑰、權杖、密碼失效，再換一組新的。所有副本同時失效，是外洩時第一個動作。', example: '在服務商後台刪除舊的 API 金鑰、產生新的。' },
+      { term: '強制推送', en: 'force push', def: '用本機的歷史覆蓋遠端分支，即使遠端有本機沒有的 commit。會讓其他人手上的歷史和遠端對不起來。', example: '`git push --force --mirror origin`' },
+    ],
+    examples: {
+      blocks: [
+        { type: 'heading', id: 'scene', text: '情境：凌晨一點，你 push 了一個金鑰' },
+        '你把 `config/settings.env` 加進 commit 推上 [[GitHub]]，裡面有一行雲端服務的 API 金鑰。十分鐘後你發現了。直覺是趕快刪檔、再 commit 一次，但那只讓「最新版」看不到，舊 [[commit]] 裡的內容一字不差。',
+        '公開[[儲存庫]]的推送會被各種自動程式掃描；私人儲存庫也有其他協作者、外掛、備份。所以不論公開或私人，都要當作「已經被別人拿到」處理。',
+        { type: 'heading', id: 'revoke', text: '第 1～3 步：撤銷、換新、查紀錄' },
+        { type: 'table', head: ['外洩的是', '到哪裡撤銷', '換新之後要更新'], rows: [
+          ['雲端服務的 API 金鑰', '服務商後台的 API keys 頁面：刪除或輪替（rotate）', '伺服器的環境變數、[[GitHub Actions]] 的 [[secrets]]（6-3）、同事的 `.env`'],
+          ['GitHub 的[[個人存取權杖]]', 'GitHub → Settings → Developer settings → Personal access tokens，刪除那一個', '用到它的腳本與工具；能用 `gh auth login` 取代的就不要再用權杖（3-2）'],
+          ['[[SSH 金鑰]]的私鑰', 'GitHub → Settings → SSH and GPG keys，刪除對應的公鑰', '重新產生一對金鑰，新公鑰加回去（3-2）'],
+          ['資料庫密碼', '資料庫管理介面改密碼，或建新帳號再停用舊的', '應用程式的連線設定'],
+        ], caption: '撤銷之後，到服務商的使用紀錄或帳單頁看外洩期間有沒有陌生的呼叫，有的話照服務商的流程通報。' },
+        'GitHub 官方文件把順序寫得很直接：秘密外洩時先撤銷或輪替；能撤銷的秘密，通常不需要改寫歷史。改寫歷史留給撤銷不了的東西，例如個資、客戶資料、不能公開的原始碼。',
+        { type: 'heading', id: 'rewrite', text: '第 4～5 步：真的要清歷史時' },
+        { type: 'table', head: ['情況', '要改寫歷史嗎', '理由'], rows: [
+          ['金鑰已撤銷，儲存庫是私人的', '通常不用', '舊金鑰已經沒用；改寫的成本比好處大'],
+          ['金鑰已撤銷，但公司政策要求歷史乾淨', '照政策做', '稽核與掃描工具會一直對舊 commit 報警'],
+          ['外洩的是個資、客戶資料', '要', '這些撤銷不了，只能盡量收回'],
+          ['還沒推送，只在本機', '用 2-4 的 rebase 或 4-1 的 reset 改掉就好', '沒有別人拿到，不需要強制推送'],
+        ] },
+        '要改寫時，GitHub 文件推薦用 git-filter-repo 2.47 以上的版本，並加上 `--sensitive-data-removal`：它會先抓下所有參照一起清理，最後列出「第一個被改到的 commit」與沒人引用的 [[Git LFS]] 檔案，聯絡 GitHub 支援時要用到。',
+        { type: 'code', lang: 'bash', title: '用 git filter-repo 清掉歷史裡的秘密（PowerShell 與 zsh 相同）', code: M8_FILTER_REPO },
+        '`--sensitive-data-removal` 會抓取所有參照，可能蓋掉還沒推送的本機改動，所以第 1 步要用全新的 clone。另外，filter-repo 平常會為了安全移除 `origin`；第 4 步確認一下，不見了就加回來。',
+        { type: 'heading', id: 'force', text: '強制推送之後，每個人的圖長什麼樣' },
+        '改寫歷史時，從含有秘密的那個 commit 開始，之後每一個 commit 的[[雜湊]]都會改變，因為雜湊是由內容和父 commit 算出來的（1-2）。下面的圖用 Git 2.47 在暫存資料夾模擬過：a1 不變，b2、c3 變成新的；同事若用一般的 [[pull]]，會把舊歷史合併回來。',
+        { type: 'widget', name: 'gitgraph', props: {
+          title: '改寫歷史、強制推送，以及同事那一邊',
+          steps: [
+            { cmd: 'git push   # b2 裡有金鑰', commits: [{ id: 'a1', parents: [] }, { id: 'b2', parents: ['a1'] }, { id: 'c3', parents: ['b2'] }], refs: { main: 'c3', GitHub: 'c3' }, head: 'main', note: '你和 GitHub 指向同一條歷史，b2 裡有金鑰。同事早上 clone 過，他的 main 也停在 c3。' },
+            { cmd: 'git filter-repo --sensitive-data-removal --invert-paths --path config/settings.env', commits: [{ id: 'a1', parents: [] }, { id: 'b2', parents: ['a1'] }, { id: 'c3', parents: ['b2'] }, { id: "b2'", parents: ['a1'], lane: 1 }, { id: "c3'", parents: ["b2'"], lane: 1 }], refs: { main: "c3'", GitHub: 'c3' }, head: 'main', note: "a1 沒有被改，雜湊不變；b2 拿掉檔案後變成 b2'，c3 的父 commit 變了，也跟著變成 c3'。" },
+            { cmd: 'git push --force --mirror origin', commits: [{ id: 'a1', parents: [] }, { id: 'b2', parents: ['a1'] }, { id: 'c3', parents: ['b2'] }, { id: "b2'", parents: ['a1'], lane: 1 }, { id: "c3'", parents: ["b2'"], lane: 1 }], refs: { main: "c3'", GitHub: "c3'", '同事': 'c3' }, head: 'main', note: '一般的 push 會被拒絕，只能強制推送。GitHub 的分支換成新歷史，但同事的 clone 還留著 b2。' },
+            { cmd: '（同事）git pull --no-rebase', commits: [{ id: 'a1', parents: [] }, { id: 'b2', parents: ['a1'] }, { id: 'c3', parents: ['b2'] }, { id: "b2'", parents: ['a1'], lane: 1 }, { id: "c3'", parents: ["b2'"], lane: 1 }, { id: 'm4', parents: ['c3', "c3'"] }], refs: { main: "c3'", '同事': 'm4' }, head: '同事', note: "從這一步起換到同事的電腦，`main` 代表你和 GitHub（兩者都在 c3'）。" + '錯誤示範：合併節點 m4 同時接上舊歷史與新歷史，金鑰檔又回來了；他一推，前功盡棄。' },
+            { cmd: '（同事）刪掉舊資料夾，重新 git clone', commits: [{ id: 'a1', parents: [] }, { id: "b2'", parents: ['a1'], lane: 1 }, { id: "c3'", parents: ["b2'"], lane: 1 }], refs: { main: "c3'", '同事': "c3'" }, head: '同事', note: '正確做法：重新 clone；有還沒推的分支，先 rebase 到新歷史上（2-4），不要用合併。' },
+          ],
+        } },
+        { type: 'svg', svg: `<svg viewBox="0 0 560 330" role="img" aria-label="外洩的金鑰會留在六個地方：GitHub 上的歷史可以用強制推送清掉；你的其他 clone、協作者的 clone、fork、Pull Request 與快取頁面、CI 紀錄與截圖，強制推送都清不到；撤銷金鑰讓這六處的副本同時失效">
+          ${m8Box(190, 125, 180, 80, 'm7', '外洩的金鑰', '撤銷後全部失效')}
+          ${m8Box(10, 10, 160, 70, 'm3', 'GitHub 上的歷史', 'force push 可清')}
+          ${m8Box(200, 10, 160, 70, '', '你的其他 clone', '要自己清')}
+          ${m8Box(390, 10, 160, 70, '', '協作者的 clone', '要重新 clone')}
+          ${m8Box(10, 250, 160, 70, '', 'fork', '要請對方處理')}
+          ${m8Box(200, 250, 160, 70, '', 'PR 與快取頁面', '要找 Support')}
+          ${m8Box(390, 250, 160, 70, '', 'CI 紀錄、截圖', '要逐一刪除')}
+          <path d="M90 80 L190 140" class="stroke-ink" stroke-width="3"/>
+          <path d="M280 80 V125" class="stroke-ink" stroke-width="3"/>
+          <path d="M470 80 L370 140" class="stroke-ink" stroke-width="3"/>
+          <path d="M90 250 L190 190" class="stroke-ink" stroke-width="3"/>
+          <path d="M280 205 V250" class="stroke-ink" stroke-width="3"/>
+          <path d="M470 250 L370 190" class="stroke-ink" stroke-width="3"/>
+        </svg>`, caption: '強制推送只清得到左上角那一格；撤銷金鑰讓六格裡的副本同時變成廢物。' },
+        { type: 'heading', id: 'after', text: '第 6 步：GitHub 上還沒清乾淨的地方' },
+        { type: 'list', items: [
+          '**Pull Request**：GitHub 的 `refs/pull/` 是唯讀的，強制推送改不到，舊 commit 還能從 PR 頁面看到。',
+          '快取頁面：舊 commit 用雜湊網址直接打開，可能還看得到。這兩項要聯絡 GitHub Support，附上儲存庫名稱、受影響的 PR 數量、filter-repo 印出的 First Changed Commit(s)，只描述資料類型，不要附上秘密本身。',
+          '[[fork]]：別人 fork 裡的 commit 不會被你的強制推送影響，GitHub 也不會給你對方的聯絡方式，只能請 fork 的擁有者自己刪除。',
+          '分支保護：受保護的分支會擋下強制推送，需要暫時關閉，推完立刻開回來。',
+        ] },
+        { type: 'heading', id: 'prevent', text: '從源頭擋住：三層防線' },
+        { type: 'table', head: ['防線', '擋在哪裡', '怎麼做'], rows: [
+          ['[[.gitignore]]（7-1）', 'commit 之前', '`.env`、`.env.*` 寫進 .gitignore，只 commit 放假值的 `.env.example`；程式一律從環境變數讀金鑰'],
+          ['push protection', 'push 的當下', 'GitHub 在推送時檢查內容，發現金鑰格式就拒絕這次推送；你移除秘密、改寫本機 commit 後再推'],
+          ['secret scanning', 'push 之後', '持續掃描儲存庫與歷史，發現時發出警示；合作服務商的金鑰會通知服務商，對方可能直接撤銷'],
+        ] },
+        { type: 'timely', body: ['查證於 2026-12-10（GitHub Docs）：個人帳號的「push protection for users」預設開啟，推送到公開儲存庫時會擋下秘密。公開儲存庫的 secret scanning 自動而且免費。', '組織擁有的私人儲存庫，要啟用 GitHub Secret Protection 才有 secret scanning 與儲存庫層級的 push protection；2025-03 推出時的價格是每位活躍提交者每月 19 美元（GitHub Changelog），之後有沒有調整未查證，以官方定價頁為準。', '推送被擋時可以選理由略過（測試用、誤判、之後再修），每次略過都會留下紀錄並通知管理員。'] },
+        { type: 'heading', id: 'deep', text: '深入：為什麼順序不能反過來' },
+        '先清歷史、再撤銷，等於在金鑰仍然有效的時候花一小時操作 filter-repo、等協作者重新 clone。這一小時裡任何拿到副本的人都還能用它；而且就算清得再乾淨，你也證明不了「沒有人拿到」。先撤銷，後面所有步驟都變成「清理」而不是「搶時間」。',
+        '強制推送的代價落在別人身上。協作者的本機分支突然和遠端對不起來，一般的 pull 會把舊歷史合併回來；開著的 PR 指向不存在的 commit；用雜湊記錄部署版本的工具會找不到對應。所以強制推送前要先通知所有協作者暫停推送，推完再請大家重新 clone。日常改寫自己分支時，用 `--force-with-lease` 比 `--force` 安全，它會在遠端被別人更新過時拒絕覆蓋。',
+        '找出歷史裡有沒有秘密，可以用 `git log --all -p -S "字串"`：`-S` 列出讓這個字串出現次數改變的 commit。這只能查你知道的字串；不知道寫了什麼時，靠的就是 secret scanning 這類依格式比對的工具。',
+      ],
+    },
+    mistakes: [
+      { wrong: '發現金鑰被 push，先花一小時清歷史、強制推送，最後才去撤銷。', why: '清理期間金鑰一直有效；而且別人可能已經拿到副本，清歷史也收不回來。', right: '第一步撤銷或輪替金鑰，換上新的，再決定要不要清歷史。' },
+      { wrong: '刪掉含金鑰的檔案，再 commit 一次「remove secret」就當作處理完了。', why: '舊 commit 裡還有完整內容，任何人 checkout 那個 commit 或看 diff 都看得到。', right: '撤銷金鑰；需要清歷史時用 `git filter-repo --sensitive-data-removal`。' },
+      { wrong: '強制推送後沒通知同事，同事照常 `git pull`。', why: '一般的 pull 會產生合併節點，把舊歷史連同秘密帶回來，下一次推送又放回 GitHub。', right: '推送前先通知；推完請大家刪掉舊資料夾重新 clone，未推送的分支用 rebase 搬到新歷史。' },
+    ],
+    practice: [
+      { level: '深入思考', type: 'reveal', q: ['一個開源專案有 40 個 fork、12 個開著的 Pull Request。維護者發現三個月前的一個 commit 放了一組已經停用的測試帳號密碼，同一個 commit 裡還有一份含 200 位使用者 email 的 CSV。請排出處理順序，並說明哪些部分改寫歷史也處理不到。'], answer: ['密碼部分：雖然說已停用，仍要先確認它真的不能登入任何系統（測試帳號常和其他環境共用密碼），確認後這部分不需要改寫歷史。', 'CSV 是個資，撤銷不了，所以要改寫歷史：全新 clone → `git filter-repo --sensitive-data-removal --invert-paths --path <csv 完整路徑>` → 確認 → 通知協作者暫停推送 → `git push --force --mirror origin`。', '處理不到的部分：12 個 PR 的 `refs/pull/` 是唯讀，要聯絡 GitHub Support；40 個 fork 裡的 commit 不受影響，只能請 fork 擁有者刪除，GitHub 不提供對方聯絡方式；三個月內任何人下載過的 clone 也收不回來。', '所以還要評估是否依個資相關規定通知受影響的使用者。常見的錯誤想法是「強制推送後就乾淨了」，實際上它只清掉原始儲存庫的分支與 tag。'] },
+    ],
+    keypoints: [
+      '金鑰外洩的第一步是撤銷或輪替，換上新的、查使用紀錄；能撤銷的秘密通常不必改寫歷史。',
+      '要清歷史用全新 clone 跑 `git filter-repo --sensitive-data-removal`，再 `git push --force --mirror`；PR、快取、fork 要另外處理。',
+      '強制推送前先通知協作者，推完大家重新 clone；平時用 .gitignore、push protection、secret scanning 擋在前面。',
+    ],
+    sources: ['m8-gh-remove', 'm8-filter-repo', 'm8-filter-repo-doc', 'm8-gh-push-protection', 'm8-gh-secret-scanning', 'm8-gh-gsp'],
+  },
+
+  '8-2': {
+    goals: [
+      '用「commit 圖」一張圖串起全書九個模組',
+      '遇到問題時，知道該翻哪一課、第一個指令是什麼',
+      '知道本書哪些內容會過時，以及去哪裡重新查',
+    ],
+    analogy: {
+      text: ['捷運路線圖不會告訴你每一站有什麼店，但能讓你在任何一站知道自己在哪、怎麼轉乘。這一課就是這本書的路線圖。', '所有路線都經過同一個轉運站：[[commit]] 串成的圖，加上指向它們的標籤（[[分支]]、[[HEAD]]、[[tag]]）。每一個指令，不是在圖上加新的點，就是在移動標籤。'],
+      limit: ['路線圖不會變，但車站會改建。Git 的核心模型很穩定；GitHub 的介面、價格、認證方式會變，這部分要定期重查。'],
+    },
+    model: {
+      svg: `<svg viewBox="0 0 560 360" role="img" aria-label="全書架構分成三層：本機層有模組 0 起點、1 模型、2 分支、4 救援；協作層有模組 3 遠端、5 協作、6 Actions；專案層有模組 7 進階、8 安全；三層都建立在 commit 圖之上">
+        <rect x="10" y="10" width="540" height="90" class="fill-surface stroke-ink" stroke-width="3"/>
+        <text x="20" y="62" font-size="19" font-weight="900">本機</text>
+        ${[['0 起點', 'm0'], ['1 模型', 'm1'], ['2 分支', 'm2'], ['4 救援', 'm4']].map(([t, c], i) => `<rect x="${80 + i * 118}" y="28" width="110" height="54" style="fill:var(--${c})" class="stroke-ink" stroke-width="3"/><text x="${135 + i * 118}" y="62" text-anchor="middle" font-size="19" font-weight="900" class="on-color">${t}</text>`).join('')}
+        <rect x="10" y="114" width="540" height="90" class="fill-surface stroke-ink" stroke-width="3"/>
+        <text x="20" y="166" font-size="19" font-weight="900">協作</text>
+        ${[['3 遠端', 'm3'], ['5 協作', 'm5'], ['6 Actions', 'm6']].map(([t, c], i) => `<rect x="${80 + i * 118}" y="132" width="110" height="54" style="fill:var(--${c})" class="stroke-ink" stroke-width="3"/><text x="${135 + i * 118}" y="166" text-anchor="middle" font-size="19" font-weight="900" class="on-color">${t}</text>`).join('')}
+        <rect x="10" y="218" width="540" height="90" class="fill-surface stroke-ink" stroke-width="3"/>
+        <text x="20" y="270" font-size="19" font-weight="900">專案</text>
+        ${[['7 進階', 'm7'], ['8 安全', 'm8']].map(([t, c], i) => `<rect x="${80 + i * 118}" y="236" width="110" height="54" style="fill:var(--${c})" class="stroke-ink" stroke-width="3"/><text x="${135 + i * 118}" y="270" text-anchor="middle" font-size="19" font-weight="900" class="on-color">${t}</text>`).join('')}
+        <rect x="10" y="318" width="540" height="34" style="fill:var(--ink)" class="stroke-ink" stroke-width="3"/>
+        <text x="280" y="342" text-anchor="middle" font-size="18" font-weight="900" style="fill:var(--bg)">地基：commit 圖＋標籤（1-2、2-1）</text>
+      </svg>`,
+      caption: '本機層學會在自己的圖上操作；協作層把圖同步給別人；專案層處理圖以外的設定與安全。',
+    },
+    define: [
+      { term: 'commit 圖', en: 'commit graph', def: '每個 commit 指向它的父 commit，串成的有向圖；分支、HEAD、tag 是貼在圖上的標籤。全書所有指令都在改這張圖。', example: '`git log --oneline --graph --all`' },
+    ],
+    examples: {
+      blocks: [
+        { type: 'heading', id: 'actions', text: '每一部最重要的一個動作' },
+        { type: 'table', head: ['模組', '最重要的動作', '課號'], rows: [
+          ['0 起點', '裝好 Git，設定名字、email、預設分支與換行', '0-2、0-3'],
+          ['1 模型', '每次 commit 前先 `git status`、`git diff --staged`，確認放進暫存區的是什麼', '1-1、1-3'],
+          ['2 分支', '開分支做事；合併前先看是不是 fast-forward；別人已經拿到的 commit 不 rebase', '2-1、2-2、2-4'],
+          ['3 遠端', '先 fetch 看清楚，再決定合併；用 gh 或 SSH 認證，不在網址裡放密碼', '3-1、3-2'],
+          ['4 救援', '已推送的錯誤用 revert；以為不見的 commit 用 reflog 找', '4-1、4-2'],
+          ['5 協作', '一個 PR 只做一件事，commit 訊息照 Conventional Commits', '5-2、5-3'],
+          ['6 Actions', '每次 push 自動跑測試；金鑰放 secrets，不寫進 workflow', '6-2、6-3'],
+          ['7 進階', '專案放 .gitignore 與 .gitattributes；發行用附註 tag', '7-1、7-2'],
+          ['8 安全', '金鑰外洩先撤銷，再決定要不要清歷史', '8-1'],
+        ] },
+        { type: 'heading', id: 'daily', text: '一天的工作循環' },
+        { type: 'svg', svg: `<svg viewBox="0 0 560 314" role="img" aria-label="每天的工作循環，六步繞一圈：一、git pull 取得最新（3-1）；二、開分支（2-1、5-1）；三、commit（1-2、5-2）；四、push（3-1）；五、開 PR 並審查（3-3、5-3）；六、合併並由 CI 檢查（2-2、6-2）；然後回到第一步">
+          ${m8Marker('m8a2')}
+          ${m8Box(20, 20, 150, 74, 'm3', '1 git pull', '3-1')}
+          ${m8Box(205, 20, 150, 74, 'm2', '2 開分支', '2-1、5-1')}
+          ${m8Box(390, 20, 150, 74, 'm1', '3 commit', '1-2、5-2')}
+          ${m8Box(390, 220, 150, 74, 'm3', '4 push', '3-1')}
+          ${m8Box(205, 220, 150, 74, 'm5', '5 PR、審查', '3-3、5-3')}
+          ${m8Box(20, 220, 150, 74, 'm6', '6 合併、CI', '2-2、6-2')}
+          ${m8Line('M170 57 H203', 'm8a2')}${m8Line('M355 57 H388', 'm8a2')}${m8Line('M465 94 V218', 'm8a2')}
+          ${m8Line('M390 257 H357', 'm8a2')}${m8Line('M205 257 H172', 'm8a2')}${m8Line('M95 220 V96', 'm8a2')}
+          <text x="280" y="164" text-anchor="middle" font-size="19" font-weight="900">每天繞一圈</text>
+        </svg>`, caption: '流程本身是靜態的；卡在哪一步，就翻那一步標的課號。' },
+        { type: 'heading', id: 'finder', text: '遇到狀況，去哪一課' },
+        '選一個你現在遇到的情況，看該翻的課與第一步。第一步多半只是「先看清楚」，不會改動任何東西；金鑰外洩是例外，第一步就要動手撤銷。',
+        { type: 'widget', name: 'm8map', props: { items: M8_SITUATIONS } },
+        { type: 'heading', id: 'stale', text: '會過時的內容' },
+        { type: 'table', head: ['內容', '本書寫的狀態', '去哪裡重查'], rows: [
+          ['Git 最新版本', '2.56.1（本書範例在 Git 2.47 測過）', 'git-scm.com 的 Install 頁'],
+          ['GitHub 認證方式與 gh 指令', '見 3-2', 'GitHub Docs、`gh help`'],
+          ['GitHub Actions 的語法、免費額度、actions/checkout 版本', '見 6-1～6-3；actions/checkout 目前是 v7', 'GitHub Docs：Actions、Billing'],
+          ['單檔 100 MiB 上限、LFS 免費 10 GiB 儲存與流量', '見 7-3', 'GitHub Docs：About large files、Git LFS billing'],
+          ['Immutable releases', '要自己開啟（7-2）', 'GitHub Docs：Immutable releases'],
+          ['push protection 預設開啟、Secret Protection 價格', '見 8-1', 'GitHub Docs：About push protection'],
+          ['git-filter-repo 的 `--sensitive-data-removal`', '2.47 以上（8-1）', 'GitHub Docs：Removing sensitive data'],
+        ], caption: '全部查證於 2026-12-10；建議 2027-03 重查一次。核心模型（commit、分支、合併、遠端）十幾年來沒有變過。' },
+        { type: 'heading', id: 'deep', text: '深入：不背指令，問三個問題' },
+        '指令會忘，但下面三個問題能帶你推出該用哪個指令。這三題對應全書的主軸：圖、標籤、誰已經拿到。',
+        { type: 'table', head: ['問題', '怎麼查', '答案決定什麼'], rows: [
+          ['HEAD 現在在哪？', '`git status`、`git log --oneline --graph --all`', '你的下一個 commit 會接在哪裡；是不是在分離 HEAD 上（7-3）'],
+          ['這個動作是加新點，還是移標籤？', '想想做完之後圖會長怎樣', 'commit、merge、revert 加新點，安全；reset、rebase、filter-repo 移標籤或換掉舊點，要小心（2-4、4-1）'],
+          ['有沒有人已經拿到舊的點？', '有沒有 push 過？有沒有人 clone 或 fork？', '沒有：本機怎麼改都行；有：只加新點（revert），非改不可就通知所有人再強制推送（8-1）'],
+        ] },
+        '舉例：你想撤掉昨天的 commit。HEAD 在 main 上；reset 是移標籤、revert 是加新點；昨天已經 push 了，同事也 pull 了。三個答案合起來，結論是 `git revert`，而不是 reset 加強制推送。遇到書裡沒寫的指令，也用這三題判斷它危不危險。',
+        '這三題也適用於 AI 工具。讓 Claude Code 這類工具替你操作 Git 時，它會提出 `git reset --hard`、`git push --force` 這種指令；先用第二題判斷它是不是在移標籤或丟掉點，再用第三題判斷有沒有別人已經拿到。會丟東西的指令，自己看過圖再按確認。',
+        { type: 'heading', id: 'next', text: '深入：這本書和其他書的接點' },
+        'Git 是很多工作流程的底層。下面這些主題本書只帶到入口，細節在書櫃上的其他書裡，不用重學一次。',
+        { type: 'table', head: ['想做的事', '本書的入口', '接著讀'], rows: [
+          ['在終端機裡更順手地打 Git 指令、看懂路徑與權限', '0-2、0-3', '《終端機指令：從零看懂到會寫》'],
+          ['讓 GitHub Actions 每天定時跑腳本，處理好時區', '6-3', '《自動化：讓電腦替你做重複的事》2-3'],
+          ['金鑰與密碼平常應該放哪裡', '8-1', '《自動化：讓電腦替你做重複的事》8-1'],
+          ['資料庫的 schema 怎麼跟著 commit 一起演進', '5-2、6-2', '《資料庫與 SQL：讓資料可以查、可以信》4-3'],
+        ], caption: '共通的原則：可以重做的步驟寫成檔案放進 Git，秘密放在 Git 以外，改動經過 PR 與 CI 再進主線。' },
+        '最後一個建議：拿一個自己的小專案，從 0-3 的 `git init` 一路做到 7-2 的第一個 release。全書的每一部都會在這條路上用到一次，遇到卡住的地方，回到上面的查表找課號。',
+      ],
+    },
+    mistakes: [
+      { wrong: '背了一長串指令，遇到沒看過的狀況就照網路上的答案貼上執行。', why: '同一個指令在不同的圖上效果不同，例如 reset 在已推送的分支上會造成強制推送。', right: '先跑 `git log --oneline --graph --all` 看清楚圖，再用三個問題判斷。' },
+      { wrong: '遇到奇怪的狀態就刪掉資料夾重新 clone。', why: '沒推送的 commit、stash、未追蹤的檔案會一起消失。', right: '先 `git status` 與 `git reflog`，大部分狀態都救得回來（4-2）；真要重新 clone，先備份整個資料夾。' },
+      { wrong: '把書裡的額度、價格、版本當作永遠成立。', why: 'GitHub 的方案與預設值每年都在調整，照舊資料做決定會算錯成本。', right: '用上面「會過時的內容」表，到官方頁面重查，並記下查證日期。' },
+    ],
+    practice: [
+      { level: '深入思考', type: 'reveal', q: ['同事說：「我剛剛在 main 上 rebase 整理了最近 5 個 commit，然後 force push 了，大家 pull 一下就好。」你的本機 main 上有 2 個還沒推送的 commit。用三個問題推理會發生什麼，並寫出你該怎麼做。'], answer: ['問題 3（誰已經拿到舊的點）：大家都拿到了那 5 個舊 commit，同事的 rebase 換成了 5 個新 commit，遠端 main 被強制推送成新歷史。你的 main 是「舊的 5 個＋你的 2 個」。', '問題 2（加新點還是移標籤）：一般的 `git pull` 會合併，產生合併節點，把舊的 5 個和新的 5 個都留在歷史裡，內容重複、紀錄混亂；推上去之後，同事的整理白做了。', '做法：先 `git fetch`，看 `git log --oneline --graph --all` 確認新舊兩條線；再用 `git rebase --onto origin/main <舊的第 5 個 commit> main`，只把你的 2 個 commit 搬到新歷史上；不確定時先開一個備份分支。之後提醒團隊：共用分支不要改寫歷史（2-4、5-1）。'] },
+    ],
+    keypoints: [
+      '全書只有一張圖：commit 串成的圖，加上分支、HEAD、tag 這些標籤。',
+      '遇到狀況先看圖，再問：HEAD 在哪、這個動作加點還是移標籤、有沒有人已經拿到。',
+      'Git 的核心穩定，GitHub 的介面、額度、價格會變；照「會過時的內容」表定期重查。',
+    ],
+    sources: ['m8-git-install', 'm7-gh-large', 'm7-gh-lfs-billing', 'm8-gh-push-protection', 'm8-gh-remove'],
+  },
+});
+</script>

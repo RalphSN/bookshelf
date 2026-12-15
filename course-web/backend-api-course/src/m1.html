@@ -1,0 +1,517 @@
+<script>
+/* ==========================================================================
+   模組 1：路由與請求回應
+   ========================================================================== */
+defineTerms({
+  '路由': { en: 'routing／route', def: '把「HTTP 方法＋路徑」對應到一個處理函式的規則。伺服器收到請求，就照登記的順序找第一個符合的路由來處理。', example: "`app.get('/api/v1/orders', listOrders)`", lesson: '1-1' },
+  'HTTP 方法': { en: 'HTTP method', def: '請求起始行的第一個字，說明要對資源做什麼：GET 讀、POST 建立、PUT 整筆取代、PATCH 部分更新、DELETE 刪除。', example: '`DELETE /api/v1/orders/42`', lesson: '1-1' },
+  'middleware': { en: 'middleware（中介層）', def: '包在處理函式外面的一層程式。請求進來時先經過它，它呼叫 `await next()` 交給下一層，回應出來時再經過它一次；也可以不呼叫 `next()`，直接回應把請求擋下。', example: '記錄日誌、計時、檢查登入。', lesson: '1-1' },
+  '路徑參數': { en: 'path parameter', def: '路由路徑裡用 `:名稱` 標出的可變段落，用來指定「哪一筆」資源。讀到的值一定是字串。', example: '路由 `/api/v1/orders/:id`，網址 `/api/v1/orders/42` → `id` 是 `"42"`。', lesson: '1-2' },
+  '查詢字串': { en: 'query string', def: '網址 `?` 後面的 `key=value&key=value`，用來放篩選、排序、分頁這類附加條件。值也一定是字串，同一個 key 可以出現多次。', example: '`?status=paid&limit=5`', lesson: '1-2' },
+  '請求 body': { en: 'request body', def: '請求標頭之後的內容，用來送要建立或修改的資料。API 通常用 JSON，並在 `Content-Type` 標頭註明。GET 不帶 body。', example: '`{"productId":"p-1","quantity":2}`', lesson: '1-2' },
+});
+
+defineSources({
+  'm1-hono-routing': { title: 'Hono 文件：Routing（登記順序、萬用字元、正規表示式參數）', url: 'https://hono.dev/docs/api/routing' },
+  'm1-hono-middleware': { title: 'Hono 文件：Middleware 指南（執行順序、提早回應）', url: 'https://hono.dev/docs/guides/middleware' },
+  'm1-hono-logger': { title: 'Hono 文件：Logger Middleware', url: 'https://hono.dev/docs/middleware/builtin/logger' },
+  'm1-hono-mna': { title: 'Hono 文件：Method Not Allowed Middleware（405 與 Allow 標頭）', url: 'https://hono.dev/docs/middleware/builtin/method-not-allowed' },
+  'm1-hono-request': { title: 'Hono 文件：HonoRequest（param、query、queries、json）', url: 'https://hono.dev/docs/api/request' },
+  'm1-hono-bodylimit': { title: 'Hono 文件：Body Limit Middleware', url: 'https://hono.dev/docs/middleware/builtin/body-limit' },
+  'm1-hono-exception': { title: 'Hono 文件：HTTPException（自訂回應、getResponse 不含 context 標頭）', url: 'https://hono.dev/docs/api/exception' },
+  'm1-hono-app': { title: 'Hono 文件：App – Hono（notFound、onError）', url: 'https://hono.dev/docs/api/hono' },
+  'm1-rfc3986': { title: 'RFC 3986：URI Generic Syntax（路徑、查詢、百分比編碼）', url: 'https://www.rfc-editor.org/rfc/rfc3986' },
+  'm1-rfc9457': { title: 'RFC 9457：Problem Details for HTTP APIs', url: 'https://www.rfc-editor.org/rfc/rfc9457' },
+  'm1-owasp-error': { title: 'OWASP Cheat Sheet：Error Handling（不把內部錯誤細節回給客戶端）', url: 'https://cheatsheetseries.owasp.org/cheatsheets/Error_Handling_Cheat_Sheet.html' },
+});
+
+/* 圖用的小工具 */
+function m1Box(x, y, w, h, color, title, sub, isMono) {
+  const look = color ? `style="fill:var(--${color})" class="stroke-ink"` : 'class="fill-surface stroke-ink"';
+  const ink = color ? ' class="on-color"' : '';
+  const ty = sub ? y + h / 2 - 5 : y + h / 2 + 7;
+  return `<rect x="${x}" y="${y}" width="${w}" height="${h}" ${look} stroke-width="3"/>`
+    + `<text x="${x + w / 2}" y="${ty}" text-anchor="middle" font-size="19" font-weight="900"${ink}>${title}</text>`
+    + (sub ? `<text x="${x + w / 2}" y="${y + h / 2 + 20}" text-anchor="middle" font-size="18"${ink}${isMono ? ' font-family="var(--font-mono)"' : ''}>${sub}</text>` : '');
+}
+function m1Marker(id) {
+  return `<defs><marker id="${id}" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" class="fill-ink"/></marker></defs>`;
+}
+function m1Line(d, id) { return `<path d="${d}" class="stroke-ink" stroke-width="3" fill="none" marker-end="url(#${id})"/>`; }
+
+const M1_ROUTES_TS = `import { serve } from '@hono/node-server';
+import { Hono } from 'hono';
+import { logger } from 'hono/logger';
+
+const app = new Hono();
+
+// ① 最外層：記錄每個請求
+app.use(logger());
+
+// ② 計時：next() 前記下開始時間，next() 後寫進回應標頭
+app.use(async (c, next) => {
+  const start = performance.now();
+  await next();
+  const ms = (performance.now() - start).toFixed(1);
+  c.header('X-Response-Time', \`\${ms}ms\`);
+});
+
+// ③ 只保護 /api/v1/orders 底下：沒帶 token 就擋下，不呼叫 next()
+app.use('/api/v1/orders/*', async (c, next) => {
+  if (c.req.header('Authorization') !== \`Bearer \${process.env.DEMO_TOKEN}\`) {
+    return c.json({ error: { code: 'UNAUTHORIZED', message: '請先登入', details: [] } }, 401);
+  }
+  await next();
+});
+
+app.get('/api/v1/health', (c) => c.json({ status: 'ok' }));
+app.get('/api/v1/orders', (c) => c.json({ items: [{ id: 42, total: 1200 }] }));
+app.post('/api/v1/orders', (c) => c.json({ id: 43 }, 201));
+
+const port = Number(process.env.PORT ?? 3000);
+serve({ fetch: app.fetch, port }, (info) => {
+  console.log(\`Listening on http://localhost:\${info.port}\`);
+});
+`;
+
+const M1_READ_TS = `import { serve } from '@hono/node-server';
+import { Hono } from 'hono';
+
+const app = new Hono();
+
+// 路徑參數 + 查詢字串
+app.get('/api/v1/users/:userId/orders', (c) => {
+  const userId = c.req.param('userId');          // 一定是字串
+  const status = c.req.query('status') ?? 'all'; // 沒帶就是 undefined
+  const limit = Number(c.req.query('limit') ?? 20);
+  const tags = c.req.queries('tag') ?? [];        // 同一個 key 出現多次
+  return c.json({ userId, typeofUserId: typeof userId, status, limit, tags });
+});
+
+// 請求 body：JSON
+app.post('/api/v1/orders', async (c) => {
+  if (!c.req.header('Content-Type')?.startsWith('application/json')) {
+    return c.json({ error: { code: 'UNSUPPORTED_MEDIA_TYPE', message: 'body 要是 JSON', details: [] } }, 415);
+  }
+  let body: unknown;
+  try {
+    body = await c.req.json();
+  } catch {
+    return c.json({ error: { code: 'INVALID_JSON', message: 'body 不是合法的 JSON', details: [] } }, 400);
+  }
+  return c.json({ received: body }, 201);
+});
+
+const port = Number(process.env.PORT ?? 3000);
+serve({ fetch: app.fetch, port }, (info) => {
+  console.log(\`Listening on http://localhost:\${info.port}\`);
+});
+`;
+
+const M1_RESPOND_TS = `import { serve } from '@hono/node-server';
+import { Hono } from 'hono';
+import { HTTPException } from 'hono/http-exception';
+import type { ContentfulStatusCode } from 'hono/utils/http-status';
+
+type ErrorBody = { error: { code: string; message: string; details: unknown[] } };
+
+/** 統一的錯誤回應：所有錯誤都長這樣 */
+function apiError(status: ContentfulStatusCode, code: string, message: string, details: unknown[] = []): HTTPException {
+  const body: ErrorBody = { error: { code, message, details } };
+  return new HTTPException(status, { res: Response.json(body, { status }) });
+}
+
+const orders = new Map<number, { id: number; productId: string; quantity: number }>([
+  [42, { id: 42, productId: 'p-1', quantity: 2 }],
+]);
+let nextId = 43;
+
+const app = new Hono();
+
+app.get('/api/v1/orders/:id', (c) => {
+  const order = orders.get(Number(c.req.param('id')));
+  if (!order) throw apiError(404, 'NOT_FOUND', \`找不到訂單 \${c.req.param('id')}\`);
+  return c.json(order); // 預設 200
+});
+
+app.post('/api/v1/orders', async (c) => {
+  const body = await c.req.json().catch(() => {
+    throw apiError(400, 'INVALID_JSON', 'body 不是合法的 JSON');
+  });
+  if (typeof body.productId !== 'string' || body.quantity === undefined) {
+    throw apiError(400, 'MISSING_FIELD', '缺少 productId 或 quantity', ['productId', 'quantity']);
+  }
+  if (!Number.isInteger(body.quantity) || body.quantity < 1 || body.quantity > 99) {
+    throw apiError(422, 'VALIDATION_FAILED', 'quantity 要是 1 到 99 的整數', [{ field: 'quantity', value: body.quantity }]);
+  }
+  const order = { id: nextId++, productId: body.productId, quantity: body.quantity };
+  orders.set(order.id, order);
+  c.header('Location', \`/api/v1/orders/\${order.id}\`);
+  return c.json(order, 201);
+});
+
+app.delete('/api/v1/orders/:id', (c) => {
+  orders.delete(Number(c.req.param('id')));
+  return c.body(null, 204);
+});
+
+app.get('/api/v1/boom', () => {
+  throw new Error('資料庫連線逾時（db.internal:5432）');
+});
+
+// 沒有任何路由符合
+app.notFound((c) =>
+  c.json({ error: { code: 'NOT_FOUND', message: \`沒有 \${c.req.method} \${c.req.path} 這個端點\`, details: [] } }, 404),
+);
+
+// 所有拋出來的錯誤最後都到這裡
+app.onError((err, c) => {
+  if (err instanceof HTTPException) return err.getResponse();
+  console.error(err); // 細節只寫進伺服器日誌
+  return c.json({ error: { code: 'INTERNAL_ERROR', message: '伺服器發生錯誤', details: [] } }, 500);
+});
+
+const port = Number(process.env.PORT ?? 3000);
+serve({ fetch: app.fetch, port }, (info) => {
+  console.log(\`Listening on http://localhost:\${info.port}\`);
+});
+`;
+
+/* 1-1 洋蔥動畫顯示的程式碼（M1_ROUTES_TS 的精簡版，行號給 steps 的 line 用） */
+const M1_ONION_CODE = [
+  'app.use(logger())',
+  'app.use(async (c, next) => {',
+  '  const start = performance.now()',
+  '  await next()',
+  "  c.header('X-Response-Time', ms)",
+  '})',
+  "app.use('/api/v1/orders/*', async (c, next) => {",
+  '  if (token 不對) return c.json(…, 401)',
+  '  await next()',
+  '})',
+  "app.get('/api/v1/orders', (c) => c.json(…))",
+  "app.get('/api/v1/health', (c) => c.json(…))",
+];
+
+defineLessons({
+  '1-1': {
+    goals: [
+      '用 `app.get()`、`app.post()` 把 HTTP 方法＋路徑對應到處理函式',
+      '說出 middleware 的執行順序：照登記順序進去、反過來出來',
+      '決定一個 middleware 該掛在全部路徑，還是只掛某一段',
+    ],
+    analogy: {
+      text: ['大樓的總機：訪客說「我要找 3 樓會計部」，總機看著分機表轉過去。這張分機表就是[[路由]]：方法＋路徑對到一個處理的人。', '大樓入口還有幾道關卡：先在登記簿簽到、再過保全、最後才到會計部；離開時反方向走出來，在登記簿簽退。這些關卡就是 [[middleware]]，一層包一層，像洋蔥。'],
+      limit: ['大樓保全只能放行或擋下；middleware 還能改內容，例如在回應上加標頭、把請求的資料先解析好。它也能自己直接回應，請求根本不會到會計部。'],
+    },
+    model: {
+      svg: `<svg viewBox="0 0 560 330" role="img" aria-label="路由表：請求 GET /api/v1/orders 進來，伺服器由上往下比對四條路由；第一條 GET /api/v1/health 路徑不同，第二條 GET /api/v1/orders 方法與路徑都符合，交給 listOrders 處理，後面的路由不再比對">
+        ${m1Marker('m1a1')}
+        ${m1Box(10, 10, 300, 50, 'm5', 'GET /api/v1/orders', '')}
+        ${m1Line('M160 60 V86', 'm1a1')}
+        ${[['GET', '/api/v1/health', 'health', '路徑不同'], ['GET', '/api/v1/orders', 'listOrders', '✓ 符合'], ['POST', '/api/v1/orders', 'createOrder', '不再比對'], ['GET', '/api/v1/orders/:id', 'getOrder', '不再比對']].map(([m, p, h, r], i) => {
+          const y = 90 + i * 58;
+          const isHit = i === 1;
+          const look = isHit ? 'style="fill:var(--m3)" class="stroke-ink"' : 'class="fill-surface stroke-ink"';
+          const ink = isHit ? ' class="on-color"' : '';
+          return `<rect x="10" y="${y}" width="540" height="48" ${look} stroke-width="3"/><text x="22" y="${y + 31}" font-size="18" font-weight="900" font-family="var(--font-mono)"${ink}>${m}</text><text x="80" y="${y + 31}" font-size="18" font-family="var(--font-mono)"${ink}>${p}</text><text x="330" y="${y + 31}" font-size="18" font-family="var(--font-mono)"${ink}>${h}</text><text x="540" y="${y + 31}" text-anchor="end" font-size="18" font-weight="900"${ink}>${r}</text>`;
+        }).join('')}
+      </svg>`,
+      caption: '路由照登記的順序比對，第一個「方法和路徑都符合」的處理函式回應後，後面的路由就不會執行。',
+    },
+    define: [
+      { term: '路由', en: 'routing', def: '把方法＋路徑對應到處理函式的規則。', example: "`app.get('/api/v1/orders', ...)`。" },
+      { term: 'HTTP 方法', en: 'HTTP method', def: 'GET、POST、PUT、PATCH、DELETE，說明要對資源做什麼。', example: '`POST` 建立。' },
+      { term: 'middleware', en: 'middleware', def: '包在處理函式外的一層：進去經過一次、出來再經過一次。', example: '`app.use(logger())`。' },
+    ],
+    examples: {
+      blocks: [
+        '同一個路徑配不同的[[HTTP 方法]]，就是不同的端點。下表是這本書會用到的五種方法；「重送安全」指同一個請求送兩次，結果和送一次一樣（5-1 會再講）。',
+        { type: 'table', head: ['方法', '用途', '有 body', '重送安全', '例子'], rows: [
+          ['GET', '讀取', '沒有', '是，而且不改任何東西', '`GET /api/v1/orders/42`'],
+          ['POST', '建立', '有', '否：送兩次會建兩筆', '`POST /api/v1/orders`'],
+          ['PUT', '整筆取代', '有', '是', '`PUT /api/v1/users/7/avatar`'],
+          ['PATCH', '部分更新', '有', '看寫法', '`PATCH /api/v1/orders/42`'],
+          ['DELETE', '刪除', '通常沒有', '是：刪兩次還是刪掉', '`DELETE /api/v1/orders/42`'],
+        ], caption: '方法的語意定義在 RFC 9110；2-1 會講怎麼用方法＋名詞設計整組網址。' },
+        { type: 'heading', id: 'worked', text: '完整範例：三條路由，加上三層 middleware' },
+        '情境：訂單 API 要做到三件事。每個請求都記日誌；每個回應都附上處理花了多久；`/api/v1/orders` 底下的端點要帶 token 才能用，`/api/v1/health` 不用。前兩件事和「哪個端點」無關，適合寫成 middleware，而不是在每個處理函式裡各寫一次。',
+        { type: 'code', lang: 'ts', title: 'src/routes.ts', code: M1_ROUTES_TS },
+        '`app.use(fn)` 登記一個對所有路徑生效的 middleware；`app.use(路徑, fn)` 只對那段路徑生效。middleware 拿到兩個參數：`c` 和 `next`。`await next()` 這一行把控制權交給下一層，等裡面全部做完、回應產生之後，才會回到這一行的下面繼續。token 放在環境變數 `DEMO_TOKEN`，示範用，正式的登入在第 4 模組。',
+        { type: 'widget', name: 'term', props: { shell: 'pwsh', title: '帶 token 與不帶 token 各打一次', cwd: 'C:\\Users\\you\\hello-api', steps: [
+          { cmd: 'curl.exe -i http://localhost:3000/api/v1/orders', out: 'HTTP/1.1 401 Unauthorized\ncontent-type: application/json\nx-response-time: 0.4ms\ncontent-length: 71\n\n{"error":{"code":"UNAUTHORIZED","message":"請先登入","details":[]}}', note: '沒帶 token：認證層直接回 401。請求沒到處理函式，但回應出來時仍經過計時層，所以有 `x-response-time`。' },
+          { cmd: 'curl.exe -i -H "Authorization: Bearer dev-only-token" http://localhost:3000/api/v1/orders', out: 'HTTP/1.1 200 OK\ncontent-type: application/json\nx-response-time: 0.2ms\ncontent-length: 34\n\n{"items":[{"id":42,"total":1200}]}', note: '帶對的 token（伺服器啟動時 `DEMO_TOKEN` 設成 `dev-only-token`），三層都通過，處理函式回 200。' },
+          { cmd: 'curl.exe -i -X DELETE -H "Authorization: Bearer dev-only-token" http://localhost:3000/api/v1/orders', out: 'HTTP/1.1 404 Not Found\ncontent-type: text/plain; charset=UTF-8\nx-response-time: 0.2ms\ncontent-length: 13\n\n404 Not Found', note: '路徑存在，但沒有登記 DELETE 這個方法：Hono 預設回 404。下方「深入」說明怎麼改成更精確的 405。' },
+        ] } },
+        { type: 'code', lang: 'text', title: '同一段時間，伺服器終端機的日誌（logger 印的）', code: '<-- GET /api/v1/orders\n--> GET /api/v1/orders 401 2ms\n<-- GET /api/v1/orders\n--> GET /api/v1/orders 200 1ms\n<-- DELETE /api/v1/orders\n--> DELETE /api/v1/orders 404 0ms' },
+        '每個請求都印兩行：`<--` 是請求進來時印的，`-->` 是回應出去時印的，中間夾著的就是裡面所有層的工作。這兩行的時間差，正好證明 logger 包在最外面。',
+        { type: 'heading', id: 'onion', text: '動畫：洋蔥模型' },
+        '選一種請求，按「播放」或「下一步」。左邊的點是請求所在的位置，右邊標出正在執行哪一行程式，下面是終端機會印出的日誌。比較三種請求：點走的路線哪裡不一樣？',
+        { type: 'widget', name: 'm1onion', props: {
+          title: '三層 middleware：進去、出來',
+          layers: ['① logger：記錄', '② 計時', '③ 認證'],
+          handler: '處理函式',
+          code: M1_ONION_CODE,
+          scenarios: [
+            { label: '帶 token 讀訂單', req: 'GET /api/v1/orders  Authorization: Bearer …', status: '200 OK  x-response-time: 0.2ms', steps: [
+              { at: 'in', layer: 0, line: 0, log: '<-- GET /api/v1/orders', note: '① logger 在 `next()` 之前印出 `<--`，再把請求往內交。' },
+              { at: 'in', layer: 1, line: 3, note: '② 計時層記下開始時間，執行 `await next()`，自己停在這一行等裡面做完。' },
+              { at: 'in', layer: 2, line: 8, note: '③ 認證層檢查 `Authorization`：token 正確，呼叫 `await next()`。' },
+              { at: 'h', line: 10, note: '處理函式回傳 `c.json(…)`。回應在這裡產生，接著原路往外走。' },
+              { at: 'out', layer: 2, line: 9, note: '回到 ③：`next()` 後面沒有程式，直接把回應交出去。' },
+              { at: 'out', layer: 1, line: 4, note: '回到 ②：從 `await next()` 醒來，算出耗時，寫進 `X-Response-Time` 標頭。' },
+              { at: 'out', layer: 0, line: 0, log: '--> GET /api/v1/orders 200 1ms', note: '回到 ①：logger 印出 `-->`、狀態碼和總耗時，回應離開伺服器。' },
+            ] },
+            { label: '沒帶 token', req: 'GET /api/v1/orders', status: '401 Unauthorized  x-response-time: 0.4ms', steps: [
+              { at: 'in', layer: 0, line: 0, log: '<-- GET /api/v1/orders', note: '① logger 印出 `<--`。' },
+              { at: 'in', layer: 1, line: 3, note: '② 計時層記下開始時間，`await next()`。' },
+              { at: 'in', layer: 2, line: 7, isBlocked: true, note: '③ 認證層發現沒有 token：`return c.json(…, 401)`，**沒有呼叫 `next()`**，處理函式完全不會執行。' },
+              { at: 'out', layer: 1, line: 4, note: '回應從 ③ 直接往外。② 照樣醒來，替 401 回應也加上耗時標頭。' },
+              { at: 'out', layer: 0, line: 0, log: '--> GET /api/v1/orders 401 2ms', note: '① logger 記下 401。被擋下的請求也有完整日誌，這就是 logger 要放最外層的原因。' },
+            ] },
+            { label: '健康檢查', req: 'GET /api/v1/health', status: '200 OK', skip: [2], steps: [
+              { at: 'in', layer: 0, line: 0, log: '<-- GET /api/v1/health', note: '① logger 印出 `<--`。' },
+              { at: 'in', layer: 1, line: 3, note: '② 計時層 `await next()`。' },
+              { at: 'h', line: 11, note: '③ 認證層只掛在 `/api/v1/orders/*`，這個路徑不經過它（圖上變淡），直接到處理函式。' },
+              { at: 'out', layer: 1, line: 4, note: '② 寫入耗時標頭。' },
+              { at: 'out', layer: 0, line: 0, log: '--> GET /api/v1/health 200 1ms', note: '① logger 印出 `-->`。' },
+            ] },
+          ],
+        } },
+        { type: 'svg', svg: `<svg viewBox="0 0 560 280" role="img" aria-label="三層 middleware 套用到哪些路徑：logger 與計時套用到全部三個路徑；認證只套用到 /api/v1/orders 與 /api/v1/orders/42，不套用到 /api/v1/health">
+          <text x="10" y="34" font-size="18" font-weight="900">路徑</text>
+          ${['① logger', '② 計時', '③ 認證'].map((t, j) => `<text x="${330 + j * 80}" y="34" text-anchor="middle" font-size="18" font-weight="900">${t}</text>`).join('')}
+          ${[['/api/v1/health', [1, 1, 0]], ['/api/v1/orders', [1, 1, 1]], ['/api/v1/orders/42', [1, 1, 1]]].map(([p, marks], i) => {
+            const y = 56 + i * 70;
+            return `<rect x="10" y="${y}" width="250" height="54" class="fill-surface stroke-ink" stroke-width="3"/><text x="22" y="${y + 34}" font-size="18" font-family="var(--font-mono)">${p}</text>`
+              + marks.map((on, j) => `<rect x="${298 + j * 80}" y="${y}" width="64" height="54" style="fill:var(--${on ? 'm3' : 'neutral'})" class="stroke-ink" stroke-width="3"/><text x="${330 + j * 80}" y="${y + 35}" text-anchor="middle" font-size="20" font-weight="900" class="on-color">${on ? '✓' : '—'}</text>`).join('');
+          }).join('')}
+          <text x="10" y="268" font-size="18">③ 用 <tspan font-family="var(--font-mono)">'/api/v1/orders/*'</tspan> 掛載，也包含 /api/v1/orders 本身</text>
+        </svg>`, caption: '全域的工作（日誌、計時、之後的 CORS 與安全標頭）用 `app.use(fn)`；只有某些端點需要的（登入檢查）用 `app.use(路徑, fn)`。' },
+        { type: 'heading', id: 'deep', text: '深入：順序就是規則' },
+        'Hono 的文件寫明：handler 與 middleware 都照登記的順序執行，handler 一回應就停止。所以 middleware 要寫在它要保護的路由**上面**；如果寫在下面，請求已經被前面的路由處理完，middleware 根本不會跑。同理，`app.get(\'*\', …)` 這種萬用路由寫在最前面，後面的 `/foo` 永遠輪不到，這兩件事都在本機實際試過。',
+        'middleware 只有兩條合法的出路：`await next()` 交給下一層，或 `return` 一個回應。兩件事都沒做，Hono 會丟出 `Context is not finalized. Did you forget to return a Response object or \`await next()\`?`，客戶端拿到 500。少寫 `await` 也危險：外層會在裡面還沒做完時就往下執行，計時與日誌都會算錯。',
+        { type: 'table', head: ['情況', 'Hono 預設', '更精確的做法'], rows: [
+          ['路徑存在，方法不對（DELETE 一個只有 GET、POST 的路徑）', '404 Not Found', "`app.use(methodNotAllowed({ app }))`（`hono/method-not-allowed`）→ 405，並附 `Allow: GET, HEAD, POST`"],
+          ['網址結尾多一個 `/`（`/api/v1/orders/`）', '404，視為不同路徑', '統一不加結尾斜線；或用 `hono/trailing-slash` 轉址'],
+          ['大小寫不同（`/API/v1/orders`）', '404，路徑分大小寫', '網址一律小寫 kebab-case（2-1）'],
+        ], caption: '405 那一列在本機用 Hono 4.13.23 實際跑過：`DELETE /api/v1/orders` 得到 `405`，`Allow` 標頭是 `GET, HEAD, POST`。' },
+      ],
+    },
+    mistakes: [
+      { wrong: '把 `app.use(logger())` 寫在所有 `app.get()` 的下面。', why: '路由照登記順序執行，請求先被前面的路由回應掉，後面的 middleware 永遠不會跑，日誌一行都沒有。', right: 'middleware 寫在路由上面；全域的放檔案最前面。' },
+      { wrong: 'middleware 檢查通過後忘了寫 `await next()`，也沒有 return。', why: 'Hono 找不到回應，丟出「Context is not finalized」，客戶端收到 500。', right: '每條路徑都以 `await next()` 或 `return c.json(…)` 結束；檢查不通過時 return 錯誤回應。' },
+      { wrong: '用 GET 做會改資料的事，例如 `GET /api/v1/orders/42/cancel`。', why: '瀏覽器預先載入、爬蟲、快取、重新整理都可能送出 GET，訂單就被意外取消。', right: '改資料用 POST、PATCH、DELETE；GET 只讀不改。' },
+    ],
+    practice: [
+      { level: '深入思考', type: 'reveal', q: ['你要替 API 加四個 middleware：logger、速率限制（同一個 IP 每分鐘最多 60 次，5-3）、登入檢查、請求 body 大小上限（1 MB）。請排出由外到內的順序，並說明每一個位置的理由；有沒有哪個只該掛在部分路徑？'], answer: ['logger 放最外層：被任何一層擋下的請求都要有日誌，也才能量到總耗時。', '速率限制放第二：它的工作是在花力氣處理之前就擋掉洪水；放在登入檢查後面，攻擊者用錯的 token 狂打，每次都會先跑一次登入檢查，資料庫被拖垮。', 'body 大小上限放在讀 body 的任何程式之前：超過 1 MB 立刻回 413，不讓伺服器把巨大的 body 讀進記憶體。它只需要掛在有 body 的端點（POST、PATCH、PUT），也可以掛全域。', '登入檢查放最內層、只掛在需要登入的路徑（例如 `/api/v1/orders/*`），健康檢查與登入端點本身不能掛，不然沒有人登得進去。', '結論：logger → 速率限制 → body 上限 → 登入檢查（部分路徑）→ 處理函式。順序反過來時，每一層都會替外面的人做白工。'] },
+    ],
+    keypoints: [
+      '路由把方法＋路徑對到處理函式，照登記順序比對，第一個符合的回應後就停止。',
+      'middleware 照登記順序進去、反過來出來；`await next()` 前是「進去」，後是「出來」。',
+      'middleware 寫在路由上面；全域工作用 `app.use(fn)`，只有部分端點要的用 `app.use(路徑, fn)`。',
+    ],
+    sources: ['m1-hono-routing', 'm1-hono-middleware', 'm1-hono-logger', 'm1-hono-mna', 'm0-rfc9110'],
+  },
+
+  '1-2': {
+    goals: [
+      '從網址讀出路徑參數與查詢字串',
+      '讀 JSON body，並在 JSON 壞掉時回 400 而不是讓伺服器出錯',
+      '記得讀到的值都是字串，需要數字時自己轉換並檢查',
+    ],
+    analogy: {
+      text: ['寄包裹：地址裡的「3 樓 302 室」指定送到哪一戶，這是[[路徑參數]]；包裹外面貼的「下午再送、放管理室」是附加條件，這是[[查詢字串]]；包裹裡面的東西是[[請求 body]]。', '同一個收件人可以收很多種包裹，附加條件也可以不貼。地址決定「哪一個」，條件決定「怎麼給」，內容是「給什麼」。'],
+      limit: ['郵差會核對地址存不存在；伺服器拿到的路徑參數和查詢字串只是一串文字，`?limit=abc` 也照收。值合不合理，要你的程式自己檢查（3-1）。'],
+    },
+    model: {
+      svg: `<svg viewBox="0 0 560 320" role="img" aria-label="一個請求的三種輸入：網址路徑 /api/v1/users/7/orders 裡的 7 是路徑參數 userId；問號後面的 status=paid 與 limit=5 是查詢字串；body 是放在請求最後面的 JSON">
+        <rect x="10" y="20" width="60" height="46" class="fill-surface stroke-ink" stroke-width="3"/>
+        <text x="40" y="50" text-anchor="middle" font-size="18" font-weight="900" font-family="var(--font-mono)">GET</text>
+        <rect x="78" y="20" width="177" height="46" class="fill-surface stroke-ink" stroke-width="3"/>
+        <text x="166" y="50" text-anchor="middle" font-size="18" font-family="var(--font-mono)">/api/v1/users/</text>
+        <rect x="263" y="20" width="40" height="46" style="fill:var(--m2)" class="stroke-ink" stroke-width="3"/>
+        <text x="283" y="50" text-anchor="middle" font-size="20" font-weight="900" font-family="var(--font-mono)" class="on-color">7</text>
+        <rect x="311" y="20" width="97" height="46" class="fill-surface stroke-ink" stroke-width="3"/>
+        <text x="359" y="50" text-anchor="middle" font-size="18" font-family="var(--font-mono)">/orders</text>
+        <text x="283" y="96" text-anchor="middle" font-size="18" font-weight="900">路徑參數</text>
+        <text x="283" y="120" text-anchor="middle" font-size="18" font-family="var(--font-mono)">userId = "7"</text>
+        <rect x="10" y="140" width="246" height="46" style="fill:var(--m5)" class="stroke-ink" stroke-width="3"/>
+        <text x="133" y="170" text-anchor="middle" font-size="18" font-family="var(--font-mono)" class="on-color">?status=paid&amp;limit=5</text>
+        <text x="276" y="160" font-size="18" font-weight="900">查詢字串</text>
+        <text x="276" y="184" font-size="18">篩選、排序、分頁</text>
+        <rect x="10" y="220" width="540" height="46" style="fill:var(--m3)" class="stroke-ink" stroke-width="3"/>
+        <text x="24" y="250" font-size="18" font-family="var(--font-mono)" class="on-color">{"productId":"p-1","quantity":2}</text>
+        <text x="10" y="300" font-size="18"><tspan font-weight="900">body</tspan>：POST、PUT、PATCH 才帶，放在請求最後面</text>
+      </svg>`,
+      caption: '網址決定「哪一個、什麼條件」，body 送「要寫入的資料」。前兩種在網址裡，所以會出現在日誌與瀏覽紀錄。',
+    },
+    define: [
+      { term: '路徑參數', en: 'path parameter', def: '路由路徑裡的 `:名稱`，指定哪一筆資源。', example: '`/orders/:id`。' },
+      { term: '查詢字串', en: 'query string', def: '網址 `?` 後的 `key=value`，放附加條件。', example: '`?limit=5`。' },
+      { term: '請求 body', en: 'request body', def: '請求最後面的資料內容，API 通常用 JSON。', example: '`{"quantity":2}`。' },
+    ],
+    examples: {
+      blocks: [
+        { type: 'table', head: ['輸入', '在哪裡', '適合放', 'Hono 的讀法'], rows: [
+          ['路徑參數', '網址路徑', '資源的 id：哪一筆', "`c.req.param('id')`"],
+          ['查詢字串', '網址 `?` 之後', '篩選、排序、分頁、搜尋關鍵字', "`c.req.query('limit')`、`c.req.queries('tag')`"],
+          ['請求 body', '標頭之後', '要建立或修改的資料', '`await c.req.json()`'],
+          ['標頭', '起始行之後', '格式、登入證明、追蹤用的 id', "`c.req.header('Authorization')`"],
+        ], caption: '密碼、token 不放網址：網址會留在伺服器日誌、瀏覽紀錄與代理伺服器裡。' },
+        { type: 'heading', id: 'worked', text: '完整範例：一個讀網址的端點、一個讀 body 的端點' },
+        { type: 'code', lang: 'ts', title: 'src/read.ts', code: M1_READ_TS },
+        '`c.req.query()` 在參數沒帶時回傳 `undefined`，用 `??` 給預設值。`c.req.json()` 遇到壞掉的 JSON 會丟出例外，這裡接住它、回 400，而不是讓伺服器變成 500。`body` 的型別寫成 `unknown`，提醒自己還沒檢查過，3-1 會用 zod 把它變成有型別的資料。',
+        { type: 'widget', name: 'term', props: { shell: 'zsh', title: '在 macOS 實際打一次（Windows 把 curl 換成 curl.exe）', cwd: '~/hello-api', steps: [
+          { cmd: 'curl -s "http://localhost:3000/api/v1/users/7/orders?status=paid&limit=5&tag=gift&tag=rush"', out: '{"userId":"7","typeofUserId":"string","status":"paid","limit":5,"tags":["gift","rush"]}', note: '`userId` 是字串 `"7"`，不是數字。`tag` 出現兩次，用 `queries()` 才拿得到兩個。網址有 `&` 時整個要加引號，否則 shell 會把 `&` 當成「丟到背景執行」。' },
+          { cmd: 'curl -s "http://localhost:3000/api/v1/users/7/orders"', out: '{"userId":"7","typeofUserId":"string","status":"all","limit":20,"tags":[]}', note: '沒帶查詢字串：用預設值 `all` 和 20。' },
+          { cmd: 'curl -s "http://localhost:3000/api/v1/users/7/orders?limit=abc"', out: '{"userId":"7","typeofUserId":"string","status":"all","limit":null,"tags":[]}', note: '`Number("abc")` 是 `NaN`，JSON 沒有 NaN，於是變成 `null`。程式沒有報錯，但結果是錯的：這就是 3-1 要做驗證的原因。' },
+          { cmd: 'curl -s "http://localhost:3000/api/v1/users/%E5%B0%8F%E6%98%8E/orders?status=%E5%B7%B2%E4%BB%98%E6%AC%BE"', out: '{"userId":"小明","typeofUserId":"string","status":"已付款","limit":20,"tags":[]}', note: '中文在網址裡會被百分比編碼；Hono 讀取時自動解碼。' },
+          { cmd: "curl -s -X POST -H 'Content-Type: application/json' -d '{\"productId\":\"p-1\",' http://localhost:3000/api/v1/orders", out: '{"error":{"code":"INVALID_JSON","message":"body 不是合法的 JSON","details":[]}}', note: 'JSON 少了結尾：接住例外，回 400 和統一的錯誤格式。' },
+          { cmd: "curl -s -X POST -d 'productId=p-1' http://localhost:3000/api/v1/orders", out: '{"error":{"code":"UNSUPPORTED_MEDIA_TYPE","message":"body 要是 JSON","details":[]}}', note: '`-d` 沒有指定 `Content-Type` 時，curl 會送成表單格式。端點只收 JSON，回 415。' },
+        ] } },
+        '下面的拆解器用的規則和 Hono 預設相同：分大小寫、結尾斜線要一致、空的路徑參數不算符合。改網址看看：把 `7` 換成中文、刪掉 `limit`、在結尾多加一個 `/`。',
+        { type: 'widget', name: 'm1url', props: {
+          pattern: '/api/v1/users/:userId/orders',
+          numberKeys: ['limit'],
+          samples: [
+            '/api/v1/users/7/orders?status=paid&limit=5&tag=gift&tag=rush',
+            '/api/v1/users/7/orders?limit=abc',
+            '/api/v1/users/%E5%B0%8F%E6%98%8E/orders?q=1+2',
+            '/api/v1/users/7/orders/',
+            '/API/v1/users/7/orders',
+          ],
+        } },
+        { type: 'heading', id: 'deep', text: '深入：全部都是字串，以及幾個邊界' },
+        '網址本身只是文字，所以路徑參數和查詢字串讀出來一定是字串；body 是 JSON 才有數字和布林。`Number()` 很寬鬆：`Number("")` 是 0、`Number("5.5")` 是 5.5、`Number("1e3")` 是 1000，全都不會報錯。要的是「1 到 100 的整數」，就要明確檢查，不能只轉型，這是 3-1 用 zod 處理的事。',
+        { type: 'svg', svg: `<svg viewBox="0 0 560 330" role="img" aria-label="Number 轉換 limit 參數的五個例子：字串 5 變成 5，可以用；abc 變成 NaN，放進 JSON 變 null；空字串變成 0；5.5 變成 5.5，不是整數；1e3 變成 1000，超過上限 100。只有第一個是想要的結果">
+          ${m1Marker('m1a3')}
+          <text x="10" y="26" font-size="18" font-weight="900">?limit= 的值</text>
+          <text x="210" y="26" font-size="18" font-weight="900">Number() 之後</text>
+          <text x="400" y="26" font-size="18" font-weight="900">能直接用嗎</text>
+          ${[['"5"', '5', '✓ 可以', 'm3'], ['"abc"', 'NaN', '✗ 變成 null', 'm7'], ['""', '0', '✗ 不是想要的', 'm7'], ['"5.5"', '5.5', '✗ 不是整數', 'm7'], ['"1e3"', '1000', '✗ 超過上限', 'm7']].map(([raw, num, ok, c], i) => {
+            const y = 40 + i * 56;
+            return `<rect x="10" y="${y}" width="150" height="44" class="fill-surface stroke-ink" stroke-width="3"/><text x="85" y="${y + 29}" text-anchor="middle" font-size="18" font-family="var(--font-mono)">${raw}</text>`
+              + m1Line(`M160 ${y + 22} H208`, 'm1a3')
+              + `<rect x="210" y="${y}" width="150" height="44" class="fill-surface stroke-ink" stroke-width="3"/><text x="285" y="${y + 29}" text-anchor="middle" font-size="18" font-family="var(--font-mono)">${num}</text>`
+              + `<rect x="380" y="${y}" width="170" height="44" style="fill:var(--${c})" class="stroke-ink" stroke-width="3"/><text x="465" y="${y + 29}" text-anchor="middle" font-size="18" font-weight="900" class="on-color">${ok}</text>`;
+          }).join('')}
+        </svg>`, caption: '五個輸入只有一個是想要的結果，而 `Number()` 一次也沒有報錯。轉型之後一定要再檢查「是不是整數、在不在範圍內」。' },
+        '查詢字串裡的 `+` 會被讀成空格（`?q=1+2` 得到 `"1 2"`），要送真正的加號得寫成 `%2B`。同一個 key 出現多次時，`query()` 只拿第一個、`queries()` 拿全部；設計 API 時要決定接受哪一種，並寫進文件（6-2）。',
+        { type: 'table', head: ['邊界', '會發生什麼', '做法'], rows: [
+          ['body 很大（幾百 MB）', '伺服器把它整個讀進記憶體', "用 `hono/body-limit`：`bodyLimit({ maxSize: 1024 * 1024 })`，超過回 413（本機實測）"],
+          ['GET 帶 body', 'RFC 9110 沒有定義它的意思，代理伺服器可能丟掉', '查詢條件放查詢字串；條件太複雜就改用 `POST /api/v1/orders/search`'],
+          ['網址太長', '不同伺服器與代理有不同上限，超過會被拒絕', '大量 id 清單改放 body'],
+          ['同一個 body 讀兩次', 'Hono 會快取，第二次 `c.req.json()` 拿到相同內容（本機實測）', '還是建議讀一次就存成變數'],
+        ] },
+      ],
+    },
+    mistakes: [
+      { wrong: "`const id = c.req.param('id'); if (id === 42) …`", why: '路徑參數永遠是字串，`"42" === 42` 是 false，條件永遠不成立，也不會報錯。', right: "先轉換再比較：`const id = Number(c.req.param('id'))`，並檢查是不是整數（3-1 用 zod）。" },
+      { wrong: '直接 `const body = await c.req.json()`，沒有處理例外。', why: '有人送壞掉的 JSON，例外往外丟，客戶端拿到 500，看起來像伺服器壞了。', right: '接住解析錯誤回 400 `INVALID_JSON`；或統一在 `onError` 處理（1-3）。' },
+      { wrong: '把 token 或密碼放在查詢字串：`/api/v1/orders?token=abc123`。', why: '網址會被寫進伺服器日誌、瀏覽紀錄、代理伺服器的紀錄，等於公開了。', right: '用 `Authorization` 標頭傳 token（4-2）；敏感資料放 body，並走 HTTPS。' },
+    ],
+    practice: [
+      { level: '深入思考', type: 'reveal', q: ['你要做「搜尋訂單」：可以依中文關鍵字、多個標籤、日期區間篩選，結果分頁。有人主張全部用 `GET /api/v1/orders?q=…&tag=…&from=…&to=…`，有人主張用 `POST /api/v1/orders/search` 把條件放 body。請從可分享、快取、日誌與隱私、長度上限四個角度比較，做出選擇。'], answer: ['可分享：GET 的網址可以收藏、貼給同事，打開就是同一份結果；POST 的條件在 body 裡，網址無法重現。', '快取：GET 可以被瀏覽器與 CDN 快取，POST 預設不會。搜尋結果常變動，快取效益不一定大，但分頁翻來翻去時有幫助。', '日誌與隱私：查詢字串會進伺服器日誌與瀏覽紀錄。訂單關鍵字可能是客戶姓名或電話，這是個資；用 GET 就要在日誌中遮蔽 `q`（7-2），用 POST 則天然不進網址。', '長度：標籤只有幾個時 GET 沒問題；如果要支援「貼上 500 個訂單編號一次查」，網址會超過上限，必須用 body。', '選擇：一般的篩選用 GET，日誌中遮蔽敏感參數；只有條件龐大或高度敏感時，才另開 POST 搜尋端點。兩者可以並存。'] },
+    ],
+    keypoints: [
+      '路徑參數指定哪一筆、查詢字串放條件、body 放要寫入的資料，標頭放格式與登入證明。',
+      '路徑參數和查詢字串讀出來都是字串；`Number("abc")` 不會報錯，只會變成 NaN，要自己檢查。',
+      '解析 body 要接住壞掉的 JSON 回 400，並限制 body 大小；敏感資料不放網址。',
+    ],
+    sources: ['m1-hono-request', 'm1-hono-bodylimit', 'm1-rfc3986', 'm0-rfc9110'],
+  },
+
+  '1-3': {
+    goals: [
+      '依情況選對狀態碼：200、201、204、400、404、422、500',
+      '用 `notFound`、`onError`、`HTTPException` 讓所有錯誤都是同一個格式',
+      '500 時只回固定訊息，細節寫進伺服器日誌',
+    ],
+    analogy: {
+      text: ['銀行櫃台的回覆有固定幾種：辦好了給你收據；表格填錯，退回來並圈出哪一欄；系統當機，只說「系統暫時無法處理，請稍後再來」。', '不管哪一種，都用同一種格式的回條：上面印著代碼、一句說明、需要補正的欄位。客人拿到就知道下一步。'],
+      limit: ['櫃台人員會看狀況再解釋一次；API 的呼叫方大多是程式，只會照 `code` 欄位判斷。所以 `code` 一旦公開，就不能隨便改名（2-3 的向後相容）。'],
+    },
+    model: {
+      svg: `<svg viewBox="0 0 560 470" role="img" aria-label="選狀態碼的判斷順序：沒有符合的路由回 404；body 不是合法 JSON 回 400；缺必要欄位回 400；值不符規則回 422；找不到那筆資料回 404；程式丟出例外回 500；全部通過就回 201、200 或 204">
+        ${m1Marker('m1a2')}
+        ${[['有符合的路由？', '404', 'NOT_FOUND', 'm2', '否'], ['body 是合法 JSON？', '400', 'INVALID_JSON', 'm2', '否'], ['必要欄位都有？', '400', 'MISSING_FIELD', 'm2', '否'], ['值符合規則？', '422', 'VALIDATION_FAILED', 'm2', '否'], ['找得到那筆資料？', '404', 'NOT_FOUND', 'm2', '否'], ['處理時沒出例外？', '500', 'INTERNAL_ERROR', 'm7', '否']].map(([q, code, name, c, no], i) => {
+          const y = 10 + i * 66;
+          return m1Box(10, y, 260, 52, '', q, '') + m1Box(340, y, 210, 52, c, code, name, true)
+            + m1Line(`M270 ${y + 26} H338`, 'm1a2') + `<text x="304" y="${y + 18}" text-anchor="middle" font-size="18">${no}</text>`
+            + m1Line(`M140 ${y + 52} V${y + 64}`, 'm1a2');
+        }).join('')}
+        ${m1Box(10, 406, 260, 56, 'm3', '成功', '201／200／204')}
+      </svg>`,
+      caption: '由上往下，第一個不通過的關卡決定狀態碼。4xx 的 `details` 告訴呼叫方要改哪裡；500 不給細節。',
+    },
+    define: [
+      { term: 'HTTP 狀態碼', en: 'HTTP status code', def: '回應第一行的三位數字，第一位數代表大類。', example: '`422`：值不符規則。' },
+    ],
+    examples: {
+      blocks: [
+        '這本書所有錯誤回應都用同一個形狀：`{ "error": { "code", "message", "details" } }`。`code` 是給程式判斷的固定字串，`message` 給人看，`details` 放哪些欄位出錯。成功的回應則依動作選狀態碼。',
+        { type: 'table', head: ['情況', '狀態碼', 'body', '補充'], rows: [
+          ['讀取成功', '200 OK', '資料本身', '`c.json(data)` 預設就是 200'],
+          ['建立成功', '201 Created', '建好的資源', '加 `Location` 標頭指向新資源'],
+          ['刪除成功', '204 No Content', '沒有', '`c.body(null, 204)`'],
+          ['JSON 壞掉、缺必要欄位', '400 Bad Request', '錯誤格式', '`details` 列出缺哪些欄位'],
+          ['欄位齊全但值不對', '422 Unprocessable Content', '錯誤格式', '例如數量 0、Email 格式錯'],
+          ['路徑不存在、資料不存在', '404 Not Found', '錯誤格式', '`notFound` 處理前者，程式自己丟後者'],
+          ['和現況衝突', '409 Conflict', '錯誤格式', '重複建立、庫存不足（3-3）'],
+          ['伺服器出錯', '500 Internal Server Error', '固定的錯誤格式', '不放例外訊息與堆疊'],
+        ], caption: '401、403 留到第 4 模組；429 留到 5-3。' },
+        { type: 'heading', id: 'worked', text: '完整範例：一個函式產生錯誤，一個地方處理錯誤' },
+        { type: 'code', lang: 'ts', title: 'src/respond.ts', code: M1_RESPOND_TS },
+        '三個角色分工：`apiError()` 產生統一格式的 `HTTPException`，在任何地方 `throw` 它；`app.notFound()` 處理「沒有任何路由符合」；`app.onError()` 是最後一道網，認得 `HTTPException` 就照它的內容回應，不認得的（程式 bug、資料庫斷線）一律變成 500，細節只用 `console.error` 寫進伺服器日誌。',
+        '用 `throw` 而不是 `return` 的好處：檢查可以寫在別的函式裡，深層的程式發現錯誤直接丟出來，不用一層一層把錯誤 return 回去。處理函式只寫「成功的路線」，讀起來短很多。',
+        '下面的請求都打同一個「建立訂單」端點。每一種請求，看它在哪一站被擋下、拿到什麼。回應內容是本機實際跑出來的。',
+        { type: 'widget', name: 'reqflow', props: {
+          title: '建立訂單：每一種錯誤都是同一個格式',
+          stations: ['路由：`POST /api/v1/orders`', '解析 JSON', '必要欄位：`productId`、`quantity`', '值的規則：數量是 1–99 的整數', '寫入並回應'],
+          requests: [
+            { label: '正常', req: 'POST /api/v1/orders  {"productId":"p-2","quantity":3}', stopAt: null, status: '201 Created  location: /api/v1/orders/43', body: '{"id":43,"productId":"p-2","quantity":3}' },
+            { label: 'JSON 壞掉', req: 'POST /api/v1/orders  {"productId":"p-2"', stopAt: 1, status: '400 Bad Request', body: '{"error":{"code":"INVALID_JSON","message":"body 不是合法的 JSON","details":[]}}', notes: ['', '少了結尾的 `}`，`c.req.json()` 丟出例外，被轉成 400。'] },
+            { label: '少欄位', req: 'POST /api/v1/orders  {"productId":"p-2"}', stopAt: 2, status: '400 Bad Request', body: '{"error":{"code":"MISSING_FIELD","message":"缺少 productId 或 quantity","details":["productId","quantity"]}}', notes: ['', '', '沒有 `quantity`。'] },
+            { label: '數量 0', req: 'POST /api/v1/orders  {"productId":"p-2","quantity":0}', stopAt: 3, status: '422 Unprocessable Entity', body: '{"error":{"code":"VALIDATION_FAILED","message":"quantity 要是 1 到 99 的整數","details":[{"field":"quantity","value":0}]}}', notes: ['', '', '', '欄位都在，但 0 不在 1–99 之間：422。Node 印出的是 RFC 9110 之前的舊名稱 Unprocessable Entity，代碼一樣。'] },
+            { label: '資料庫逾時', req: 'POST /api/v1/orders  {"productId":"p-2","quantity":3}', stopAt: 4, status: '500 Internal Server Error', body: '{"error":{"code":"INTERNAL_ERROR","message":"伺服器發生錯誤","details":[]}}', notes: ['', '', '', '', '模擬寫入時資料庫逾時（本機用 `/api/v1/boom` 觸發）。客戶端只看到固定訊息。'] },
+          ],
+        } },
+        { type: 'widget', name: 'term', props: { shell: 'pwsh', title: '其他三種回應', cwd: 'C:\\Users\\you\\hello-api', steps: [
+          { cmd: 'curl.exe -i http://localhost:3000/api/v1/orders/999', out: 'HTTP/1.1 404 Not Found\ncontent-type: application/json\nTransfer-Encoding: chunked\n\n{"error":{"code":"NOT_FOUND","message":"找不到訂單 999","details":[]}}', note: '路由符合，但資料不存在：處理函式自己丟 404。' },
+          { cmd: 'curl.exe -i http://localhost:3000/api/v1/ordersx', out: 'HTTP/1.1 404 Not Found\nContent-Type: application/json\nContent-Length: 95\n\n{"error":{"code":"NOT_FOUND","message":"沒有 GET /api/v1/ordersx 這個端點","details":[]}}', note: '沒有任何路由符合：交給 `notFound`，不再是 0-2 看到的純文字 404。' },
+          { cmd: 'curl.exe -i -X DELETE http://localhost:3000/api/v1/orders/43', out: 'HTTP/1.1 204 No Content\nDate: Fri, 04 Dec 2026 11:04:57 GMT', note: '204 沒有 body，也沒有 `Content-Type`。' },
+        ] } },
+        { type: 'svg', svg: `<svg viewBox="0 0 560 300" role="img" aria-label="500 錯誤的兩份紀錄：回給客戶端的只有 INTERNAL_ERROR 與「伺服器發生錯誤」；寫進伺服器日誌的有完整的錯誤訊息、內部主機名稱 db.internal:5432 與檔案位置">
+          <rect x="10" y="10" width="260" height="280" class="fill-surface stroke-ink" stroke-width="3"/>
+          <rect x="10" y="10" width="260" height="40" style="fill:var(--m3)" class="stroke-ink" stroke-width="3"/>
+          <text x="140" y="37" text-anchor="middle" font-size="19" font-weight="900" class="on-color">回給客戶端</text>
+          ${['HTTP/1.1 500', 'code:', '"INTERNAL_ERROR"', 'message:', '"伺服器發生錯誤"'].map((t, i) => `<text x="24" y="${86 + i * 34}" font-size="18" font-family="var(--font-mono)">${t}</text>`).join('')}
+          <rect x="290" y="10" width="260" height="280" class="fill-surface stroke-ink" stroke-width="3"/>
+          <rect x="290" y="10" width="260" height="40" style="fill:var(--m7)" class="stroke-ink" stroke-width="3"/>
+          <text x="420" y="37" text-anchor="middle" font-size="19" font-weight="900" class="on-color">寫進伺服器日誌</text>
+          ${['Error: 資料庫連線逾時', '（db.internal:5432）', 'at respond.ts:49:9', 'at hono-base.js:275', '…完整堆疊'].map((t, i) => `<text x="304" y="${86 + i * 34}" font-size="18" font-family="var(--font-mono)">${t}</text>`).join('')}
+        </svg>`, caption: '右邊的內容對除錯很重要，對攻擊者也很有用：內部主機名、檔案路徑、套件版本都不該出現在回應裡。' },
+        { type: 'heading', id: 'deep', text: '深入：400 還是 422，以及現成的標準格式' },
+        '400 和 422 的界線各家 API 不一致。這本書的規則：請求「讀不懂」（JSON 壞掉、缺欄位、型別錯）回 400；「讀得懂但不接受」（數量超出範圍、Email 格式錯）回 422。重點不在選哪一個，而在整個 API 一致，並寫進文件（6-2）；呼叫方真正依賴的是 `code`。',
+        'RFC 9457 定義了一種標準錯誤格式 Problem Details，`Content-Type` 是 `application/problem+json`，欄位有 `type`、`title`、`status`、`detail`。好處是通用工具認得它；代價是欄位名稱和本書的 `error.code` 不同。新專案可以直接採用它，已經有呼叫方的 API 則維持原格式，不要中途更換。',
+        'Hono 文件提醒一個細節：`HTTPException.getResponse()` 不知道 context，所以先前用 `c.header()` 設定的標頭（例如 1-1 的 `X-Response-Time`）不會出現在它產生的回應裡，需要的話要自己複製過去。另外，500 的訊息永遠固定，真正的原因靠日誌裡的 request id 對照（7-2），這也是 OWASP 錯誤處理指南的建議。',
+      ],
+    },
+    mistakes: [
+      { wrong: '每個端點各自回錯誤：這個回 `{ "message": "…" }`，那個回 `{ "error": "…" }`，404 還是純文字。', why: '前端要為每個端點寫不同的錯誤處理，漏一個就會在畫面上顯示 `undefined`。', right: '一個 `apiError()` 產生錯誤，`notFound` 與 `onError` 統一出口，所有錯誤都是 `{ error: { code, message, details } }`。' },
+      { wrong: "`app.onError((err, c) => c.json({ message: err.message, stack: err.stack }, 500))`", why: '內部主機名、SQL、檔案路徑、套件版本直接送給任何人，等於替攻擊者畫地圖。', right: '回固定的 `INTERNAL_ERROR` 訊息，細節用 `console.error` 寫進日誌；之後改成結構化日誌（7-2）。' },
+      { wrong: '建立成功回 `200` 沒有 `Location`；刪除成功回 `200` 加一個空物件 `{}`。', why: '呼叫方分不清「建立了新的」和「讀到舊的」，也不知道新資源在哪個網址。', right: '建立回 `201` 並加 `Location`；刪除回 `204` 不帶 body。' },
+    ],
+    practice: [
+      { level: '深入思考', type: 'reveal', q: ['`PATCH /api/v1/orders/:id` 讓使用者修改訂單數量。請列出所有可能失敗的情況，各給狀態碼與 `code`，並回答：訂單存在但屬於別人時，應該回 403 還是 404？'], answer: ['依檢查順序：未登入 401 `UNAUTHORIZED`（4-1）；`:id` 不是整數 400 `INVALID_ID`；JSON 壞掉 400 `INVALID_JSON`；沒有 `quantity` 400 `MISSING_FIELD`；數量超出 1–99 回 422 `VALIDATION_FAILED`；訂單不存在 404 `NOT_FOUND`；訂單已出貨不能改 409 `ORDER_ALREADY_SHIPPED`（狀態衝突，不是輸入錯）；資料庫出錯 500 `INTERNAL_ERROR`。', '別人的訂單：回 403 等於承認「訂單 43 存在，只是不是你的」，攻擊者可以逐一試編號，找出哪些訂單存在、大概有多少筆。回 404 則和「不存在」無法分辨。', '結論：資源的存在本身就是敏感資訊時（訂單、病歷、私人檔案），回 404；存在與否本來就公開時（例如公開的文章，只是你不能編輯），回 403 讓使用者知道是權限問題。4-3 會實際寫出這個檢查。'] },
+    ],
+    keypoints: [
+      '成功時 GET 回 200、建立回 201 加 `Location`、刪除回 204；讀不懂回 400，讀得懂但不接受回 422。',
+      '所有錯誤都用 `{ error: { code, message, details } }`：`apiError()` 丟錯，`notFound` 與 `onError` 統一出口。',
+      '500 只回固定訊息，細節寫進伺服器日誌；`code` 公開後就不要改名。',
+    ],
+    sources: ['m1-hono-exception', 'm1-hono-app', 'm0-rfc9110', 'm1-rfc9457', 'm1-owasp-error', 'm0-mdn-status'],
+  },
+});
+</script>

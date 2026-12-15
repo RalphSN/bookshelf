@@ -1,0 +1,366 @@
+<script>
+/* ==========================================================================
+   模組 1：image 與 container
+   ========================================================================== */
+defineTerms({
+  'image': { en: 'container image', def: '唯讀的打包成品：檔案系統（程式、函式庫、設定檔）加上「啟動時要執行什麼」的說明，由好幾層疊起來。同一個 image 可以跑出很多個容器。', example: '`nginx:1.30`、`node:22-alpine`', lesson: '1-1' },
+  'container': { en: 'container', def: '由 image 跑起來的實體：在 image 的唯讀層上加一層可寫層，再啟動裡面的主程式。中文常直接叫「容器」。', example: '`docker run nginx:1.30` 產生一個 container。', lesson: '1-1' },
+  'registry': { en: 'registry', def: '存放與分發 image 的伺服器，像 image 的倉庫。`docker pull` 從這裡下載，`docker push` 上傳到這裡。', example: 'Docker Hub（預設）、GitHub Container Registry（ghcr.io）。', lesson: '1-1' },
+  'tag': { en: 'tag', def: 'image 名稱冒號後面的標籤，通常代表版本。tag 可以被移到新的 image 上，所以同一個 tag 不保證永遠是同一份內容。', example: '`nginx:1.30` 的 `1.30`；省略時是 `latest`。', lesson: '1-1' },
+  'docker run': { en: 'docker run', def: '用一個 image 建立並啟動新容器的指令；等於 `docker create` 加 `docker start`，本機沒有該 image 時會先 pull。', example: '`docker run -d -p 8080:80 nginx:1.30`', lesson: '1-2' },
+  '埠對應': { en: 'port publishing, port mapping', def: '把主機的某個埠轉到容器的某個埠，外面的請求才進得了容器。用 `-p 主機埠:容器埠` 設定。', example: '`-p 8080:80`：連主機的 8080，會轉到容器的 80。', lesson: '1-2' },
+  'docker exec': { en: 'docker exec', def: '在一個執行中的容器裡，另外執行一個指令，常用來開 shell 進去查問題。容器重啟後這個指令不會跟著重跑。', example: '`docker exec -it web sh`', lesson: '1-3' },
+  'prune': { en: 'prune', def: 'Docker 的清理指令家族：刪除「沒在用」的容器、image、網路、volume 或建置快取。各指令刪的範圍不同，沒有試跑選項。', example: '`docker container prune`', lesson: '1-3' },
+});
+
+defineSources({
+  'm1-overview': { title: 'Docker Docs：What is an image?', url: 'https://docs.docker.com/get-started/docker-concepts/the-basics/what-is-an-image/' },
+  'm1-registry': { title: 'Docker Docs：What is a registry?', url: 'https://docs.docker.com/get-started/docker-concepts/the-basics/what-is-a-registry/' },
+  'm1-storage': { title: 'Docker Docs：Storage drivers（image 層與容器可寫層）', url: 'https://docs.docker.com/engine/storage/drivers/' },
+  'm1-restart': { title: 'Docker Docs：Start containers automatically（重啟策略）', url: 'https://docs.docker.com/engine/containers/start-containers-automatically/' },
+  'm1-ps': { title: 'Docker Docs：docker container ls（狀態：created、restarting、running、removing、paused、exited、dead）', url: 'https://docs.docker.com/reference/cli/docker/container/ls/' },
+  'm1-pull-limits': { title: 'Docker Docs：Docker Hub pull usage and limits', url: 'https://docs.docker.com/docker-hub/usage/pulls/' },
+  'm1-pricing': { title: 'Docker：Pricing（各方案 Docker Hub 拉取額度）', url: 'https://www.docker.com/pricing/' },
+  'm1-ghcr': { title: 'GitHub Docs：Working with the Container registry（ghcr.io）', url: 'https://docs.github.com/en/packages/working-with-a-github-packages-registry/working-with-the-container-registry' },
+  'm1-nginx': { title: 'Docker Hub：nginx 官方 image（tag 列表）', url: 'https://hub.docker.com/_/nginx' },
+  'm1-run': { title: 'Docker Docs：docker container run（-d、-p、-e、--env-file、--name、--rm、--restart）', url: 'https://docs.docker.com/reference/cli/docker/container/run/' },
+  'm1-publish': { title: 'Docker Docs：Port publishing and mapping（預設綁定所有網卡）', url: 'https://docs.docker.com/engine/network/port-publishing/' },
+  'm1-logs': { title: 'Docker Docs：docker container logs', url: 'https://docs.docker.com/reference/cli/docker/container/logs/' },
+  'm1-logging': { title: 'Docker Docs：Configure logging drivers（預設 json-file、不輪替）', url: 'https://docs.docker.com/engine/logging/configure/' },
+  'm1-exec': { title: 'Docker Docs：docker container exec', url: 'https://docs.docker.com/reference/cli/docker/container/exec/' },
+  'm1-prune': { title: 'Docker Docs：Prune unused Docker objects', url: 'https://docs.docker.com/engine/manage-resources/pruning/' },
+  'm1-system-prune': { title: 'Docker Docs：docker system prune', url: 'https://docs.docker.com/reference/cli/docker/system/prune/' },
+  'm1-volume-prune': { title: 'Docker Docs：docker volume prune（預設只刪匿名 volume）', url: 'https://docs.docker.com/reference/cli/docker/volume/prune/' },
+});
+
+defineLessons({
+  '1-1': {
+    goals: [
+      '分清楚 image 和 container：一個是唯讀的成品，一個是跑起來的實體',
+      '讀懂 image 名稱的每一段：registry、名稱、tag',
+      '說出容器從建立到刪除會經過哪些狀態，以及重啟策略怎麼把它拉回來',
+    ],
+    analogy: {
+      text: [
+        '[[image]] 像餅乾模具，[[container]] 像用模具壓出來的餅乾。同一個模具可以壓出一百塊餅乾，你咬了其中一塊，模具和其他餅乾都不受影響。',
+        '模具放在烘焙材料行（[[registry]]）的架上，貨架標籤寫著尺寸和款式（[[tag]]）。你買回家（pull）、壓出餅乾（run），吃完丟掉（rm），模具還在。',
+      ],
+      limit: ['餅乾壓好就和模具無關了；容器卻一直「站在」image 上，共用 image 的唯讀層，只在上面加一層薄薄的可寫層。所以有容器在用的 image 刪不掉。'],
+    },
+    model: {
+      svg: `<svg viewBox="0 0 560 300" role="img" aria-label="一個 image 由三層唯讀層組成；三個容器都共用這三層，各自在最上面加一層自己的可寫層">
+        <text x="10" y="26" font-size="18" font-weight="900">一個 image，三個容器</text>
+        ${m0Box(10, 50, 170, 44, 'm1', '可寫層 A', '')}${m0Box(195, 50, 170, 44, 'm1', '可寫層 B', '')}${m0Box(380, 50, 170, 44, 'm1', '可寫層 C', '')}
+        <rect x="10" y="110" width="540" height="170" style="fill:var(--m5)" class="stroke-ink" stroke-width="3"/>
+        <text x="280" y="140" text-anchor="middle" font-size="18" font-weight="900" class="on-color">image：nginx:1.30（唯讀，三個容器共用）</text>
+        ${m0Box(30, 156, 500, 34, '', '第 3 層：設定檔', '')}
+        ${m0Box(30, 196, 500, 34, '', '第 2 層：nginx 程式', '')}
+        ${m0Box(30, 236, 500, 34, '', '第 1 層：基底系統（Debian）', '')}
+      </svg>`,
+      caption: '容器的改動只寫進自己那層可寫層；刪掉容器，可寫層就消失，image 不受影響。圖中的層數與內容為示意。',
+    },
+    define: [
+      { term: 'image', en: 'container image', def: '唯讀的打包成品，由多層檔案系統加上啟動設定組成。', example: '`nginx:1.30`' },
+      { term: 'container', en: 'container', def: 'image 加上一層可寫層、啟動主程式後的實體。', example: '`docker run` 產生的那個東西。' },
+      { term: 'registry', en: 'registry', def: '存放與分發 image 的伺服器。', example: 'Docker Hub、ghcr.io。' },
+    ],
+    examples: {
+      blocks: [
+        { type: 'heading', id: 'worked', text: '完整範例：一個 image，跑兩個容器' },
+        '情境：你要在筆電上試網頁伺服器 nginx。先從 Docker Hub 拉 image，再用它跑兩個容器，確認兩個容器互不影響。',
+        { type: 'code', lang: 'bash', title: '拉 image、看清單（Windows PowerShell 與 macOS zsh 相同）', code: 'docker pull nginx:1.30\ndocker image ls nginx' },
+        { type: 'code', lang: 'bash', title: '同一個 image 跑兩個容器，在其中一個裡面改檔案', code: 'docker run -d --name web-a nginx:1.30\ndocker run -d --name web-b nginx:1.30\n\n# 只在 web-a 裡建一個檔案\ndocker exec web-a sh -c "echo hi > /tmp/note.txt"\n\ndocker exec web-a cat /tmp/note.txt   # 印出 hi\ndocker exec web-b cat /tmp/note.txt   # 找不到檔案' },
+        '`web-a` 的改動寫在它自己的可寫層，`web-b` 看不到；image 本身完全沒變。這就是「模具不受影響」。',
+        { type: 'code', lang: 'bash', title: '刪掉容器，改動跟著消失', code: 'docker rm -f web-a web-b\ndocker run -d --name web-a nginx:1.30\ndocker exec web-a cat /tmp/note.txt   # 新容器裡沒有這個檔案' },
+        { type: 'unverified', body: ['依 Docker 官方文件撰寫，未實跑。`nginx:1.30` 是查證日（2026-12-05）Docker Hub 上 nginx 的 stable 系列 tag；mainline 系列是 1.31。'] },
+        '結論很重要：**容器裡的改動是暫時的**。要保留的資料放在 volume（3-1），要固定的改動寫進 Dockerfile 重建 image（第 2 模組）。',
+        { type: 'heading', id: 'name', text: '讀懂 image 名稱' },
+        { type: 'svg', svg: `<svg viewBox="0 0 560 210" role="img" aria-label="image 名稱拆解：ghcr.io 是 registry，octo/report 是名稱，冒號後的 1.4.2 是 tag；省略 registry 時預設是 Docker Hub，省略 tag 時預設是 latest">
+          ${m0Box(10, 30, 150, 60, 'm2', 'ghcr.io', '')}
+          ${m0Box(175, 30, 200, 60, 'm5', 'octo/report', '')}
+          ${m0Box(390, 30, 160, 60, 'm0', ':1.4.2', '')}
+          <text x="85" y="122" text-anchor="middle" font-size="18" font-weight="900">registry</text>
+          <text x="275" y="122" text-anchor="middle" font-size="18" font-weight="900">名稱</text>
+          <text x="470" y="122" text-anchor="middle" font-size="18" font-weight="900">tag</text>
+          <text x="85" y="150" text-anchor="middle" font-size="18">省略＝Docker Hub</text>
+          <text x="275" y="150" text-anchor="middle" font-size="18">帳號／專案</text>
+          <text x="470" y="150" text-anchor="middle" font-size="18">省略＝latest</text>
+          <text x="280" y="192" text-anchor="middle" font-size="18">nginx:1.30 其實是 docker.io/library/nginx:1.30</text>
+        </svg>`, caption: 'Docker Hub 官方 image（nginx、node、postgres）沒有帳號那段，完整名稱在 `library/` 底下。' },
+        { type: 'table', head: ['寫法', '意思', '適合'], rows: [
+          ['`nginx`', '等於 `nginx:latest`，指向「目前最新」', '只適合隨手試；明天可能就是別的版本'],
+          ['`nginx:1.30`', '1.30 系列的最新修正版', '開發、一般部署；會自動拿到修正版'],
+          ['`nginx:1.30.8`', '精確的版本號', '要可重現的部署'],
+          ['`nginx@sha256:…`', '內容的雜湊值（digest），一個字都不會變', '最嚴格：CI、正式環境鎖定'],
+        ], caption: 'tag 可以被維護者移到新的 image 上；只有 digest 保證內容永遠相同。' },
+        { type: 'heading', id: 'lifecycle', text: '容器的一生：狀態與重啟策略' },
+        '容器活多久，取決於它的主程式活多久：主程式結束，容器就進入 exited。下面的動畫選一個情境和重啟策略（`--restart`），按播放或用左右方向鍵逐步看。',
+        { type: 'widget', name: 'm1life', props: {} },
+        { type: 'table', head: ['重啟策略', '程式當掉', '正常結束', '手動 stop 後 Docker 重啟'], rows: [
+          ['`no`（預設）', '停著', '停著', '停著'],
+          ['`on-failure`', '拉起來', '停著', '停著'],
+          ['`always`', '拉起來', '拉起來', '拉起來'],
+          ['`unless-stopped`', '拉起來', '拉起來', '停著'],
+        ], caption: '依官方文件整理。重啟策略要在容器成功跑滿 10 秒後才生效；手動 stop 時一律先不動作。第 4 模組（4-2）會搭配健康檢查細講。' },
+        { type: 'heading', id: 'registry', text: 'registry：image 從哪裡來' },
+        '`docker pull` 和 `docker run` 遇到本機沒有的 image，會去 registry 下載。預設是 Docker Hub；GitHub 的 Container Registry（`ghcr.io`）常用來放自己專案的 image，第 6 模組的 CI 會把 image 推到那裡。',
+        { type: 'timely', body: ['Docker Hub 的拉取次數有上限。官方文件的拉取限制頁寫：未登入每 6 小時 100 次（以 IPv4 位址或 IPv6 /64 計）、登入的 Personal 帳號每 6 小時 200 次；但官方定價頁寫 Personal 每小時 100 次。兩頁在查證日（2026-12-05）不一致，以 Docker 官方最新公告為準。個人學習很難碰到上限；CI 或多台伺服器共用一個對外 IP 時才容易撞到，解法是登入（`docker login`）或改用自己的 registry。'] },
+        { type: 'heading', id: 'deep', text: '深入：為什麼要分層' },
+        'image 的每一層只記錄「和下一層相比改了哪些檔案」，而且有內容雜湊。兩個 image 都以 `node:22-alpine` 為基底時，那幾層在硬碟上只存一份，pull 時也只下載一次。這讓 image 的總大小遠小於「每個都完整複製一份」。',
+        '容器的可寫層用「寫入時複製」（copy-on-write）：容器要改 image 裡的某個檔案時，先把那個檔案複製到可寫層再改，唯讀層保持原樣。所以同時跑一百個容器，image 那幾層仍然只有一份，每個容器只多出自己改過的部分。',
+        '代價是：可寫層不適合放大量資料，寫入效能比 volume 差，而且容器一刪就沒了。資料庫的資料夾、使用者上傳的檔案，一律放 volume，這是第 3 模組的主題；第 2 模組則會利用「分層」讓重建 image 變快。',
+      ],
+    },
+    mistakes: [
+      { wrong: '進到容器裡裝套件、改設定，覺得改好了就完成了。', why: '改動只在這個容器的可寫層；容器一刪或換新版重建，改動全部消失。', right: '把改動寫進 Dockerfile 重建 image；要保留的資料放 volume。' },
+      { wrong: '正式環境用 `image:latest` 或不寫 tag。', why: '`latest` 只是一個會移動的標籤；不同時間、不同機器拉到的可能是不同版本。', right: '寫明確的版本 tag，CI 或正式環境再用 digest 鎖定。' },
+      { wrong: '以為 `--restart always` 能解決程式一直當掉的問題。', why: '它只會把容器一直拉起來，原本的錯誤還在，日誌裡會反覆出現同樣的錯。', right: '先用 `docker logs` 找出當掉的原因（1-3），重啟策略只用來應付偶發的中斷。' },
+    ],
+    practice: [
+      { level: '深入思考', type: 'reveal', q: ['伺服器上有個容器用 `--restart unless-stopped` 跑著。你為了維護先 `docker stop` 它，維護完忘了啟動，當晚機房斷電重開機。隔天它是什麼狀態？如果當初用的是 `always`，又會怎樣？哪一種比較符合你的需要？'], answer: [
+        'unless-stopped：你手動 stop 過，Docker 重啟時會尊重這個決定，容器保持 exited。隔天服務是停的，要等有人發現。',
+        'always：就算你手動停過，Docker 一重啟就把它拉起來，隔天服務是開的。',
+        '取捨：always 比較不怕「忘了啟動」，但如果你是因為它有問題才故意停掉，重開機後它會帶著問題回來。unless-stopped 尊重人的決定，但要搭配監控（7-1）才不會停了沒人知道。',
+        '實務做法：多數服務用 unless-stopped，並在維護流程最後加一步「確認容器狀態是 running」；或把服務交給 Compose（3-3）管理，維護完用同一個指令全部拉起來。',
+      ] },
+    ],
+    keypoints: [
+      'image 是唯讀的模具，container 是在它上面加一層可寫層跑起來的實體；同一個 image 可以跑很多個容器。',
+      'image 名稱是 registry／名稱:tag；tag 會移動，要完全固定就用 digest。',
+      '主程式結束容器就 exited；重啟策略決定誰會把它拉回 running，容器刪掉後可寫層一起消失。',
+    ],
+    sources: ['m1-overview', 'm1-storage', 'm1-registry', 'm1-nginx', 'm1-restart', 'm1-ps', 'm1-pull-limits', 'm1-pricing', 'm1-ghcr'],
+  },
+
+  '1-2': {
+    goals: [
+      '讀懂一行 docker run：哪些是給 Docker 的選項，哪些是給容器的指令',
+      '用 -p 把容器的埠開給瀏覽器，並說出只開給本機的寫法',
+      '用 -e、--env-file 傳設定，用 --name、-d、--rm 管理容器',
+    ],
+    analogy: {
+      text: [
+        '[[docker run]] 像在飯店櫃台辦入住：你說要哪種房型（image），再交代幾個要求，例如房號取名「web」（`--name`）、早餐券（`-e` 設定）、把大廳的 8080 號分機轉到你房間的 80 號（`-p`）。',
+        '[[埠對應]]就是那條分機轉接：外面的人只知道大廳的分機號碼，打進來才轉到你房間。沒有設定轉接，房間裡電話再響也沒人打得進來。',
+      ],
+      limit: ['飯店分機誰都能打；`-p 8080:80` 預設是開在主機的所有網卡上，同一個網路的其他電腦也打得進來。只想讓自己連，要明確寫 `127.0.0.1:`。'],
+    },
+    model: {
+      svg: `<svg viewBox="0 0 560 270" role="img" aria-label="docker run 指令的結構：docker run 後面先接給 Docker 的選項，例如 -d、--name、-p、-e，然後是 image 名稱，image 後面的內容是要在容器裡執行的指令與參數">
+        ${m0Box(10, 30, 130, 60, 'm2', 'docker run', '')}
+        ${m0Box(150, 30, 160, 60, 'm0', '選項', '給 Docker')}
+        ${m0Box(320, 30, 110, 60, 'm5', 'image', '')}
+        ${m0Box(440, 30, 110, 60, 'm3', '指令', '給容器')}
+        <text x="230" y="124" text-anchor="middle" font-size="18" class="mono">-d --name web</text>
+        <text x="230" y="150" text-anchor="middle" font-size="18" class="mono">-p 8080:80</text>
+        <text x="230" y="176" text-anchor="middle" font-size="18" class="mono">-e TZ=Asia/Taipei</text>
+        <text x="375" y="124" text-anchor="middle" font-size="18" class="mono">nginx</text>
+        <text x="375" y="150" text-anchor="middle" font-size="18" class="mono">:1.30</text>
+        <text x="495" y="124" text-anchor="middle" font-size="18">（可省略）</text>
+        <text x="280" y="236" text-anchor="middle" font-size="18" font-weight="900">分界線是 image 名稱：前面給 Docker，後面給容器</text>
+      </svg>`,
+      caption: '選項放在 image 後面，就會被當成容器裡的指令，不會生效。這是最常見的錯誤。',
+    },
+    define: [
+      { term: 'docker run', en: 'docker run', def: '用 image 建立並啟動新容器；本機沒有 image 時先 pull。', example: '`docker run -d -p 8080:80 nginx:1.30`' },
+      { term: '埠對應', en: 'port publishing', def: '`-p 主機埠:容器埠`：把主機的埠轉進容器。', example: '`-p 127.0.0.1:8080:80`' },
+    ],
+    examples: {
+      blocks: [
+        { type: 'heading', id: 'worked', text: '完整範例：在瀏覽器打開容器裡的網站' },
+        '情境：你要在本機跑 nginx，讓瀏覽器開 `http://localhost:8080` 看到它的歡迎頁；容器要在背景跑、有好記的名字、時區用台灣。',
+        { type: 'code', lang: 'bash', title: 'macOS zsh（PowerShell 也可以打成同一行）', code: 'docker run -d --name web -p 127.0.0.1:8080:80 -e TZ=Asia/Taipei nginx:1.30' },
+        '逐段看：`-d` 在背景執行，終端機馬上還給你，畫面只印出容器 ID；`--name web` 之後所有指令都能用 `web` 代替那串 ID；`-p 127.0.0.1:8080:80` 把本機 8080 轉到容器的 80（nginx 預設聽 80）；`-e TZ=Asia/Taipei` 傳一個環境變數進去。',
+        { type: 'code', lang: 'bash', title: '確認與停止', code: 'docker ps                  # 看到 web，PORTS 欄是 127.0.0.1:8080->80/tcp\n# 瀏覽器開 http://localhost:8080\ndocker stop web\ndocker start web           # 同一個容器再啟動，不是新的\ndocker rm -f web           # 用完刪掉' },
+        { type: 'unverified', body: ['依 Docker 官方文件撰寫，未實跑。`docker ps` 的 PORTS 欄格式為示意。'] },
+        '下面的拆解器可以點範例，或貼上你看到的 docker run 指令，看每個部分是什麼。',
+        { type: 'widget', name: 'anatomy', props: { presets: [
+          { cmd: 'docker run -d --name web -p 127.0.0.1:8080:80 -e TZ=Asia/Taipei nginx:1.30', notes: { '-d': '背景執行（detach）', '--name': '幫容器取名字', 'web': '參數：--name 的值', '-p': '埠對應：主機:容器', '127.0.0.1:8080:80': '參數：-p 的值，只開給本機的 8080 → 容器 80', '-e': '環境變數', 'TZ=Asia/Taipei': '參數：-e 的值，名稱=值', 'nginx:1.30': '參數：image 名稱與 tag，分界線', 'run': '子指令：建立並啟動新容器' } },
+          { cmd: 'docker run --rm -it node:22-alpine node -v', notes: { '--rm': '容器結束後自動刪除', '-it': '互動模式＋配一個終端機', 'node:22-alpine': '參數：image 名稱，分界線', 'node': '參數：image 後面，是容器裡要執行的指令', '-v': '這個 -v 在 image 後面，是給 node 的選項（印版本），不是 Docker 的 -v', 'run': '子指令：建立並啟動新容器' } },
+          { cmd: 'docker run -d --env-file .env -p 3000:3000 --restart unless-stopped myapi:1.0', notes: { '--env-file': '從檔案讀多個環境變數', '.env': '參數：--env-file 的值，一行一個 名稱=值', '-p': '埠對應', '3000:3000': '參數：主機 3000 → 容器 3000，開在所有網卡', '--restart': '重啟策略（1-1）', 'unless-stopped': '參數：--restart 的值', 'myapi:1.0': '參數：image 名稱與 tag', 'run': '子指令：建立並啟動新容器' } },
+        ] } },
+        { type: 'heading', id: 'ports', text: '-p 的寫法決定誰連得到' },
+        { type: 'svg', svg: `<svg viewBox="0 0 560 250" role="img" aria-label="一個請求的路徑：瀏覽器連到 localhost 的 8080 埠，Docker 依 -p 8080:80 的規則轉到容器的 80 埠，nginx 在容器的 80 埠接到請求並回應">
+          ${m0Marker('m1a2')}
+          ${m0Box(10, 40, 150, 80, 'm2', '瀏覽器', 'localhost:8080')}
+          ${m0Box(205, 40, 150, 80, 'm0', 'Docker 轉接', '8080 → 80')}
+          ${m0Box(400, 40, 150, 80, 'm3', '容器', 'nginx 聽 80')}
+          ${m0Line('M160 80 H203', 'm1a2')}${m0Line('M355 80 H398', 'm1a2')}
+          <text x="280" y="170" text-anchor="middle" font-size="18">左邊的 8080 是主機的門牌</text>
+          <text x="280" y="200" text-anchor="middle" font-size="18">右邊的 80 是容器裡程式真正在聽的埠</text>
+          <text x="280" y="230" text-anchor="middle" font-size="18" font-weight="900">-p 主機埠:容器埠</text>
+        </svg>`, caption: '回應沿著同一條路回到瀏覽器。兩邊的數字可以不同，例如 `-p 8081:80`。' },
+        '容器有自己的網路，裡面的程式聽 80 埠，只代表「容器裡」的 80。外面要連進來，一定要用 `-p` 開一條轉接；轉接的右邊要對到程式真正在聽的埠。切換下面的寫法，看本機和同網路的手機連不連得到。',
+        { type: 'widget', name: 'm1ports', props: { listen: 80, cases: [
+          { label: '沒寫 -p', cmd: 'docker run -d --name web nginx:1.30', map: null, local: 'fail', lan: 'fail', note: '容器在跑，但沒有任何轉接。`docker ps` 的 PORTS 欄只會顯示 `80/tcp`，沒有箭頭。' },
+          { label: '-p 8080:80', cmd: 'docker run -d --name web -p 8080:80 nginx:1.30', map: { ip: null, host: 8080, cport: 80 }, local: 'ok', lan: 'maybe', note: '沒寫 IP 時，官方文件說預設開在所有網卡（`0.0.0.0`）。同一個網路的其他裝置也可能連進來，取決於電腦的防火牆。' },
+          { label: '只開給本機', cmd: 'docker run -d --name web -p 127.0.0.1:8080:80 nginx:1.30', map: { ip: '127.0.0.1', host: 8080, cport: 80 }, local: 'ok', lan: 'fail', note: '只開給本機。開發時的資料庫、管理後台都該這樣寫。' },
+          { label: '對錯埠', cmd: 'docker run -d --name web -p 8080:3000 nginx:1.30', map: { ip: null, host: 8080, cport: 3000 }, local: 'fail', lan: 'fail', note: '轉接接到容器的 3000，但 nginx 聽的是 80，那裡沒有人接。瀏覽器會看到連線被重設或空白回應。右邊要寫程式真正聽的埠。' },
+        ] } },
+        { type: 'heading', id: 'options', text: '常用選項一覽' },
+        { type: 'table', head: ['選項', '作用', '例子'], rows: [
+          ['`-d`', '背景執行，印出容器 ID 就返回', '跑網站、資料庫'],
+          ['`--name`', '取名字，之後用名字操作；同名的容器不能有兩個', '`--name web`'],
+          ['`-p 主機:容器`', '[[埠對應]]；前面加 `127.0.0.1:` 只開給本機', '`-p 127.0.0.1:5432:5432`'],
+          ['`-e 名稱=值`', '傳一個環境變數；只寫名稱時沿用目前終端機的值', '`-e TZ=Asia/Taipei`'],
+          ['`--env-file 檔案`', '從檔案讀很多個環境變數', '`--env-file .env`'],
+          ['`--rm`', '容器結束後自動刪除；不能和 `--restart` 一起用', '一次性的指令'],
+          ['`-it`', '互動模式並配一個終端機', '`docker run --rm -it alpine sh`'],
+          ['`--restart`', '重啟策略（1-1）', '`--restart unless-stopped`'],
+        ] },
+        '`-d` 和 `--rm` 常一起出現在不同場合：長期跑的服務用 `-d` 加 `--name`，停了之後還能 `docker start` 回來；一次性的工作（跑一次測試、轉一次檔）用 `--rm`，結束自動刪除，不會累積一堆 exited 的容器。`--rm` 加 `-it` 是「進去試一下就走」的組合，例如 `docker run --rm -it alpine sh`。',
+        '容器的名字也有用途之外的意義：它會出現在 `docker ps`、日誌、監控畫面上。取名用「專案-角色」的格式，例如 `shop-api`、`shop-db`，半年後看到還知道是什麼。',
+        { type: 'heading', id: 'multiline', text: '指令太長要換行：兩個 shell 寫法不同' },
+        { type: 'code', lang: 'zsh', title: 'macOS zsh、Linux bash：行尾用反斜線', code: 'docker run -d --name api \\\n  -p 127.0.0.1:3000:3000 \\\n  --env-file .env \\\n  myapi:1.0' },
+        { type: 'code', lang: 'pwsh', title: 'Windows PowerShell：行尾用反引號', code: 'docker run -d --name api `\n  -p 127.0.0.1:3000:3000 `\n  --env-file .env `\n  myapi:1.0' },
+        '反斜線或反引號後面不能有空白，否則換行不會被接起來。秘密（資料庫密碼、API 金鑰）放在 `.env` 檔用 `--env-file` 傳，不要直接寫在指令上，因為指令會留在 shell 的歷史紀錄裡；`.env` 也要加進 `.gitignore`。第 4 模組（4-1）會講更完整的秘密管理。',
+        { type: 'heading', id: 'deep', text: '深入：-p 會繞過你的防火牆' },
+        '在 Linux 伺服器上，Docker 為了做埠對應，會自己改寫 iptables 規則。官方文件特別提醒：用 `-p` 開的埠會對外開放，就算你用 UFW 這類防火牆擋了同一個埠也一樣。很多人在 VPS 上用 `-p 5432:5432` 開資料庫，以為防火牆有擋，結果整個網路都連得到。',
+        '原則：只有真的要對外服務的那一個入口（通常是反向代理的 80、443，見 5-2）才開在所有網卡；資料庫、快取、管理介面一律寫 `127.0.0.1:`，或乾脆不開，讓容器之間透過 Docker 網路互連（3-2）。',
+        '在 Docker Desktop 上情況不同：埠是由 Docker Desktop 從 Linux 虛擬機轉到你的電腦，能不能從區網連進來，主要看作業系統的防火牆。開發時養成寫 `127.0.0.1:` 的習慣，到了伺服器就不會出事。',
+      ],
+    },
+    mistakes: [
+      { wrong: '`docker run nginx:1.30 -p 8080:80`：把選項寫在 image 後面。', why: 'image 名稱後面的東西會被當成容器裡要執行的指令，`-p` 根本沒傳給 Docker，容器還可能因為指令錯誤直接退出。', right: '所有給 Docker 的選項都放在 image 名稱前面：`docker run -p 8080:80 nginx:1.30`。' },
+      { wrong: '`-p 8080:8080`，但程式其實聽 3000。', why: '右邊的容器埠要對到程式真正在聽的埠；對錯了，轉接過去沒有人接。', right: '先查程式或 image 文件寫的埠（例如 nginx 是 80），右邊寫那個數字。' },
+      { wrong: '在伺服器上 `docker run -p 5432:5432 -e POSTGRES_PASSWORD=123456 postgres`。', why: '資料庫埠開在所有網卡且會繞過防火牆；密碼寫在指令裡會留在歷史紀錄。', right: '改成 `-p 127.0.0.1:5432:5432` 或不開埠，密碼放 `--env-file` 讀的檔案。' },
+    ],
+    practice: [
+      { level: '深入思考', type: 'reveal', q: ['你在筆電上同時要跑兩個專案，兩個都用官方 nginx image、都聽容器的 80 埠。第一個用 `-p 8080:80` 跑起來了，第二個用同樣的指令卻失敗。請推理失敗的原因，並寫出讓兩個同時跑的指令；再說明如果第二個指令也寫了 `--name web`，還會遇到哪個錯誤。'], answer: [
+        '原因：主機的 8080 只能被一個程式占用。兩個容器各自的 80 不衝突（各在自己的網路裡），衝突的是主機那一側的 8080。錯誤訊息會提到 port is already allocated 或 address already in use。',
+        '解法：左邊換一個主機埠，右邊維持 80：`docker run -d --name site-a -p 127.0.0.1:8080:80 nginx:1.30` 與 `docker run -d --name site-b -p 127.0.0.1:8081:80 nginx:1.30`。',
+        '名稱衝突：容器名稱在同一個 Docker 裡也必須唯一。第二個也叫 web 時，就算埠改對了，也會因為名稱已被使用而失敗。要嘛換名字，要嘛先 `docker rm -f web`（確認那個舊容器不需要了）。',
+        '延伸：專案多了以後，每個專案一份 Compose 檔（3-3）把埠和名稱寫在檔案裡，就不用靠記憶避開衝突。',
+      ] },
+    ],
+    keypoints: [
+      'docker run 以 image 名稱為分界：前面是給 Docker 的選項，後面是給容器的指令。',
+      '`-p 主機埠:容器埠` 才讓外面連得進來；右邊對到程式在聽的埠，只給自己用就加 `127.0.0.1:`。',
+      '設定用 `-e` 或 `--env-file` 傳，秘密不寫在指令上；`--name`、`-d`、`--rm` 讓容器好管理。',
+    ],
+    sources: ['m1-run', 'm1-publish', 'm1-nginx'],
+  },
+
+  '1-3': {
+    goals: [
+      '用 docker ps -a 和 docker logs 找出容器為什麼停了',
+      '用 docker exec 進到執行中的容器查問題，並知道它的限制',
+      '先看清單再清理：分清楚各種 prune 會刪掉什麼',
+    ],
+    analogy: {
+      text: [
+        '容器像一間沒有窗戶的工作室。`docker logs` 是門口的對講機錄音：裡面的人說過的話（輸出）都錄下來了，不用進門就能聽。',
+        '[[docker exec]] 是拿備用鑰匙開門進去看；[[prune]] 是請清潔公司來清空倉庫，清之前要先列一份清單，確認哪些箱子真的不要了。',
+      ],
+      limit: ['工作室的人搬走後（容器刪除），錄音也一起銷毀：`docker logs` 只看得到還存在的容器。要長期保留日誌，得把它送到容器外面（7-1）。'],
+    },
+    model: {
+      svg: `<svg viewBox="0 0 560 300" role="img" aria-label="三個工具的位置：容器的主程式把輸出寫到 stdout 和 stderr，Docker 收進日誌檔，docker logs 從日誌檔讀；docker exec 在同一個容器裡另外啟動一個程式，例如 sh；prune 在容器外面刪除沒在用的東西">
+        ${m0Marker('m1a1')}
+        <rect x="10" y="20" width="300" height="200" style="fill:var(--m3)" class="stroke-ink" stroke-width="3"/>
+        <text x="160" y="48" text-anchor="middle" font-size="18" font-weight="900" class="on-color">容器 web</text>
+        ${m0Box(30, 66, 260, 60, '', '主程式', 'stdout、stderr')}
+        ${m0Box(30, 144, 260, 60, 'm6', 'docker exec 開的 sh', '')}
+        ${m0Box(370, 66, 180, 60, 'm2', 'Docker 收集', '日誌檔')}
+        ${m0Box(370, 160, 180, 60, 'm0', 'docker logs', '讀出來給你')}
+        ${m0Line('M290 96 H368', 'm1a1')}${m0Line('M460 126 V158', 'm1a1')}
+        ${m0Box(10, 240, 540, 50, 'm7', 'prune：在外面刪掉沒在用的容器、image、volume', '')}
+      </svg>`,
+      caption: '程式只要把訊息印到 stdout 或 stderr，Docker 就會收；寫進容器裡某個檔案的日誌，`docker logs` 看不到。',
+    },
+    define: [
+      { term: 'docker exec', en: 'docker exec', def: '在執行中的容器裡另外執行一個指令。', example: '`docker exec -it web sh`' },
+      { term: 'prune', en: 'prune', def: '刪除沒在用的 Docker 物件；不同指令範圍不同，沒有試跑選項。', example: '`docker container prune`' },
+    ],
+    examples: {
+      blocks: [
+        { type: 'heading', id: 'worked', text: '完整範例：容器一跑就停，怎麼查' },
+        '情境：你用 `docker run -d --name api myapi:1.0` 啟動自己的服務，`docker ps` 卻看不到它。下面照實際排查的順序走一次，按播放或「下一步」。',
+        { type: 'widget', name: 'term', props: { shell: 'pwsh', title: '排查一個停掉的容器（輸出為示意）', steps: [
+          { cmd: 'docker ps', out: 'CONTAINER ID   IMAGE   COMMAND   CREATED   STATUS   PORTS   NAMES', note: '`docker ps` 預設只列 running 的容器，清單是空的。' },
+          { cmd: 'docker ps -a --filter name=api', out: 'CONTAINER ID   IMAGE       STATUS                     NAMES\n3f2a…          myapi:1.0   Exited (1) 8 seconds ago   api', note: '加 `-a` 才看得到停掉的。`Exited (1)`：主程式以 exit code 1 結束，代表失敗（1-1）。' },
+          { cmd: 'docker logs --tail 20 api', out: 'Error: environment variable DATABASE_URL is required\n    at loadConfig (/app/config.js:12:11)', err: true, note: '看最後 20 行輸出。原因很清楚：少傳了一個環境變數。容器停了，日誌還在。' },
+          { cmd: 'docker rm api', out: 'api', note: '舊容器的設定改不了，刪掉重建。' },
+          { cmd: 'docker run -d --name api --env-file .env -p 127.0.0.1:3000:3000 myapi:1.0', out: '9c81e0d4…', note: '這次用 `--env-file` 傳設定（1-2），印出新容器的 ID。' },
+          { cmd: 'docker logs -f api', out: 'Server listening on port 3000', note: '`-f` 持續追蹤新的輸出，像 `tail -f`；按 Ctrl+C 停止追蹤，容器不受影響。' },
+        ] } },
+        { type: 'unverified', body: ['依 Docker 官方文件撰寫，未實跑；`myapi:1.0` 是假想的服務，終端機裡的輸出都是示意。'] },
+        { type: 'svg', svg: `<svg viewBox="0 0 560 330" role="img" aria-label="排查順序：先用 docker ps -a 看狀態；如果是 Exited，用 docker logs 看最後的輸出；如果是 running 但行為不對，用 docker logs 加上 docker exec 進去查；一直 Restarting 時先停下來再看 logs">
+          ${m0Marker('m1a3')}
+          ${m0Box(170, 10, 220, 60, 'm2', 'docker ps -a', '')}
+          ${m0Box(10, 120, 170, 76, 'm7', 'Exited', '看 exit code')}
+          ${m0Box(195, 120, 170, 76, 'm4', 'Restarting', '一直重啟')}
+          ${m0Box(380, 120, 170, 76, 'm3', 'Up', '但行為不對')}
+          ${m0Box(10, 240, 170, 76, '', 'docker logs', '--tail 50')}
+          ${m0Box(195, 240, 170, 76, '', '先 stop', '再看 logs')}
+          ${m0Box(380, 240, 170, 76, '', 'logs＋exec', '進去查')}
+          ${m0Line('M220 70 L100 118', 'm1a3')}${m0Line('M280 70 V118', 'm1a3')}${m0Line('M340 70 L460 118', 'm1a3')}
+          ${m0Line('M95 196 V238', 'm1a3')}${m0Line('M280 196 V238', 'm1a3')}${m0Line('M465 196 V238', 'm1a3')}
+        </svg>`, caption: '三條路都從日誌開始；exec 只在容器穩定 running 時才派得上用場。' },
+        { type: 'heading', id: 'logs', text: 'docker logs 的常用選項' },
+        { type: 'table', head: ['寫法', '作用'], rows: [
+          ['`docker logs api`', '印出全部輸出（stdout 和 stderr）'],
+          ['`docker logs --tail 50 api`', '只看最後 50 行；日誌很長時先用這個'],
+          ['`docker logs -f api`', '持續追蹤新的輸出'],
+          ['`docker logs --since 10m api`', '只看最近 10 分鐘'],
+          ['`docker logs -t api`', '每行前面加上時間戳記'],
+        ] },
+        { type: 'heading', id: 'exec', text: '進到容器裡：docker exec' },
+        { type: 'code', lang: 'bash', title: '在執行中的容器裡開一個 shell（兩個系統相同）', code: '# 大多數 image 有 sh；有些有 bash\ndocker exec -it api sh\n\n# 在裡面看看設定、檔案、網路\nenv | sort\nls -la /app\nexit\n\n# 不進去，直接跑一個指令\ndocker exec api cat /app/package.json' },
+        '`-it` 讓你可以互動輸入。`docker exec` 只能用在 running 的容器：上面那個一啟動就當掉的 `api`，exec 進不去，只能靠 logs。exec 開的程式是額外的，容器重啟後不會跟著重跑；在裡面做的改動也只在可寫層，容器一刪就沒了（1-1）。',
+        { type: 'code', lang: 'bash', title: '容器一跑就停、又想進去看：換掉啟動指令', code: '# 用同一個 image 開一個臨時容器，啟動 sh 而不是原本的程式\ndocker run --rm -it --entrypoint sh myapi:1.0' },
+        { type: 'heading', id: 'cleanup', text: '清理：先看清單，再刪' },
+        '用久了會累積很多停掉的容器、舊 image 和建置快取，Docker Desktop 的虛擬機硬碟會越來越大。清理指令統稱 prune，它們**沒有試跑選項**，執行時只會問一次 y／N。所以先用清單指令看清楚，再刪。',
+        { type: 'code', lang: 'bash', title: '第一步：列出來看（不會刪任何東西）', code: 'docker ps -a --filter status=exited   # 停掉的容器\ndocker image ls                        # image\ndocker volume ls                       # volume（資料！）\ndocker system df                       # 各類占用多少空間' },
+        '下面是一台開發機的假想清單。選一個清理指令，看它會刪掉哪些；規則依官方文件的說明實作，不會真的刪任何東西。',
+        { type: 'widget', name: 'm1prune', props: {
+          items: [
+            { name: 'web', kind: 'container', state: 'running', image: 'nginx:1.30', tag: '執行中' },
+            { name: 'old-test', kind: 'container', state: 'exited', image: 'node:22-alpine', volumes: ['pgdata'], tag: '上週停掉的測試容器，掛著 pgdata' },
+            { name: 'nginx:1.30', kind: 'image', tag: 'web 在用' },
+            { name: 'node:22-alpine', kind: 'image', tag: '只有停掉的 old-test 在用' },
+            { name: 'myapi:0.9', kind: 'image', tag: '沒有任何容器在用' },
+            { name: '<none>:<none>', kind: 'image', dangling: true, tag: '重建後被取代的舊層（dangling）' },
+            { name: 'pgdata', kind: 'volume', tag: '具名 volume：測試資料庫的資料' },
+            { name: '4e1c…（匿名）', kind: 'volume', anonymous: true, tag: '匿名 volume，沒有容器在用' },
+            { name: 'build cache', kind: 'cache', tag: '建置快取' },
+          ],
+          cmds: [
+            { cmd: 'docker container prune', rule: 'container', note: '只刪停掉的容器。web 在跑，不會動。' },
+            { cmd: 'docker image prune', rule: 'image', note: '預設只刪 dangling image（沒有名字的舊層），最安全。' },
+            { cmd: 'docker image prune -a', rule: 'imageAll', note: '刪掉所有「沒有容器在用」的 image。node:22-alpine 被停掉的 old-test 用著，所以這次保留。' },
+            { cmd: 'docker volume prune', rule: 'volume', note: '預設只刪沒在用的匿名 volume；具名的 pgdata 要加 `-a` 才會被刪。' },
+            { cmd: 'docker system prune', rule: 'system', note: '一次清：停掉的容器、沒在用的網路、dangling image、建置快取。volume 預設不動。' },
+            { cmd: 'docker system prune -a --volumes', rule: 'systemAll', note: '最大範圍：先刪 old-test，node:22-alpine 跟著變成沒人用而被刪；匿名 volume 也刪。具名的 pgdata 仍保留，但很多人以為它也會被刪，所以清之前一定要看清單。' },
+          ],
+        } },
+        '`docker system df` 會把占用分成四類：Images、Containers、Local Volumes、Build Cache，並列出其中可以回收（RECLAIMABLE）的大小。先看哪一類最大再對症清理：建置快取最大就 `docker builder prune`，image 最大就 `docker image prune`。volume 很大時先別動，那通常是資料。',
+        { type: 'code', lang: 'bash', title: '第二步：確認後再刪', code: 'docker container prune      # 會列出警告並問 [y/N]\ndocker image prune\n\n# 只刪特定的，最精準\ndocker rm old-test\ndocker image rm myapi:0.9' },
+        { type: 'unverified', body: ['依 Docker 官方文件撰寫，未實跑。volume 裡常是資料庫資料，刪了就救不回來；清 volume 前先確認有備份（7-2）。'] },
+        { type: 'heading', id: 'deep', text: '深入：日誌會把硬碟塞滿' },
+        'Docker 預設的日誌方式（logging driver）是 `json-file`，官方文件寫明它預設**不做輪替**：一個整天在印訊息的容器，日誌檔會一直長大，直到把硬碟塞滿。官方建議大多數情況改用 `local` driver，它預設就會輪替，格式也比較省空間。',
+        '設定方式有兩層：單一容器用 `docker run --log-driver local`，或在 Docker 的設定檔（Linux 是 `/etc/docker/daemon.json`，Docker Desktop 在設定畫面的 Docker Engine 頁）改全部容器的預設值。改了預設值只影響之後新建的容器，舊的要重建。',
+        '另一個限制：`docker logs` 只讀得到 Docker 收進來的 stdout、stderr，而且容器刪掉就沒了。正式環境要把日誌送到容器外面集中保存與搜尋，第 7 模組（7-1）會接著談；在那之前，讓程式把日誌印到 stdout，而不是寫進容器裡的檔案，是最重要的一步。',
+      ],
+    },
+    mistakes: [
+      { wrong: '`docker ps` 看不到容器，就以為它從來沒建起來，又 run 一次。', why: '`docker ps` 預設只列 running；容器其實建了、只是停了，再 run 會因為名稱重複而失敗。', right: '用 `docker ps -a` 看全部，再用 `docker logs` 找出停掉的原因。' },
+      { wrong: '硬碟滿了就直接 `docker system prune -a --volumes -f`。', why: '`-f` 跳過確認，`-a` 會刪掉所有沒在跑的容器用到的 image，`--volumes` 會刪匿名 volume 裡的資料，而且沒有試跑可以先看。', right: '先 `docker system df` 看是哪一類占空間，再用 `docker container prune`、`docker image prune` 這類範圍小的指令逐項清。' },
+      { wrong: '用 `docker exec` 進容器修好設定，就當作問題解決了。', why: '改動只在這個容器的可寫層；重建容器（例如部署新版）時又會回到原樣。', right: 'exec 只用來查問題；找到原因後改 Dockerfile 或啟動參數，重建容器。' },
+    ],
+    practice: [
+      { level: '深入思考', type: 'reveal', q: ['一個容器用 `--restart always` 跑著，`docker ps` 的 STATUS 欄一直在「Restarting」和「Up 3 seconds」之間跳。你想用 `docker exec` 進去查，卻常常失敗。請說明為什麼，並寫出一個不靠 exec 也能找到原因的排查順序。'], answer: [
+        '為什麼：主程式每次啟動幾秒就當掉，always 又把它拉起來。exec 只能用在 running 的容器，而且開的程式是額外的，容器一重啟，你的 shell 就被一起結束，所以很難待得住。',
+        '排查順序：一、`docker logs --tail 50 容器名` 看最後一次當掉前印了什麼，通常答案就在這裡；二、日誌看不出來時，`docker inspect` 看 exit code 和啟動參數；三、用 `docker run --rm -it --entrypoint sh 同一個image` 開一個不會跑主程式的臨時容器，進去手動執行主程式，看它在哪一步失敗。',
+        '修好之前，可以先 `docker update --restart no 容器名` 或直接 stop，避免它一直重啟洗掉有用的日誌。結論：重啟策略會掩蓋問題，排查時先讓它停下來。',
+      ] },
+    ],
+    keypoints: [
+      '容器不見時先 `docker ps -a` 看狀態與 exit code，再 `docker logs --tail` 看它最後說了什麼。',
+      '`docker exec -it 名稱 sh` 只能進 running 的容器，用來查問題，不用來修。',
+      'prune 沒有試跑：先用 `docker ps -a`、`docker image ls`、`docker volume ls`、`docker system df` 看清單，再用範圍最小的指令刪。',
+    ],
+    sources: ['m1-ps', 'm1-logs', 'm1-logging', 'm1-exec', 'm1-prune', 'm1-system-prune', 'm1-volume-prune'],
+  },
+});
+</script>

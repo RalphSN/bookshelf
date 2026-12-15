@@ -1,0 +1,432 @@
+<script>
+/* ==========================================================================
+   模組 0：起點：值不值得自動化
+   ========================================================================== */
+defineTerms({
+  '自動化': { en: 'automation', def: '把一件重複的工作交給電腦：設定好什麼時候開始、做哪些步驟、處理哪些資料、留下什麼結果，之後不用人一步一步操作。', example: '每天 22:00 自動把下載資料夾裡超過 30 天的檔案移到封存資料夾。', lesson: '0-1' },
+  '觸發器': { en: 'trigger', def: '讓自動化開始執行的條件：時間到了、某件事發生了，或人按下按鈕。', example: '「每週一 08:00」、「下載資料夾出現新檔案」、「按下捷徑」。', lesson: '0-1' },
+  '動作': { en: 'action', def: '觸發之後實際執行的步驟，可能是一支腳本、一個平台上的流程，或一個 AI 步驟。', example: '彙整三個試算表、產生 PDF、寄出。', lesson: '0-1' },
+  '時間帳': { en: 'time ledger', def: '判斷自動化值不值得的算式：每次省下的時間 × 次數 × 使用年數，減掉建置時間與維護時間。', example: '每週省 20 分鐘、用 3 年，約省 52 小時；建置 8 小時加維護 6 小時，淨省約 38 小時。', lesson: '0-2' },
+  '維護成本': { en: 'maintenance cost', def: '自動化做好之後，為了讓它繼續正常運作而花的時間：修改版的網站、換過期的密碼、配合系統更新。', example: '公司換了報表格式，腳本要改欄位對應，花了 2 小時。', lesson: '0-2' },
+});
+
+defineSources({
+  'm0-xkcd1205': { title: 'xkcd #1205｜Is It Worth the Time?（Randall Munroe）', url: 'https://xkcd.com/1205/' },
+  'm0-ps-gci': { title: 'Microsoft Learn｜Get-ChildItem', url: 'https://learn.microsoft.com/en-us/powershell/module/microsoft.powershell.management/get-childitem' },
+  'm0-find': { title: 'FreeBSD Manual Pages｜find(1)（macOS 的 find 屬於 BSD 系）', url: 'https://man.freebsd.org/cgi/man.cgi?query=find&sektion=1' },
+});
+
+/* 0-1 互動：一週內的六次觸發 */
+const M0_WEEK = [
+  { when: '週一 08:00', kind: 'time', trigger: '時間：每天 08:00', action: '彙整昨天的銷售表', result: '日報寄到主管信箱', note: '**時間觸發**最常見：時間一到就跑，不管有沒有新資料。' },
+  { when: '週一 10:17', kind: 'event', trigger: '事件：下載夾出現 PDF', action: '改名、移到帳單資料夾', result: '帳單/2026-11/invoice.pdf', note: '**事件觸發**：有事發生才跑。帳單什麼時候寄來不固定，用時間觸發只能每隔一段時間去看一次。' },
+  { when: '週一 14:02', kind: 'manual', trigger: '手動：按下捷徑', action: '把會議記錄整理成待辦', result: '待辦清單新增 3 項', note: '**手動觸發**也是自動化：人只負責按開始，後面的步驟交給電腦。' },
+  { when: '週二 08:00', kind: 'time', trigger: '時間：每天 08:00', action: '彙整昨天的銷售表', result: '日報寄到主管信箱', note: '同一個觸發器每天重複。這正是自動化划算的地方：寫一次，每天都省時間。' },
+  { when: '週二 09:30', kind: 'event', trigger: '事件：程式碼推上 GitHub', action: '安裝套件、跑測試', result: '測試失敗：通知你', note: '結果不一定是「成功」。失敗也要留下結果，而且要有人收到，否則等於沒跑。' },
+  { when: '週二 23:00', kind: 'time', trigger: '時間：每天 23:00', action: '把新檔案複製到備份碟', result: '備份 2 個檔案＋一行紀錄', note: '紀錄也是結果：之後才查得到「它到底跑了沒」。' },
+];
+
+defineLessons({
+  '0-1': {
+    goals: [
+      '把任何一件自動化拆成觸發器、動作、資料、結果四個零件',
+      '分辨手動、清單、一鍵、全自動四種程度',
+      '說出自動化失敗時，誰會知道、怎麼知道',
+    ],
+    analogy: {
+      text: [
+        '洗衣機就是一台[[自動化]]機器。你按下開始（[[觸發器]]），它依序進水、洗、脫水（[[動作]]），處理的是你丟進去的衣服（資料），最後留下一桶洗好的衣服和一聲「嗶」（結果）。',
+        '電腦上的自動化也是同一個結構，只是零件換成檔案、程式和網路服務。觸發器可能是「每天早上 8 點」，動作可能是一支腳本，結果可能是一封信或一個整理好的資料夾。',
+      ],
+      limit: ['洗衣機壞了會停下來叫；很多電腦上的自動化失敗時是**安靜的**。排程沒跑、檔案沒產生，可能好幾天都沒人發現，所以設計時要多想一件事：失敗時誰會知道（第 7 部）。'],
+    },
+    model: {
+      svg: `<svg viewBox="0 0 600 300" role="img" aria-label="自動化的四個零件：觸發器決定什麼時候開始，箭頭指向動作；動作決定做哪些步驟，和下方的資料雙向往來；動作的箭頭指向結果，結果是留下的檔案、通知或紀錄">
+        <rect x="10" y="40" width="170" height="100" style="fill:var(--m2)" class="stroke-ink" stroke-width="4"/>
+        <text x="95" y="82" text-anchor="middle" font-size="24" font-weight="900" class="on-color">觸發器</text>
+        <text x="95" y="116" text-anchor="middle" font-size="18" class="on-color">什麼時候開始</text>
+        <rect x="215" y="40" width="170" height="100" style="fill:var(--m1)" class="stroke-ink" stroke-width="4"/>
+        <text x="300" y="82" text-anchor="middle" font-size="24" font-weight="900" class="on-color">動作</text>
+        <text x="300" y="116" text-anchor="middle" font-size="18" class="on-color">做哪些步驟</text>
+        <rect x="420" y="40" width="170" height="100" style="fill:var(--m4)" class="stroke-ink" stroke-width="4"/>
+        <text x="505" y="82" text-anchor="middle" font-size="24" font-weight="900" class="on-color">結果</text>
+        <text x="505" y="116" text-anchor="middle" font-size="18" class="on-color">留下什麼</text>
+        <rect x="215" y="205" width="170" height="80" style="fill:var(--m3)" class="stroke-ink" stroke-width="4"/>
+        <text x="300" y="240" text-anchor="middle" font-size="24" font-weight="900" class="on-color">資料</text>
+        <text x="300" y="270" text-anchor="middle" font-size="18" class="on-color">讀進來、寫出去</text>
+        <path d="M182 90 H203 M387 90 H408 M270 142 V193 M330 203 V152" class="stroke-ink" stroke-width="4" fill="none"/>
+        <path d="M203 82 L213 90 L203 98 Z M408 82 L418 90 L408 98 Z M262 193 L270 203 L278 193 Z M322 152 L330 142 L338 152 Z" class="fill-ink"/>
+        <text x="95" y="185" text-anchor="middle" font-size="18">時間・事件・手動</text>
+        <text x="505" y="185" text-anchor="middle" font-size="18">檔案・通知・紀錄</text>
+      </svg>`,
+      caption: '四個零件缺一不可：沒有觸發器，只是一支要記得去按的程式；沒有明確的結果，就無法確認它有沒有成功。',
+    },
+    define: [
+      { term: '自動化', en: 'automation', def: '把重複的工作交給電腦：設定好何時開始、做什麼、處理哪些資料、留下什麼結果。', example: '每天 22:00 封存舊檔案。' },
+      { term: '觸發器', en: 'trigger', def: '讓自動化開始的條件。分三類：時間（排程）、事件（某件事發生）、手動（人按下去）。', example: '「每週一 08:00」。' },
+      { term: '動作', en: 'action', def: '觸發後實際執行的步驟：腳本、平台流程或 AI 步驟。', example: '彙整報表並寄出。' },
+    ],
+    examples: {
+      blocks: [
+        '先看四個例子，再整理規則。下表把生活、職場、程式各種情境的自動化拆成四個零件：',
+        { type: 'table', caption: '同一個結構，四種情境', head: ['自動化', '觸發器', '動作', '資料', '結果'], rows: [
+          ['整理下載資料夾', '每天 22:00（時間）', '把超過 30 天的檔案移到封存', '下載資料夾的檔案', '封存資料夾＋一行紀錄'],
+          ['每週業績報表', '每週一 08:00（時間）', '彙整試算表、產生 PDF、寄出', '銷售試算表', '主管信箱裡的報表'],
+          ['推程式碼就跑測試', '推到 GitHub（事件）', '安裝套件、跑測試', '程式碼', '通過或失敗＋通知'],
+          ['會議記錄轉待辦', '按一個捷徑（手動）', '整理剪貼簿的文字', '剪貼簿內容', '待辦清單多了幾項'],
+        ] },
+        { type: 'heading', id: 'm0-first-action', text: '一個今天就能跑的動作' },
+        '在加觸發器之前，動作本身要先手動跑對。下面兩段只做一件事：列出下載資料夾裡超過 30 天沒修改過的檔案。它只讀不寫，跑錯也不會改動任何檔案。',
+        { type: 'tabs', label: '列出舊檔案', tabs: [
+          { label: 'PowerShell', blocks: [{ type: 'code', lang: 'powershell', title: 'Windows：列出 30 天以上的舊檔案', code: '# 只讀：列出下載資料夾裡 30 天以上沒修改的檔案\n$limit = (Get-Date).AddDays(-30)\nGet-ChildItem "$HOME\\Downloads" -File |\n  Where-Object { $_.LastWriteTime -lt $limit } |\n  Select-Object Name, LastWriteTime' }] },
+          { label: 'zsh', blocks: [{ type: 'code', lang: 'zsh', title: 'macOS：列出 30 天以上的舊檔案', code: '# 只讀：列出下載資料夾裡 30 天以上沒修改的檔案\nfind ~/Downloads -maxdepth 1 -type f -mtime +30 -print' }] },
+        ] },
+        '這就是一個動作。它現在的觸發器是「你手動貼上執行」，結果是畫面上的清單。第 1 部會把它寫成可以搬檔案的腳本，第 2 部再給它一個時間觸發器（2-1）：先讓動作手動跑對，再讓它自己跑，這是整本書的路線。',
+        { type: 'heading', id: 'm0-spec', text: '動手前，先寫一張規格卡' },
+        '把四個零件寫下來，再加上「失敗時怎樣」與「在哪裡跑」，就是一張自動化規格卡。它只要幾行字，卻能逼你在寫程式之前想清楚每個零件；以後忘了這個自動化在做什麼，也是先看這張卡。',
+        { type: 'code', lang: 'text', title: 'spec-weekly-report.txt', code: '名稱：每週業績週報\n觸發器：每週一 08:00（辦公室桌機開機中）\n動作：1. 讀取三個區域的銷售試算表\n      2. 加總各區業績\n      3. 產生 PDF\n      4. 寄給主管\n資料：讀 共用雲端/sales-*.xlsx；寫 reports/\n結果：主管信箱一封信、reports/2026-W48.pdf、日誌一行\n失敗時：寄一封錯誤通知給自己，附上錯誤訊息\n執行地點：辦公室桌機（週末關機，週一開機後才跑）' },
+        '注意最後兩行。「失敗時」決定了你會不會在主管問起之前就知道出事；「執行地點」提醒你：桌機週一早上才開機，觸發器設在 08:00，開機晚了就會錯過，這正是 2-1 要處理的問題。',
+        { type: 'heading', id: 'm0-week', text: '觸發器隨時間啟動的樣子' },
+        '下面是一週裡六次自動化被觸發的過程。每按一次「下一步」，時間往前走到下一次觸發，看資料怎麼從觸發器流到結果。',
+        { type: 'widget', name: 'm0trigger', props: { events: M0_WEEK } },
+        { type: 'table', caption: '三種觸發器怎麼選', head: ['觸發器', '適合', '代價', '本書哪裡'], rows: [
+          ['時間', '固定節奏的工作：日報、備份、月結', '資料還沒到也會跑；電腦睡著就錯過', '2-1、2-3'],
+          ['事件', '發生時間不固定的事：檔案進來、表單送出', '要有東西能發出事件；事件一多會擠在一起', '2-2、4-2'],
+          ['手動', '要先確認條件的工作：資料到齊才跑', '依賴人記得按', '本課程度 2'],
+        ] },
+        { type: 'heading', id: 'm0-levels', text: '自動化有程度之分' },
+        { type: 'svg', svg: `<svg viewBox="0 0 600 310" role="img" aria-label="自動化的四種程度：0 手動，每次自己想自己做；1 清單，照清單做不漏步驟；2 一鍵，腳本做完人按開始；3 全自動，觸發器啟動人看結果">
+          <rect x="10" y="10" width="580" height="62" class="fill-surface stroke-ink" stroke-width="4"/>
+          <text x="30" y="50" font-size="22" font-weight="900">0 手動</text>
+          <text x="200" y="50" font-size="20">每次自己想、自己做</text>
+          <rect x="10" y="85" width="580" height="62" style="fill:var(--m5)" class="stroke-ink" stroke-width="4"/>
+          <text x="30" y="125" font-size="22" font-weight="900" class="on-color">1 清單</text>
+          <text x="200" y="125" font-size="20" class="on-color">照清單做，不漏步驟</text>
+          <rect x="10" y="160" width="580" height="62" style="fill:var(--m1)" class="stroke-ink" stroke-width="4"/>
+          <text x="30" y="200" font-size="22" font-weight="900" class="on-color">2 一鍵</text>
+          <text x="200" y="200" font-size="20" class="on-color">腳本做完，人按開始</text>
+          <rect x="10" y="235" width="580" height="62" style="fill:var(--m2)" class="stroke-ink" stroke-width="4"/>
+          <text x="30" y="275" font-size="22" font-weight="900" class="on-color">3 全自動</text>
+          <text x="200" y="275" font-size="20" class="on-color">觸發器啟動，人只看結果</text>
+        </svg>`, caption: '從 0 到 3 不是越高越好。一年只做兩次的事，寫成清單（程度 1）通常比寫腳本划算；下一課會算給你看。' },
+        '程度 2 常被低估。腳本已經寫好，只差「什麼時候跑」由人決定，適合需要先確認資料到齊、或一個月才跑一次的工作；它拿到大部分的好處，又不用處理排程失敗的問題。',
+        { type: 'heading', id: 'm0-deep-errors', text: '深入：自動化會把錯誤也自動化' },
+        '手動做錯一次，錯一次；自動化做錯，會每天準時錯一次，直到有人發現。錯誤的成本從「一次」變成「乘上執行次數」，這是自動化和手動最大的不同。',
+        '所以每一個自動化都該回答三個問題：它跑了沒？成功了沒？失敗時誰會收到通知？答不出來的自動化，等於把一件看不見的工作交給未來的自己，第 7 部會把這三個問題變成具體的[[日誌]]與監控。',
+        '還有一個常被忽略的零件：執行的地方。同一個動作在你的筆電、公司的伺服器或雲端上跑，可靠度差很多；筆電會睡著、會關機、會換網路，雲端排程不會睡，但碰不到你電腦裡的檔案（2-3）。設計時把「它在哪台機器上跑」也寫下來。',
+        '反過來，也不是每一步都該交給電腦。需要判斷、會對外發出去、做錯難以收回的那一步，留給人按確認，其餘交給自動化；這種「人留在流程裡」的設計，第 6 部和第 8 部都會再遇到。',
+        { type: 'table', caption: '三種安靜的失敗', head: ['失敗的樣子', '為什麼沒人發現', '對策'], rows: [
+          ['電腦睡著，排程沒跑', '沒跑就沒有輸出，也沒有錯誤', '記錄每次執行，檢查「多久沒跑了」（7-3）'],
+          ['網站改版，抓不到資料', '腳本照樣結束，產出空檔案', '檢查結果是否合理，筆數為 0 就通知（7-2）'],
+          ['密碼過期，登入失敗', '錯誤只印在沒人看的視窗', '錯誤寫進日誌並通知（7-2、8-1）'],
+        ] },
+      ],
+    },
+    mistakes: [
+      { wrong: '一開始就讓它全自動跑，動作還沒手動驗證過。', why: '動作本身有錯時，觸發器只會讓錯誤更準時地發生。', right: '先手動跑幾次、確認結果正確，再加觸發器。' },
+      { wrong: '只想著怎麼讓它跑，沒想過結果要留在哪裡。', why: '沒有明確的結果，就無法確認它有沒有成功。', right: '設計時先寫下結果：產生哪個檔案、寄給誰、留下哪一行紀錄。' },
+      { wrong: '覺得自動化做好就不用管了。', why: '網站改版、密碼過期、資料夾改名，都會讓它安靜地失敗。', right: '每個自動化都要能回答：它跑了沒、成功沒、失敗時誰知道。' },
+    ],
+    practice: [
+      { level: '深入思考', type: 'reveal', q: ['同事說：「每月對帳我已經自動化了。我寫了一支腳本，每個月 1 號記得去執行它。」用四個零件分析，這算自動化嗎？如果要更可靠，下一步該改哪個零件？'], answer: [
+        '拆開看：動作（腳本）、資料（帳務檔）、結果（對帳表）都有，觸發器是「人記得」。這是程度 2 的一鍵半自動，不是全自動。',
+        '下一步不一定是加排程。如果對帳前要先從銀行網站下載檔案（需要人登入），排程在 1 號跑的時候資料可能還沒到。比較穩的改法是把「檔案下載完成」當成觸發器（事件觸發，2-2），或保留手動觸發、只加一個行事曆提醒；觸發器要接在「資料準備好」的那一刻，而不是任意的時間點。',
+      ] },
+    ],
+    keypoints: [
+      '自動化＝觸發器＋動作＋資料＋結果，少一個就不完整。',
+      '先讓動作手動跑對，再給它觸發器。',
+      '自動化會把錯誤也重複執行，失敗時要有人知道。',
+    ],
+    sources: ['m0-ps-gci', 'm0-find'],
+  },
+
+  '0-2': {
+    goals: [
+      '用「每次省幾分鐘 × 頻率 × 年數」算出自動化最多值得花多少時間',
+      '把建置與維護放進帳裡，算出淨省與回本時間',
+      '說出時間帳以外，值得自動化的理由',
+    ],
+    analogy: {
+      text: [
+        '買一台洗碗機要花錢、花時間安裝，還要定期清濾網。值不值得，要看家裡每天洗幾次碗、一次洗多久，以及打算在這裡住幾年；一週只煮一次飯的家，洗碗機可能永遠回不了本。',
+        '自動化也一樣，這筆帳叫[[時間帳]]：一邊是每次省下的時間乘上次數，另一邊是寫它的時間加上[[維護成本]]。漫畫 xkcd 第 1205 回〈Is It Worth the Time?〉把這個算式畫成一張表，問的就是「每次省多少、多常做，最多值得花多久去優化」。',
+      ],
+      limit: ['洗碗機的成本大多在買的那一刻付清；自動化的維護成本會一直來。系統更新、網站改版、密碼過期都要回頭修，很多自動化不是建置時虧錢，而是第二年的維護把它吃掉。'],
+    },
+    model: {
+      svg: `<svg viewBox="0 0 600 300" role="img" aria-label="時間帳：左邊是省下的時間，等於每次省多少乘以次數再乘以用幾年；右邊是花掉的時間，等於建置一次加上每年維護乘以年數；兩邊相減就是淨省">
+        <rect x="10" y="10" width="285" height="150" style="fill:var(--m2)" class="stroke-ink" stroke-width="4"/>
+        <text x="152" y="55" text-anchor="middle" font-size="24" font-weight="900" class="on-color">省下的時間</text>
+        <text x="152" y="95" text-anchor="middle" font-size="20" class="on-color">每次省 × 次數</text>
+        <text x="152" y="130" text-anchor="middle" font-size="20" class="on-color">× 用幾年</text>
+        <rect x="305" y="10" width="285" height="150" style="fill:var(--m4)" class="stroke-ink" stroke-width="4"/>
+        <text x="447" y="55" text-anchor="middle" font-size="24" font-weight="900" class="on-color">花掉的時間</text>
+        <text x="447" y="95" text-anchor="middle" font-size="20" class="on-color">建置一次</text>
+        <text x="447" y="130" text-anchor="middle" font-size="20" class="on-color">＋ 每年維護 × 年數</text>
+        <path d="M152 162 V208 M447 162 V208" class="stroke-ink" stroke-width="4" fill="none"/>
+        <path d="M144 208 L152 218 L160 208 Z M439 208 L447 218 L455 208 Z" class="fill-ink"/>
+        <rect x="10" y="220" width="580" height="70" class="fill-surface stroke-ink" stroke-width="4"/>
+        <text x="300" y="264" text-anchor="middle" font-size="24" font-weight="900">淨省 ＝ 省下 − 花掉</text>
+      </svg>`,
+      caption: '淨省大於 0 才值得，而且這只是第一關；本課的「深入」會談帳面以外的理由。',
+    },
+    define: [
+      { term: '時間帳', en: 'time ledger', def: '每次省下的時間 × 次數 × 使用年數，減掉建置時間與維護時間。', example: '每週省 20 分、用 3 年，減掉 14 小時成本。' },
+      { term: '維護成本', en: 'maintenance cost', def: '自動化上線後，為了讓它繼續正常運作而花的時間。', example: '網站改版後修抓取規則。' },
+      { term: '回本點', en: 'break-even point', def: '累計省下的時間第一次超過累計花掉的時間的那一刻。', example: '第 17 週。' },
+    ],
+    examples: {
+      blocks: [
+        '先算一個具體的例子。你每週一要從三個試算表複製數字到週報，每次 20 分鐘；寫一支腳本自動彙整，估計要花 8 小時，之後每年大概要修 2 小時。',
+        { type: 'table', caption: '週報彙整的時間帳', head: ['項目', '算式', '結果'], rows: [
+          ['每年省下', '20 分 × 52 週', '約 17.3 小時'],
+          ['第 1 年花掉', '建置 8 ＋ 維護 2', '10 小時'],
+          ['第 1 年淨省', '17.3 − 10', '約 7.3 小時'],
+          ['用 3 年淨省', '52 − (8 ＋ 2 × 3)', '約 38 小時'],
+        ] },
+        '同一支腳本，如果週報一年後就改版、腳本不能用了，帳就只剩第一年的 7.3 小時。「會用幾年」是整筆帳裡最不確定、也最影響結果的數字，估的時候寧可保守。',
+        { type: 'widget', name: 'knobs', props: { title: '時間帳試算：淨省多少、第幾週回本', sliders: [
+          { id: 'save', label: '每次省幾分鐘', min: 1, max: 60, step: 1, value: 5, unit: '分' },
+          { id: 'freq', label: '每週做幾次', min: 1, max: 50, step: 1, value: 5, unit: '次' },
+          { id: 'years', label: '會用幾年', min: 1, max: 10, step: 1, value: 2, unit: '年' },
+          { id: 'build', label: '建置時數', min: 0, max: 80, step: 1, value: 6, unit: '小時' },
+          { id: 'maint', label: '每年維護時數', min: 0, max: 40, step: 1, value: 3, unit: '小時' },
+        ], compute: (v) => {
+          const saved = (v.save * v.freq * 52 * v.years) / 60;
+          const cost = v.build + v.maint * v.years;
+          const net = saved - cost;
+          const weeklyNet = (v.save * v.freq) / 60 - v.maint / 52;
+          const breakEven = weeklyNet <= 0 ? null : Math.ceil(v.build / weeklyNet);
+          const top = Math.max(saved, cost, 1);
+          let beText = '永遠回不了本';
+          if (breakEven !== null) beText = breakEven <= v.years * 52 ? `第 ${breakEven} 週` : `第 ${breakEven} 週（超過使用期間）`;
+          return { rows: [
+            { label: '省下的時間', value: `${saved.toFixed(1)} 小時`, ratio: saved / top },
+            { label: '花掉的時間', value: `${cost.toFixed(1)} 小時`, ratio: cost / top },
+            { label: '淨省', value: `${net.toFixed(1)} 小時（約 ${(net / 8).toFixed(1)} 個工作天）`, ratio: Math.max(0, net) / top },
+            { label: '回本時間', value: beText, ratio: breakEven === null ? 0 : Math.min(1, breakEven / (v.years * 52)) },
+          ], note: '預設：每次省 5 分鐘、每週 5 次、用 2 年，總共省下約 43.3 小時；建置 6 小時加上每年維護 3 小時，成本 12 小時，淨省約 31.3 小時，第 17 週回本。把「每年維護」拉到 19 小時以上，同一個自動化就變成虧本。' };
+        } } },
+        '拉拉看三件事。第一，把「會用幾年」從 2 拉到 1，淨省少掉的不只一半，因為建置成本沒有跟著變少。第二，把「每次省」拉到 1 分鐘，大多數組合都回不了本，這類小事寫成清單或快捷鍵就好。第三，維護時數是斜率：它每多 1 小時，回本點就往後推，拉高到一定程度，回本時間會直接變成「永遠回不了本」。',
+        { type: 'heading', id: 'm0-ledger-table', text: '速查表：兩年內最多值得花多久' },
+        'xkcd 的表用 5 年計算。下面這張是本書自己算的版本，改用 2 年（工具和流程常常兩年就換一輪）：格子裡是 2 年內總共會省下的時間，也就是建置加維護最多可以花多少。',
+        { type: 'table', caption: '2 年內省下的總時間（每次省 × 次數 × 2 年）', head: ['每次省', '每個工作天', '每週', '每月', '每年'], rows: [
+          ['30 秒', '4.3 小時', '52 分', '12 分', '1 分'],
+          ['1 分', '8.7 小時', '1.7 小時', '24 分', '2 分'],
+          ['5 分', '43.3 小時', '8.7 小時', '2 小時', '10 分'],
+          ['15 分', '130 小時', '26 小時', '6 小時', '30 分'],
+          ['1 小時', '520 小時', '104 小時', '24 小時', '2 小時'],
+        ] },
+        '讀法：一件每週做一次、每次 5 分鐘的事，兩年最多省 8.7 小時。如果寫腳本加上維護會超過一個工作天，帳面上就不划算；表的右下角大多數格子，答案都是「寫成清單就好」。',
+        { type: 'svg', svg: `<svg viewBox="0 0 600 320" role="img" aria-label="回本點示意圖：橫軸是時間，縱軸是累計小時；花掉的線從建置成本的高度開始，因為維護緩慢上升；省下的線從零開始快速上升；兩線交會處是回本點，之前是負債，之後才真的省時間">
+          <g data-free-ends="座標軸">
+            <path d="M60 30 V270 H580" class="stroke-ink" stroke-width="3" fill="none"/>
+          </g>
+          <g data-free-ends="折線">
+            <path d="M60 270 L580 60" style="stroke:var(--m2)" stroke-width="6" fill="none"/>
+            <path d="M60 200 L580 170" style="stroke:var(--m4)" stroke-width="6" fill="none"/>
+          </g>
+          <circle cx="262" cy="188" r="9" class="fill-ink"/>
+          <g data-free-ends="輔助線">
+            <path d="M262 198 V268" class="stroke-ink" stroke-width="2" stroke-dasharray="6 5" fill="none"/>
+          </g>
+          <text x="262" y="150" text-anchor="middle" font-size="20" font-weight="900">回本點</text>
+          <text x="380" y="70" font-size="20">省下（累計）</text>
+          <text x="400" y="218" font-size="20">花掉（累計）</text>
+          <text x="8" y="207" font-size="20">建置</text>
+          <text x="8" y="40" font-size="20">小時</text>
+          <text x="530" y="302" font-size="20">時間</text>
+        </svg>`, caption: '回本點之前，自動化是負債；之後才開始真的省時間。維護成本讓「花掉」那條線一直往上爬，它的斜率越接近「省下」那條，回本點就越遠。' },
+        { type: 'heading', id: 'm0-half', text: '半自動也是一筆帳' },
+        '回到週報的例子。20 分鐘裡，其實 5 分鐘是確認資料到齊，15 分鐘是複製貼上；如果只把複製貼上寫成一鍵腳本，建置大概 1.5 小時，每年維護 0.5 小時。',
+        { type: 'table', caption: '全自動 vs 一鍵半自動（用 3 年）', head: ['', '全自動', '一鍵半自動'], rows: [
+          ['每次省', '20 分', '15 分'],
+          ['3 年省下', '52 小時', '39 小時'],
+          ['建置＋維護', '8 ＋ 2 × 3 ＝ 14 小時', '1.5 ＋ 0.5 × 3 ＝ 3 小時'],
+          ['3 年淨省', '約 38 小時', '約 36 小時'],
+          ['出錯的風險', '資料沒到齊也會照跑', '人先確認才按下去'],
+        ] },
+        '淨省只差 2 小時，風險卻低很多；回本也快得多，半自動約第 7 週，全自動要到第 28 週。很多時候最好的答案不是「全自動」，而是把最花時間、最機械的那一段自動化，判斷留給人。',
+        { type: 'heading', id: 'm0-estimate', text: '怎麼把帳估得準一點' },
+        { type: 'list', ordered: true, items: [
+          '每次花多久：下次手動做時計時，做三次取平均，不要憑印象。',
+          '多常做：翻行事曆或寄件備份數一數；「好像每週都要」常常其實是每個月兩次。',
+          '建置多久：把工作拆成步驟分別估，每一步都留除錯時間；第一次寫這類自動化，再保守地多估一些。',
+          '維護多少：列出它依賴哪些「會變的東西」：網站畫面、密碼、檔案格式、別人的流程。每多一個依賴，維護就多一份。',
+        ] },
+        { type: 'table', caption: '依賴越容易變，維護越重', head: ['依賴', '多常變', '例子'], rows: [
+          ['自己電腦的資料夾與檔名', '很少', '整理下載資料夾'],
+          ['官方 API', '偶爾，通常會先公告', '從雲端試算表讀資料（第 4 部）'],
+          ['網頁畫面', '常常，而且不會通知你', '抓網頁上的價格（4-3）'],
+          ['別人手動填的表格', '隨時', '同事改了欄位名稱'],
+        ] },
+        { type: 'heading', id: 'm0-deep-ledger', text: '深入：帳面以外的理由，和算不進去的成本' },
+        '時間帳只算分鐘，但有些自動化省下的不是時間。第一是錯誤率：手動複製 200 格數字，錯一格的代價可能比多花 20 分鐘更大。第二是注意力：一件「記得要做」的事，即使只花 2 分鐘，也會一直占著腦袋的一角。',
+        '第三是可交接：寫成腳本的流程本身就是一份文件，換人做時不用從頭問。反過來也有算不進帳的成本：自動化讓你不再親手碰資料，比較晚發現資料本身的異常；一支只有你看得懂的腳本，在你請假時會變成別人的麻煩。',
+        'xkcd 那一回的滑鼠提示文字也開了個玩笑：查這張表、算這筆帳花的時間，也要算進成本。實務上，大部分的小任務看一眼速查表的量級就夠了；真正需要坐下來精算的，是建置要好幾天、或會影響別人工作的那種自動化。',
+        '還有一個帳上看不到的趨勢：建置成本會隨經驗下降。第一支改名腳本可能花你一個下午，第十支只要十分鐘，因為你會重用前面寫過的片段。所以剛開始學的時候，可以刻意挑幾件帳面勉強打平的任務練手，把它當成學費。',
+        { type: 'table', caption: '帳面虧本也可能值得做的情況', head: ['理由', '典型的例子'], rows: [
+          ['錯誤代價高', '金額、名單、對外寄送；錯一次的損失遠大於省下的分鐘'],
+          ['占用注意力', '「每週五記得備份」這類容易忘、忘了很麻煩的事'],
+          ['要交接或稽核', '流程需要每次都一樣，並且留下紀錄'],
+          ['學習', '第一次寫某種自動化，學到的技術會在下一個任務回收'],
+        ] },
+      ],
+    },
+    mistakes: [
+      { wrong: '只算建置時間，忘了維護。', why: '系統更新、網站改版、密碼過期都要回頭修，第二年起成本還在累積。', right: '帳裡放「每年維護時數 × 年數」，並記錄實際花了多少，下次估得更準。' },
+      { wrong: '把「每次省 5 分鐘」當成每次都省得到。', why: '自動化之後通常還要花時間檢查結果、處理例外。', right: '用「原本的時間 − 檢查與處理例外的時間」當每次節省。' },
+      { wrong: '帳面算出虧本，就認定不該做。', why: '錯誤代價、注意力、交接這些理由不在帳上。', right: '錯誤代價高但帳面虧時，先做清單或一鍵半自動，成本低很多。' },
+    ],
+    practice: [
+      { level: '深入思考', type: 'reveal', q: ['你每天花 3 分鐘把手機照片傳到電腦並改名。方案 A：寫一支腳本，預估建置 10 小時、每年維護 2 小時，傳輸加改名全包。方案 B：開啟雲端相簿的自動同步，設定 1 小時、不用維護，但只解決傳輸（約 2 分鐘），改名仍要手動。用兩年來比較，哪個划算？還有什麼帳上看不到的差別？'], answer: [
+        '先算：A 每年省 3 × 365 ÷ 60 ≈ 18.3 小時，兩年 36.5 小時，成本 10 ＋ 2 × 2 ＝ 14，淨省約 22.5 小時。B 每年省 2 × 365 ÷ 60 ≈ 12.2 小時，兩年約 24.3 小時，成本 1，淨省約 23.3 小時。帳面上兩者幾乎一樣，B 還略好。',
+        '差別在帳外：B 可能要付訂閱費（錢不是時間，要另外算），但它由廠商維護，你請假時也照樣跑；A 的改名規則完全照你的需求。實務上常見的解法是「拆開動作」：傳輸交給 B，只為最耗神的改名寫一支小腳本，建置時間會遠低於 10 小時。',
+      ] },
+    ],
+    keypoints: [
+      '時間帳：每次省多少 × 多常做 × 用幾年，減掉建置與維護。',
+      '「會用幾年」最不確定，估的時候要保守。',
+      '帳面以外，錯誤代價、注意力與交接也是理由。',
+    ],
+    sources: ['m0-xkcd1205'],
+  },
+
+  '0-3': {
+    goals: [
+      '用幾個問題，替一件任務選出腳本、排程、平台、RPA 或 AI',
+      '說出每種工具的強項與代價',
+      '知道什麼時候「不自動化」才是答案',
+    ],
+    analogy: {
+      text: [
+        '從台北到高雄，可以騎機車、開車、搭高鐵或搭飛機。沒有哪一種永遠最好：距離、預算、要不要帶大件行李，決定了答案。',
+        '自動化工具也像交通工具。腳本像自己開車，哪裡都能去但要會開；[[無程式碼平台]]像搭高鐵，站與站之間又快又穩，但只能停在有站的地方；RPA 像請人照著你的路線代駕，什麼路都能走，但慢，而且路一改就迷路。',
+      ],
+      limit: ['交通工具選錯頂多晚到；自動化工具選錯，會在半年後變成搬不走的負擔，例如流程綁死在某個平台的計費方式，或一支沒人敢改的腳本。選工具時也要想「之後怎麼換掉它」。'],
+    },
+    model: {
+      svg: `<svg viewBox="0 0 600 440" role="img" aria-label="選工具的決策地圖：先問值得自動化嗎，否就寫檢查清單；是就問資料在哪裡：自己電腦的檔案用腳本加排程，雲端服務之間用平台或 API，只有操作畫面才用 RPA；任何路線如果要讀懂自由文字，就加一個 AI 步驟與人工確認">
+        <rect x="170" y="10" width="260" height="60" class="fill-surface stroke-ink" stroke-width="4"/>
+        <text x="300" y="48" text-anchor="middle" font-size="22" font-weight="900">值得自動化嗎？</text>
+        <rect x="480" y="10" width="110" height="60" style="fill:var(--m5)" class="stroke-ink" stroke-width="4"/>
+        <text x="535" y="48" text-anchor="middle" font-size="22" font-weight="900" class="on-color">檢查清單</text>
+        <path d="M432 40 H468" class="stroke-ink" stroke-width="4" fill="none"/>
+        <path d="M468 32 L478 40 L468 48 Z" class="fill-ink"/>
+        <text x="436" y="26" font-size="20">不是</text>
+        <path d="M300 72 V98" class="stroke-ink" stroke-width="4" fill="none"/>
+        <path d="M292 98 L300 108 L308 98 Z" class="fill-ink"/>
+        <text x="312" y="96" font-size="20">值得</text>
+        <rect x="160" y="110" width="280" height="60" class="fill-surface stroke-ink" stroke-width="4"/>
+        <text x="300" y="148" text-anchor="middle" font-size="22" font-weight="900">資料在哪裡？</text>
+        <path d="M300 172 V238 M100 238 V205 H500 V238" class="stroke-ink" stroke-width="4" fill="none"/>
+        <path d="M92 238 L100 248 L108 238 Z M292 238 L300 248 L308 238 Z M492 238 L500 248 L508 238 Z" class="fill-ink"/>
+        <rect x="10" y="250" width="180" height="110" style="fill:var(--m1)" class="stroke-ink" stroke-width="4"/>
+        <text x="100" y="282" text-anchor="middle" font-size="20" class="on-color">自己電腦的檔案</text>
+        <text x="100" y="314" text-anchor="middle" font-size="22" font-weight="900" class="on-color">腳本＋排程</text>
+        <text x="100" y="344" text-anchor="middle" font-size="18" class="on-color">第 1、2 部</text>
+        <rect x="210" y="250" width="180" height="110" style="fill:var(--m4)" class="stroke-ink" stroke-width="4"/>
+        <text x="300" y="282" text-anchor="middle" font-size="20" class="on-color">雲端服務之間</text>
+        <text x="300" y="314" text-anchor="middle" font-size="22" font-weight="900" class="on-color">平台或 API</text>
+        <text x="300" y="344" text-anchor="middle" font-size="18" class="on-color">第 4、5 部</text>
+        <rect x="410" y="250" width="180" height="110" style="fill:var(--m7)" class="stroke-ink" stroke-width="4"/>
+        <text x="500" y="282" text-anchor="middle" font-size="20" class="on-color">只有操作畫面</text>
+        <text x="500" y="314" text-anchor="middle" font-size="22" font-weight="900" class="on-color">RPA</text>
+        <text x="500" y="344" text-anchor="middle" font-size="18" class="on-color">5-3，最後手段</text>
+        <rect x="10" y="380" width="580" height="50" class="fill-surface stroke-ink" stroke-width="3" stroke-dasharray="10 6"/>
+        <text x="300" y="412" text-anchor="middle" font-size="18">要讀懂自由文字：任一路線加 AI 步驟與人工確認</text>
+      </svg>`,
+      caption: '先過「值得嗎」那一關，再看資料在哪裡。AI 不是第四條路，而是可以插進任何一條路的一個步驟（第 6 部）。',
+    },
+    define: [
+      { term: '無程式碼平台', en: 'no-code platform', def: '用拖拉積木的方式串接雲端服務的網站，例如 Zapier、Make、n8n、Power Automate（第 5 部）。', example: '表單有新回覆，就寫進試算表並通知群組。' },
+      { term: 'RPA', en: 'robotic process automation', def: '模擬人在畫面上點擊、輸入的自動化，用在沒有 API 的系統。', example: '每天登入舊系統、點「匯出」、存檔。' },
+      { term: 'API', en: 'application programming interface', def: '服務開給程式用的窗口：程式送出請求、拿回結構化的資料，不用操作畫面（第 4 部）。', example: '用程式向雲端試算表要某個工作表的內容。' },
+    ],
+    examples: {
+      blocks: [
+        '先看四件真實的任務怎麼走這張地圖：',
+        { type: 'table', caption: '四件任務的選擇', head: ['任務', '值得嗎', '資料在哪', '選擇', '為什麼'], rows: [
+          ['每月把對帳單 PDF 改名歸檔', '每月 10 分，勉強', '自己電腦', '一鍵腳本，手動執行', '頻率低，不必排程'],
+          ['表單新回覆寫進試算表並通知', '每天好幾次', '雲端服務之間', '無程式碼平台', '兩端都有現成連接器'],
+          ['每天從舊系統匯出報表', '每天 15 分', '只有操作畫面', '先找匯出排程或 API，真的沒有才 RPA', '畫面一改 RPA 就壞'],
+          ['客服信分類並草擬回覆', '每天 1 小時', '雲端信箱', '平台或腳本＋AI 步驟＋人工確認', '分類要讀懂文字，寄出前要人看'],
+          ['每天把工作資料夾備份到外接硬碟', '每天，忘了很麻煩', '自己電腦', '腳本＋排程', '錯誤代價高，時間帳之外的理由（0-2）'],
+          ['手機拍收據，存進記帳試算表', '每週幾次', '手機加雲端', '手機捷徑＋平台或 AI 抽取', '收據是照片，金額要從圖裡讀出來'],
+        ] },
+        '換成你自己的任務試試。下面的選擇沒有標準答案，選完會看到建議的路線和理由；改一個條件，路線就跟著變。',
+        { type: 'widget', name: 'm0picker' },
+        '多試幾種組合會發現兩個規律。頻率決定要不要觸發器：一年幾次的事，答案幾乎都是清單；每月一次的事，常常停在一鍵半自動。資料在哪裡決定主要工具，「要不要讀懂文字」只是在路線上多插一個 AI 步驟和一個人工確認點。',
+        { type: 'heading', id: 'm0-tools', text: '五種工具的強項與代價' },
+        { type: 'table', caption: '本書會用到的工具類型', head: ['工具', '強項', '代價', '本書哪裡'], rows: [
+          ['腳本（PowerShell、bash、Python）', '免費、什麼都能做、可以放進版本控制', '要學語法；跨平台要注意細節（1-4）', '第 1 部'],
+          ['排程與事件觸發', '讓腳本自己跑', '電腦要開著；失敗時沒人看到', '第 2 部'],
+          ['無程式碼平台', '串雲端服務最快、有現成連接器', '按執行次數或步驟計費；流程綁在平台上', '第 5 部'],
+          ['RPA、捷徑', '能操作沒有 API 的畫面', '畫面一改就壞；速度慢', '5-3'],
+          ['AI（LLM）步驟', '能處理自由文字：分類、摘要、抽取', '結果每次可能不同；要花費與人工確認', '第 6 部'],
+        ] },
+        { type: 'table', caption: '同一件事的三種做法：每週把表單回覆整理成一份摘要', head: ['做法', '建置', '持續成本', '適合'], rows: [
+          ['手動照清單做', '幾乎 0', '每週 30 分鐘', '回覆很少、格式常變'],
+          ['無程式碼平台', '1–2 小時', '平台方案費（5-1），量大時增加', '不寫程式、量不大'],
+          ['腳本＋API＋排程', '半天到一天', '電腦或雲端排程、偶爾維護', '量大、要客製摘要格式'],
+        ] },
+        '三種做法沒有對錯，差在你手上有什麼：時間、預算，還是寫程式的意願。表裡的時數是示意的量級，實際要用 0-2 的時間帳套進你自己的數字。',
+        { type: 'svg', svg: `<svg viewBox="0 0 600 330" role="img" aria-label="混合使用的例子：排程每天 08:00 啟動，腳本下載昨天的客服信，AI 分類並草擬回覆，最後由人確認後才寄出">
+          <rect x="10" y="10" width="120" height="56" style="fill:var(--m2)" class="stroke-ink" stroke-width="4"/>
+          <text x="70" y="46" text-anchor="middle" font-size="22" font-weight="900" class="on-color">排程</text>
+          <rect x="150" y="10" width="440" height="56" class="fill-surface stroke-ink" stroke-width="4"/>
+          <text x="370" y="46" text-anchor="middle" font-size="20">每天 08:00 啟動</text>
+          <rect x="10" y="94" width="120" height="56" style="fill:var(--m1)" class="stroke-ink" stroke-width="4"/>
+          <text x="70" y="130" text-anchor="middle" font-size="22" font-weight="900" class="on-color">腳本</text>
+          <rect x="150" y="94" width="440" height="56" class="fill-surface stroke-ink" stroke-width="4"/>
+          <text x="370" y="130" text-anchor="middle" font-size="20">下載昨天的客服信</text>
+          <rect x="10" y="178" width="120" height="56" style="fill:var(--m6)" class="stroke-ink" stroke-width="4"/>
+          <text x="70" y="214" text-anchor="middle" font-size="22" font-weight="900" class="on-color">AI</text>
+          <rect x="150" y="178" width="440" height="56" class="fill-surface stroke-ink" stroke-width="4"/>
+          <text x="370" y="214" text-anchor="middle" font-size="20">分類並草擬回覆</text>
+          <rect x="10" y="262" width="120" height="56" style="fill:var(--m5)" class="stroke-ink" stroke-width="4"/>
+          <text x="70" y="298" text-anchor="middle" font-size="22" font-weight="900" class="on-color">人工</text>
+          <rect x="150" y="262" width="440" height="56" class="fill-surface stroke-ink" stroke-width="4"/>
+          <text x="370" y="298" text-anchor="middle" font-size="20">確認之後才寄出</text>
+          <path d="M370 68 V82 M370 152 V166 M370 236 V250" class="stroke-ink" stroke-width="4" fill="none"/>
+          <path d="M362 82 L370 92 L378 82 Z M362 166 L370 176 L378 166 Z M362 250 L370 260 L378 250 Z" class="fill-ink"/>
+        </svg>`, caption: '實務上一條自動化常常混用好幾種工具。地圖選的是主要骨架，其他工具當成插進去的步驟。' },
+        { type: 'heading', id: 'm0-exit', text: '選之前先想：之後怎麼換掉它' },
+        '每個工具都有退場成本，也就是哪天要換掉它時得花的力氣。選的時候問三件事，答得出來的工具，之後換起來就不痛。',
+        { type: 'table', caption: '三種工具的退場成本', head: ['工具', '要問的事', '降低退場成本的做法'], rows: [
+          ['無程式碼平台', '流程能不能匯出？換平台要重做幾個步驟？', '每條流程寫一段說明：觸發器、每一步做什麼、用到哪些帳號'],
+          ['腳本', '別人看得懂嗎？放在哪裡？', '放進版本控制，開頭註解寫用途與用法'],
+          ['RPA', '畫面改版時誰來修？', '記錄每一步點的是哪個按鈕，並設定失敗通知'],
+        ] },
+        '起步時，挑「最不需要學新東西」的那條路。會一點 PowerShell 就先寫腳本，已經在用某個平台就先在平台上做；等流程跑順、量變大了，再換到更合適的工具，這時候你也已經知道真正的需求是什麼。',
+        { type: 'heading', id: 'm0-ai-write', text: '讓 AI 幫你寫腳本，也要走同一張地圖' },
+        '現在請 AI 寫一支腳本只要幾十秒，這會讓「腳本」這條路的建置成本大幅下降，時間帳也跟著改變。但地圖的問題不變：值不值得、資料在哪裡、失敗時誰知道。',
+        'AI 寫的腳本有兩個要求。第一，你要讀得懂每一行在做什麼，第 1 部就是為了這個；第二，第一次執行一律先預演，確認它只會動到你預期的檔案。第 6 部會用 Claude Code 把這件事做成可以重複的流程（6-2）。',
+        { type: 'heading', id: 'm0-deep-dont', text: '深入：什麼時候答案是「不自動化」' },
+        '有三種情況先別自動化。第一，流程本身還在變：每個月步驟都不一樣，自動化的是一個移動中的靶，先手動跑三次、寫成清單，等步驟穩定再說。',
+        '第二，例外比常規多：十次裡有四次要人判斷，自動化只是把判斷延後，還多一層要除錯的程式。第三，失敗的代價無法挽回又沒有確認點，例如自動寄信給全部客戶、自動刪檔；這類動作至少要有 [[dry-run]]（先預演）和人工確認，第 8 部會細講。',
+        '「不自動化」也不是什麼都不做。寫成清單本身就是自動化的第一步：清單上的每一行，就是之後腳本裡的一個步驟；跑過幾次、發現某幾行從來不需要判斷，那幾行就是最先該交給電腦的部分。',
+        '還有一條成本的取捨線：平台通常按執行次數或步驟計費，量小時便宜方便，量大時腳本加排程往往比較省（5-1 有計費比較）。反過來，腳本不用錢，但寫它和修它的時間就是你的成本，這筆要回到 0-2 的時間帳去算。',
+      ],
+    },
+    practice: [
+      { level: '深入思考', type: 'reveal', q: ['活動報名用線上表單收集，每筆新報名要寄確認信並通知工作群組。平常每天約 5 筆，但活動前一週會暴增到每天 300 筆。用決策地圖和成本想一想：一開始該選什麼？暴增時會出什麼問題？'], answer: [
+        '資料在雲端服務之間，兩端都有現成連接器，一開始用無程式碼平台最快，每天 5 筆的執行量也便宜。',
+        '暴增時有兩個問題。第一是計費：平台多半按執行次數或步驟算，300 筆 × 每筆好幾個步驟，一週就可能超過方案額度（5-1）。第二是通知：群組每天收到 300 則訊息等於沒有通知。比較好的設計是把「每筆都通知」改成「每小時彙整一次」，這同時降低執行次數；量長期都很大時，再考慮改用腳本加 API 與排程。重點是先用最快的工具驗證流程，並在設計時預留換掉它的路。',
+      ] },
+    ],
+    mistakes: [
+      { wrong: '先挑工具，再找事情給它做。', why: '剛學會新平台就想用，容易把簡單的事做複雜。', right: '從任務出發：先過時間帳，再看資料在哪裡。' },
+      { wrong: '有 API 可以用，卻選 RPA 去點畫面。', why: '畫面一改版 RPA 就壞，而且慢。', right: '先找官方 API、匯出功能或現成連接器，RPA 留到最後。' },
+      { wrong: '把 AI 當成整條流程的主角。', why: 'LLM 的輸出每次可能不同，整條流程交給它很難除錯。', right: '固定的步驟用腳本或平台，只把要讀懂文字的那一步交給 AI，並加人工確認點。' },
+    ],
+    keypoints: [
+      '先問值不值得，再問資料在哪裡。',
+      '自己電腦用腳本，雲端之間用平台或 API，只有畫面才用 RPA。',
+      'AI 是插進流程的一個步驟，不是整條路。',
+    ],
+    sources: ['m0-xkcd1205'],
+  },
+});
+</script>

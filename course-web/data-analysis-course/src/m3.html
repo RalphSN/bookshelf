@@ -1,0 +1,344 @@
+<script>
+/* ==========================================================================
+   模組 3：轉換：分組、合併、樞紐
+   ========================================================================== */
+defineTerms({
+  'groupby': { en: 'groupby', def: 'pandas 依一欄或多欄的值把列分組，再對每組做彙總、轉換或篩選。對應 SQL 的 GROUP BY。', example: '`df.groupby("store")["amount"].sum()`', lesson: '3-1' },
+  '拆分—套用—合併': { en: 'split-apply-combine', def: '分組計算的三個步驟：依鍵把資料拆成小組，每組各自套用同一個計算，再把結果合併成一張表。', example: '依門市拆、每組加總、拼成「門市 → 營業額」。', lesson: '3-1' },
+  'merge': { en: 'merge', def: 'pandas 依鍵欄把兩張表的列配對接起來，`how` 決定沒配到的列要不要留。對應 SQL 的 JOIN。', example: '`orders.merge(stores, on="store_id", how="left")`', lesson: '3-2' },
+  'pivot table': { en: 'pivot table', def: '樞紐分析表：把一欄的值攤開成欄標題，另一欄當列標題，格子裡放彙總值。pandas 用 `pivot_table`。', example: '列是月份、欄是門市、格子是營業額加總。', lesson: '3-3' },
+  '長格式': { en: 'long format', def: '每一列是一筆觀測：識別欄（例如月份、門市）加一個值。列多欄少，適合程式分組、畫圖。', example: '`month, store, amount` 三欄、9 列。', lesson: '3-3' },
+  '寬格式': { en: 'wide format', def: '同一種量分散在多個欄位，例如每個門市一欄。列少欄多，適合人閱讀與比較。', example: '`month, Taipei, Taichung, Kaohsiung`、3 列。', lesson: '3-3' },
+});
+
+defineSources({
+  'm3-pd-groupby': { title: 'pandas 使用者指南：Group by: split-apply-combine', url: 'https://pandas.pydata.org/docs/user_guide/groupby.html' },
+  'm3-pd-groupby-api': { title: 'pandas API：DataFrame.groupby（sort、dropna、observed 預設值）', url: 'https://pandas.pydata.org/docs/reference/api/pandas.DataFrame.groupby.html' },
+  'm3-wickham-sac': { title: 'Hadley Wickham（2011）The Split-Apply-Combine Strategy for Data Analysis，Journal of Statistical Software 40(1)', url: 'https://www.jstatsoft.org/article/view/v040i01' },
+  'm3-pd-merge': { title: 'pandas API：merge（how、validate、indicator；null 鍵會互相配對）', url: 'https://pandas.pydata.org/docs/reference/api/pandas.merge.html' },
+  'm3-pd-merging': { title: 'pandas 使用者指南：Merge, join, concatenate and compare', url: 'https://pandas.pydata.org/docs/user_guide/merging.html' },
+  'm3-pd30': { title: 'pandas 3.0.0 版本說明（merge 新增 left_anti、right_anti；groupby observed 預設 True）', url: 'https://pandas.pydata.org/docs/whatsnew/v3.0.0.html' },
+  'm3-pd-reshape': { title: 'pandas 使用者指南：Reshaping and pivot tables', url: 'https://pandas.pydata.org/docs/user_guide/reshaping.html' },
+  'm3-pd-pivot-table': { title: 'pandas API：pivot_table（aggfunc 預設 mean、fill_value、margins）', url: 'https://pandas.pydata.org/docs/reference/api/pandas.pivot_table.html' },
+  'm3-wickham-tidy': { title: 'Hadley Wickham（2014）Tidy Data，Journal of Statistical Software 59(10)', url: 'https://www.jstatsoft.org/article/view/v059i10' },
+});
+
+/* 圖用的小工具 */
+function m3Box(x, y, w, h, color, title, sub) {
+  const look = color ? `style="fill:var(--${color})" class="stroke-ink"` : 'class="fill-surface stroke-ink"';
+  const ink = color ? ' class="on-color"' : '';
+  const ty = sub ? y + h / 2 - 4 : y + h / 2 + 7;
+  return `<rect x="${x}" y="${y}" width="${w}" height="${h}" ${look} stroke-width="3"/>`
+    + `<text x="${x + w / 2}" y="${ty}" text-anchor="middle" font-size="19" font-weight="900"${ink}>${title}</text>`
+    + (sub ? `<text x="${x + w / 2}" y="${y + h / 2 + 20}" text-anchor="middle" font-size="18"${ink}>${sub}</text>` : '');
+}
+/* 小格子：一列資料，文字置中 */
+function m3Cell(x, y, w, h, color, text) {
+  const look = color ? `style="fill:var(--${color})" class="stroke-ink"` : 'class="fill-surface stroke-ink"';
+  return `<rect x="${x}" y="${y}" width="${w}" height="${h}" ${look} stroke-width="2"/><text x="${x + w / 2}" y="${y + h / 2 + 6}" text-anchor="middle" font-size="18"${color ? ' class="on-color"' : ''}>${text}</text>`;
+}
+function m3Marker(id) {
+  return `<defs><marker id="${id}" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" class="fill-ink"/></marker></defs>`;
+}
+function m3Line(d, id, both) { return `<path d="${d}" class="stroke-ink" stroke-width="3" fill="none" marker-end="url(#${id})"${both ? ` marker-start="url(#${id})"` : ''}/>`; }
+const M3_GROUP_COLOR = { 台北: 'm2', 台中: 'm4', 高雄: 'm3' };
+
+const M3_SALES_CSV = `month,store,category,amount
+2026-10,Taipei,drink,120
+2026-10,Taipei,food,210
+2026-10,Taichung,drink,80
+2026-10,Taichung,food,150
+2026-10,Kaohsiung,drink,95
+2026-10,Kaohsiung,food,170
+2026-11,Taipei,drink,135
+2026-11,Taipei,food,240
+2026-11,Taichung,drink,90
+2026-11,Taichung,food,160
+2026-11,Kaohsiung,drink,88
+2026-11,Kaohsiung,food,182
+2026-12,Taipei,drink,150
+2026-12,Taipei,food,265
+2026-12,Taichung,drink,85
+2026-12,Taichung,food,175
+2026-12,Kaohsiung,drink,102
+2026-12,Kaohsiung,food,190
+`;
+
+defineLessons({
+  '3-1': {
+    goals: [
+      '用拆分—套用—合併說出 groupby 每一步在做什麼',
+      '寫出單一彙總、具名多重彙總、多鍵分組與 transform',
+      '避開缺值鍵消失、count 與 size 混用、平均再平均三個陷阱',
+    ],
+    analogy: {
+      text: ['選舉開票：每張選票先送到所屬的投票所（拆分），各投票所各自計票（套用），最後中選會把各所的票數彙整成一張總表（合併）。', '[[groupby]] 就是這三步。你只要說「依哪一欄分」和「每組算什麼」，搬運與彙整 pandas 會做。'],
+      limit: ['開票只做加總；groupby 的「套用」可以是平均、最大值，也可以不縮成一列，例如替每一列算出「占所屬組別的比例」（transform）。'],
+    },
+    model: {
+      svg: `<svg viewBox="0 0 560 250" role="img" aria-label="拆分—套用—合併：原表 6 列混著台北、台中、高雄；拆分後台北 3 列、台中 2 列、高雄 1 列；套用 sum 後台北 360、台中 170、高雄 95；合併成 3 列的結果表">
+        ${m3Marker('m3a1')}
+        <text x="10" y="26" font-size="19" font-weight="900">1 原表</text>
+        <text x="140" y="26" font-size="19" font-weight="900">2 拆分</text>
+        <text x="270" y="26" font-size="19" font-weight="900">3 套用</text>
+        <text x="430" y="26" font-size="19" font-weight="900">4 合併</text>
+        ${m3Line('M76 20 H130', 'm3a1')}${m3Line('M206 20 H260', 'm3a1')}${m3Line('M336 20 H420', 'm3a1')}
+        ${[['台北', 120], ['台中', 80], ['台北', 150], ['高雄', 95], ['台中', 90], ['台北', 90]].map(([k, v], i) => m3Cell(10, 44 + i * 32, 100, 26, M3_GROUP_COLOR[k], `${k} ${v}`)).join('')}
+        ${[['台北', 120, 44], ['台北', 150, 72], ['台北', 90, 100], ['台中', 80, 140], ['台中', 90, 168], ['高雄', 95, 208]].map(([k, v, y]) => m3Cell(140, y, 100, 26, M3_GROUP_COLOR[k], `${k} ${v}`)).join('')}
+        ${[['台北', 'sum = 360', 72], ['台中', 'sum = 170', 154], ['高雄', 'sum = 95', 208]].map(([k, t, y]) => m3Cell(270, y, 120, 26, M3_GROUP_COLOR[k], t)).join('')}
+        ${[['台中', 170], ['台北', 360], ['高雄', 95]].map(([k, v], i) => m3Cell(430, 44 + i * 32, 120, 26, M3_GROUP_COLOR[k], `${k} ${v}`)).join('')}
+      </svg>`,
+      caption: '合併後的結果依鍵排序（預設 `sort=True`），所以台中排在台北前面；鍵變成結果的索引。',
+    },
+    define: [
+      { term: 'groupby', en: 'groupby', def: '依鍵分組，再對每組計算。', example: '`df.groupby("store")`' },
+      { term: '拆分—套用—合併', en: 'split-apply-combine', def: '拆成小組、各自計算、拼回一張表。', example: '每家門市的營業額加總。' },
+    ],
+    examples: {
+      blocks: [
+        { type: 'heading', id: 'anim', text: '一步一步看 groupby' },
+        '下面是 8 筆訂單。按「下一步」看列怎麼被拆開、計算、合併；也可以切換彙總函式，看第 3、4 步的結果怎麼變。焦點在動畫區時，方向鍵也能切換步驟。',
+        { type: 'widget', name: 'm3split', props: { keyName: 'store', valName: 'amount', rows: [{ key: '台北', val: 120 }, { key: '台中', val: 80 }, { key: '台北', val: 150 }, { key: '高雄', val: 95 }, { key: '台中', val: 90 }, { key: '台北', val: 90 }, { key: '高雄', val: 110 }, { key: '台中', val: 70 }] } },
+        { type: 'heading', id: 'worked', text: '完整範例：三家門市一季的營業額' },
+        '情境：三家門市 10 到 12 月，每月分飲料（drink）和餐點（food）兩類記營業額，共 18 列。要回答三個問題：每家門市一季賣多少、平均每筆多少、每一列占自家門市的幾 %。',
+        { type: 'widget', name: 'pyrun', props: {
+          title: '分組彙總的四種寫法',
+          packages: ['pandas'],
+          files: { 'sales.csv': M3_SALES_CSV },
+          code: "import pandas as pd\ndf = pd.read_csv('sales.csv')\n\n# 1. 單一彙總\nprint(df.groupby('store')['amount'].sum())\n\n# 2. 具名的多重彙總：新欄名=(來源欄, 函式)\nsummary = df.groupby('store').agg(\n    total=('amount', 'sum'),\n    avg=('amount', 'mean'),\n    rows=('amount', 'size'),\n)\nprint(summary.round(1))\n\n# 3. 多個鍵；as_index=False 讓鍵留在欄位裡\nprint(df.groupby(['month', 'store'], as_index=False)['amount'].sum().head(4))\n\n# 4. transform：結果和原表一樣長\ndf['share'] = df['amount'] / df.groupby('store')['amount'].transform('sum')\nprint(df.head(4).round(3))",
+          note: '預期：Kaohsiung 827、Taichung 740、Taipei 1120；Taipei 平均 186.7；10 月 Kaohsiung 265；第一列 share 是 0.107（120 ÷ 1120）。',
+        } },
+        '`agg` 的具名寫法讓結果欄名一目了然，比 `agg(["sum", "mean"])` 產生的兩層欄名好處理。`as_index=False` 讓 `month`、`store` 留在普通欄位，方便接著 [[merge]]（3-2）或畫圖。',
+        { type: 'svg', svg: `<svg viewBox="0 0 560 260" role="img" aria-label="agg 和 transform 的形狀差別：agg 把 6 列縮成每組一列共 3 列；transform 回傳 6 列，每一列填入所屬組的加總，可以直接接回原表">
+          ${m3Marker('m3a2')}
+          <text x="10" y="30" font-size="19" font-weight="900">agg：每組一列</text>
+          <text x="290" y="30" font-size="19" font-weight="900">transform：每列都在</text>
+          ${[['台北', 120], ['台中', 80], ['台北', 150], ['高雄', 95], ['台中', 90], ['台北', 90]].map(([k, v], i) => `${m3Cell(10, 50 + i * 32, 90, 26, M3_GROUP_COLOR[k], v)}${m3Cell(290, 50 + i * 32, 90, 26, M3_GROUP_COLOR[k], v)}${m3Cell(430, 50 + i * 32, 120, 26, M3_GROUP_COLOR[k], k === '台北' ? 360 : k === '台中' ? 170 : 95)}`).join('')}
+          ${[['台中', 170], ['台北', 360], ['高雄', 95]].map(([k, v], i) => m3Cell(140, 50 + i * 32, 120, 26, M3_GROUP_COLOR[k], `${k} ${v}`)).join('')}
+          ${m3Line('M100 127 H138', 'm3a2')}${m3Line('M380 127 H428', 'm3a2')}
+        </svg>`, caption: '要「每組一個數字」用 `agg`；要「每一列知道自己那組的數字」（占比、和組平均的差、分組圍欄）用 `transform`。' },
+        'transform 最常見的兩個用途：和自己那組比，以及分組套用同一個規則。下面第一段算每一列比自家門市的平均多多少；第二段是 2-3 深入段落提到的「分組算 IQR 圍欄」，飲料和餐點各用自己的四分位數。',
+        { type: 'code', lang: 'python', title: '和組平均比、分組圍欄', code: "df['vs_avg'] = df['amount'] - df.groupby('store')['amount'].transform('mean')\n# 第一列 Taipei 120：比台北平均 186.7 少 66.7\n\ng = df.groupby('category')['amount']\nq1 = g.transform('quantile', 0.25)\nq3 = g.transform('quantile', 0.75)\niqr = q3 - q1\ndf['flag'] = (df['amount'] < q1 - 1.5 * iqr) | (df['amount'] > q3 + 1.5 * iqr)\nprint(df['flag'].sum())   # 0：這份資料各品類都沒有異常值" },
+        { type: 'heading', id: 'derived', text: '依算出來的值分組' },
+        '分組的鍵不一定是現成的欄位。想知道「小單、中單、大單」各有幾筆、各賣多少，先用 `pd.cut` 把金額切成區間，再拿這個新欄分組。也可以直接拿一個布林條件或日期的月份（2-2 的 `.dt.month`）當鍵。',
+        { type: 'code', lang: 'python', title: '依金額區間分組', code: "df['bucket'] = pd.cut(df['amount'], bins=[0, 100, 200, 300],\n                      labels=['small', 'mid', 'large'])\nprint(df.groupby('bucket')['amount'].agg(['size', 'sum']))\n#         size   sum\n# small      5   438\n# mid       10  1534\n# large      3   715\n\nprint(df.groupby(df['amount'] >= 150)['amount'].size())   # False 8、True 10" },
+        '`pd.cut` 的區間預設是左開右閉：`(100, 200]` 包含 200、不含 100。切點選在哪裡會改變結論，例如把 150 的單算成中單還是大單；報告裡要寫出切點，最好依業務上已經在用的定義（例如免運門檻）。',
+        { type: 'heading', id: 'sql', text: '和 SQL 的 GROUP BY 對照' },
+        { type: 'table', head: ['SQL（見《資料庫與 SQL》1-2）', 'pandas', '備註'], rows: [
+          ['`SELECT store, SUM(amount) … GROUP BY store`', '`df.groupby("store")["amount"].sum()`', '結果的鍵變成索引'],
+          ['`COUNT(*)`', '`.size()`', '算列數，包含缺值'],
+          ['`COUNT(amount)`', '`.count()`', '只算非缺值'],
+          ['`HAVING SUM(amount) > 1000`', '`.filter(lambda g: g["amount"].sum() > 1000)`；或先彙總再用布林遮罩篩', '`filter` 回傳原表中符合條件的組的所有列'],
+          ['`ORDER BY 2 DESC`', '`.sort_values(ascending=False)`', '分組本身已依鍵排序'],
+          ['`GROUP BY` 遇到 NULL 鍵', '預設丟掉缺值鍵（`dropna=True`）', 'SQL 會把 NULL 當成一組，兩邊不同'],
+        ] },
+        { type: 'heading', id: 'deep', text: '深入：消失的列、count 與 size、平均的平均' },
+        'groupby 預設 `dropna=True`：鍵是缺值的列整組被丟掉，不報錯也不警告。四筆資料加總是 10，其中一筆的 store 是缺值，分組加總只剩 7。2-1 清理時沒處理鍵欄的缺值，這裡就會少算；要保留就寫 `groupby("store", dropna=False)`。',
+        '「平均的平均」只在每組列數相同時才等於整體平均。A 店 1 筆 1000 元、B 店 9 筆各 100 元：兩店平均的平均是 550，所有訂單的平均是 190。要整體平均就回到原始列算，或用加權平均：先加總 sum 與 size，再相除。',
+        'pandas 3.0 把 `observed` 的預設值改成 `True`：用類別型（category）當鍵時，只出現實際有資料的類別。內建函式名稱（`"sum"`、`"mean"`）走向量化的快速路徑；`apply(lambda g: …)` 對每組呼叫一次 Python 函式，組數上萬時會慢很多，能用 `agg`、`transform` 就不要用 `apply`。這套三步驟的說法來自 Wickham 2011 年的論文，R 的 dplyr 與 SQL 的 GROUP BY 都是同一個思路。',
+      ],
+    },
+    mistakes: [
+      { wrong: '店名欄有缺值，直接 `groupby("store").sum()` 當成全公司的分店明細。', why: '預設 `dropna=True`，鍵是缺值的列被丟掉，各組加總起來比全表少。', right: '先處理鍵欄的缺值（2-1），或用 `dropna=False` 讓缺值成為一組，並核對分組加總等於全表加總。' },
+      { wrong: '用 `count()` 算訂單筆數。', why: '`count()` 不算缺值，金額空白的訂單會少算。', right: '算列數用 `size()`；只想算「有金額的列」才用 `count()`。' },
+      { wrong: '先算每家門市的平均客單價，再對這些平均取平均當全公司客單價。', why: '各店筆數不同時，小店的權重被放大。', right: '回到原始列直接算 `df["amount"].mean()`，或用各店的總額與筆數做加權。' },
+    ],
+    practice: [
+      { level: '深入思考', type: 'reveal', q: ['用本課的 sales.csv，找出每家門市「營業額最高的那個月」，結果要有 store、month、amount 三欄。注意每個月有 drink、food 兩列。請寫出步驟並說明每一步的形狀。'], answer: ['第一步，先把同店同月的兩類加起來：`m = df.groupby(["store", "month"], as_index=False)["amount"].sum()`，18 列變 9 列（3 店 × 3 月）。直接在原表找最大值，找到的是「最大的一列」（例如 Taipei 12 月 food 265），不是最大的月。', '第二步，在每家門市裡找最大的那一列：`m.loc[m.groupby("store")["amount"].idxmax()]`，或 `m.sort_values("amount", ascending=False).drop_duplicates("store")`。結果 3 列：Kaohsiung 2026-12 292、Taichung 2026-12 260、Taipei 2026-12 415。', '邊界：如果兩個月一樣高，`idxmax` 和 `drop_duplicates` 都只留一個。要全部留下，改用 transform：`m[m["amount"] == m.groupby("store")["amount"].transform("max")]`。'] },
+    ],
+    keypoints: [
+      'groupby 是拆分—套用—合併：依鍵拆組，每組各自算，拼成一張以鍵為索引的表。',
+      '`agg` 每組一列，`transform` 每列都在；具名彙總 `agg(新欄=(來源欄, 函式))` 最好讀。',
+      '鍵有缺值會被丟掉、`count` 不算缺值、平均的平均要加權，這三件事最常算錯。',
+    ],
+    sources: ['m3-pd-groupby', 'm3-pd-groupby-api', 'm3-pd30', 'm3-wickham-sac'],
+  },
+
+  '3-2': {
+    goals: [
+      '說出 merge 怎麼一列一列配對，以及 inner、left、outer 各留下哪些列',
+      '用 indicator 與 validate 檢查合併有沒有漏掉或重複',
+      '對照 SQL 的 JOIN，知道 pandas 在缺值鍵與排序上的不同',
+    ],
+    analogy: {
+      text: ['老師手上有一疊考卷（只寫學號和分數）和一份點名簿（學號對姓名）。要做成績單，就拿每張考卷的學號去點名簿找名字，找到就抄上去。', '這就是 [[merge]]。考卷的學號在點名簿找不到時要不要列出來、點名簿上沒考試的人要不要列出來，由 `how` 決定。'],
+      limit: ['點名簿上一個學號只有一個人；真實資料的右表可能有重複的鍵，一張考卷會配到兩個名字，結果的列數就變多了。'],
+    },
+    model: {
+      svg: `<svg viewBox="0 0 560 320" role="img" aria-label="左表 orders 四列：1001 S1、1002 S2、1003 S1、1004 S4；右表 stores 三列：S1 Xinyi、S2 Fengjia、S3 Dream Mall。1001 和 1003 連到 S1，1002 連到 S2；1004 的 S4 在右表找不到，S3 沒有任何訂單">
+        <text x="10" y="40" font-size="19" font-weight="900">orders（左表）</text>
+        <text x="360" y="40" font-size="19" font-weight="900">stores（右表）</text>
+        ${[['1001｜S1', 'm2'], ['1002｜S2', 'm4'], ['1003｜S1', 'm2'], ['1004｜S4', 'm7']].map(([t, c], i) => m3Box(10, 60 + i * 48, 190, 40, c, t, '')).join('')}
+        ${[['S1｜Xinyi', 'm2'], ['S2｜Fengjia', 'm4'], ['S3｜Dream Mall', '']].map(([t, c], i) => m3Box(360, 60 + i * 48, 190, 40, c, t, '')).join('')}
+        <path d="M200 80 L360 80 M200 128 L360 128 M200 176 L360 80" class="stroke-ink" stroke-width="3"/>
+        <text x="10" y="276" font-size="18">1004 的 S4 在右表找不到</text>
+        <text x="10" y="304" font-size="18">S3 沒有任何訂單</text>
+      </svg>`,
+      caption: '配對看的是鍵（store_id）的值。inner 只留有線的列；left 再加上左表沒線的 1004；outer 連右表沒線的 S3 也留下。',
+    },
+    define: [
+      { term: 'merge', en: 'merge', def: '依鍵欄把兩張表的列配對接起來。', example: '`orders.merge(stores, on="store_id")`' },
+    ],
+    examples: {
+      blocks: [
+        { type: 'heading', id: 'anim', text: '一列一列看配對' },
+        '切換 `how` 再按播放。看三件事：沒配到的 1004 留不留、右表的 S3 有沒有出現、結果最後的順序。',
+        { type: 'widget', name: 'm3merge', props: {
+          on: 'store_id',
+          left: { name: 'orders', cols: ['order_id', 'store_id', 'amount'], rows: [[1001, 'S1', 350], [1002, 'S2', 420], [1003, 'S1', 180], [1004, 'S4', 260]] },
+          right: { name: 'stores', cols: ['store_id', 'name'], rows: [['S1', 'Xinyi'], ['S2', 'Fengjia'], ['S3', 'Dream Mall']] },
+        } },
+        { type: 'table', head: ['how=', '留下的列', 'SQL（見《資料庫與 SQL》2-2）', '結果順序'], rows: [
+          ['`"inner"`（預設）', '兩邊都有的鍵', '`INNER JOIN`', '跟著左表'],
+          ['`"left"`', '左表全部；右表配不到補 NaN', '`LEFT JOIN`', '跟著左表'],
+          ['`"right"`', '右表全部；左表配不到補 NaN', '`RIGHT JOIN`', '跟著右表'],
+          ['`"outer"`', '兩邊全部', '`FULL OUTER JOIN`', '依鍵排序'],
+          ['`"left_anti"`（3.0 新增）', '左表中「右表沒有」的鍵', 'LEFT JOIN 再挑 NULL', '跟著左表'],
+        ], caption: '順序依官方文件：outer 會把鍵排序，所以 1003 排到 1002 前面。' },
+        { type: 'heading', id: 'worked', text: '完整範例：訂單接上門市資料，並檢查漏掉的' },
+        '情境：訂單表只有門市代碼，報表要顯示門市名稱與城市。合併最怕兩件事：有訂單找不到門市（漏掉），以及門市表有重複的代碼（訂單被複製成兩份，營業額變兩倍）。`indicator` 和 `validate` 各管一件。',
+        { type: 'widget', name: 'pyrun', props: {
+          title: 'merge 加上兩道檢查',
+          packages: ['pandas'],
+          files: {
+            'orders.csv': 'order_id,store_id,amount\n1001,S1,350\n1002,S2,420\n1003,S1,180\n1004,S4,260\n',
+            'stores.csv': 'store_id,name,city\nS1,Xinyi,Taipei\nS2,Fengjia,Taichung\nS3,Dream Mall,Kaohsiung\n',
+          },
+          code: "import pandas as pd\norders = pd.read_csv('orders.csv')\nstores = pd.read_csv('stores.csv')\n\nr = orders.merge(stores, on='store_id', how='left',\n                 indicator=True, validate='many_to_one')\nprint(r)\nprint(r['_merge'].value_counts())\n\n# 找不到門市的訂單（pandas 3.0 起可以直接用 left_anti）\nprint(orders.merge(stores, on='store_id', how='left_anti'))\n\nprint(orders.merge(stores, on='store_id', how='outer').dtypes)",
+          note: '預期：4 列，1004 的 name、city 是 NaN，_merge 是 left_only（both 3、left_only 1）；left_anti 只剩 1004；outer 的 order_id、amount 變成 float64。',
+        } },
+        '`validate="many_to_one"` 的意思是「右表的鍵必須唯一」。門市表如果不小心有兩列 S1，merge 會直接拋出 `MergeError` 並列出重複的鍵，而不是安靜地把 1001、1003 各複製成兩列。',
+        { type: 'svg', svg: `<svg viewBox="0 0 560 260" role="img" aria-label="多對多的列數爆炸：左表有 2 列鍵是 A，右表有 3 列鍵是 A，每一對都會接起來，結果是 2 乘 3 等於 6 列">
+          <text x="10" y="26" font-size="19" font-weight="900">兩邊的鍵都重複：每一對都接起來</text>
+          ${[['A｜第 1 列', 70], ['A｜第 2 列', 130]].map(([t, y]) => m3Box(10, y, 150, 40, 'm2', t, '')).join('')}
+          ${[['A｜x', 40], ['A｜y', 100], ['A｜z', 160]].map(([t, y]) => m3Box(400, y, 150, 40, 'm4', t, '')).join('')}
+          <path d="M160 90 L400 60 M160 90 L400 120 M160 90 L400 180 M160 150 L400 60 M160 150 L400 120 M160 150 L400 180" class="stroke-ink" stroke-width="2"/>
+          <text x="280" y="236" text-anchor="middle" font-size="19" font-weight="900">2 × 3 = 6 列</text>
+        </svg>`, caption: '合併後的列數變多，幾乎都是因為鍵重複。合併前後都印 `len()`，數字不對就先停下來查。' },
+        '兩張表的鍵欄名稱不同也能接：訂單表叫 `shop`、門市表叫 `store_id` 時，寫 `orders.merge(stores, left_on="shop", right_on="store_id")`。結果兩欄都會留下，內容一模一樣，接完用 `drop(columns="store_id")` 拿掉一個。',
+        { type: 'heading', id: 'concat', text: 'merge 是左右接，concat 是上下疊' },
+        '每個月匯出一份訂單檔，要變成一整季的表，這不是 merge，是 `pd.concat`：欄位相同的表上下疊起來，列數相加。merge 依鍵把不同的欄接到右邊，列數由配對決定。兩件事常常一起出現：先 concat 三個月的訂單，再 merge 門市表補上名稱。',
+        { type: 'table', head: ['', '`pd.concat([a, b])`', '`a.merge(b, on=鍵)`'], rows: [
+          ['方向', '上下疊（加列）', '左右接（加欄）'],
+          ['要求', '欄名一致', '有共同的鍵'],
+          ['列數', 'len(a) + len(b)', '看配對與 how'],
+          ['常見用途', '把每月檔案合成一年', '訂單補上門市、顧客資料'],
+        ] },
+        { type: 'code', lang: 'python', title: '先疊再接', code: "oct_ = df[df['month'] == '2026-10']\nnov = df[df['month'] == '2026-11']\nboth = pd.concat([oct_, nov], ignore_index=True)\nprint(len(oct_), len(nov), len(both))     # 6 6 12\n\n# 欄名不一致時不會報錯：amount 和 amt 變成兩欄，各有一半是 NaN\nprint(pd.concat([oct_, nov.rename(columns={'amount': 'amt'})]).shape)   # (12, 6)" },
+        'concat 遇到欄名不一致不會報錯，而是把兩個名字都留下、缺的地方補 NaN，表變寬了卻不容易發現。疊完印出 `shape` 和 `columns`，欄數比預期多就是有欄名沒對齊。`ignore_index=True` 會重新編列號，避免兩個 0、兩個 1 這種重複的索引。',
+        { type: 'heading', id: 'deep', text: '深入：和 SQL 不一樣的地方' },
+        '缺值鍵會互相配對。SQL 的 `NULL = NULL` 不成立，所以 JOIN 時 NULL 鍵永遠配不到；pandas 的官方文件寫明，兩邊的鍵都是缺值時，這些列會被配在一起。',
+        '左表 store_id 空白的訂單，可能和右表同樣空白的門市接上，產生一筆莫名其妙的資料。合併前先處理鍵欄的缺值（2-1）。',
+        { type: 'heading', id: 'deep-type', text: '深入：鍵的型別與重名的欄' },
+        '鍵的型別要一致。左邊是整數 1、右邊是文字 "1"，pandas 會拋出 `ValueError`，提示你在 int64 和 str 欄位上合併；常見原因是 CSV 讀檔時一邊被讀成數字。用 `astype` 先統一，代碼類的鍵最好兩邊都當文字（2-2）。',
+        '同名的非鍵欄會加上 `_x`、`_y` 後綴，例如兩張表都有 amount。用 `suffixes=("_2025", "_2026")` 取有意義的名字。另外，outer 與 left 合併後，配不到的整數欄會因為 NaN 變成 float64；需要整數就在合併後轉成 `Int64`。',
+      ],
+    },
+    mistakes: [
+      { wrong: '一邊的 store_id 是整數、另一邊是文字，直接 merge。', why: 'pandas 拒絕合併不同型別的鍵，拋出 ValueError；勉強轉成同型別時，「01」和「1」也可能對不上。', right: '合併前檢查兩邊 `dtypes`，用 `astype("str")` 統一，必要時 `str.zfill` 補零。' },
+      { wrong: '門市表有重複的代碼，合併後直接加總營業額。', why: '一筆訂單配到兩列門市就被複製成兩列，營業額多算一倍。', right: '加 `validate="many_to_one"`，重複時直接報錯；合併前後比對 `len()`。' },
+      { wrong: '用 left 合併後不看有沒有配不到的列。', why: '配不到的列右表欄位都是 NaN，之後依城市分組時會被 `dropna` 默默丟掉（3-1）。', right: '加 `indicator=True`，看 `_merge` 的 `value_counts()`；找出 left_only 的列再決定怎麼處理。' },
+    ],
+    practice: [
+      { level: '深入思考', type: 'reveal', q: ['會員表有 3 位會員，訂單表有 3 筆訂單：會員 1 兩筆、會員 2 一筆、會員 3 沒下單。你用 `members.merge(orders, on="member_id", how="left")` 後，再用 `groupby("member_id").size()` 算每位會員的訂單數。結果會是什麼？哪裡錯了？'], answer: ['left 合併後有 4 列：會員 1 兩列、會員 2 一列、會員 3 一列（訂單欄是 NaN，因為 left 要保留左表每一列）。', '`size()` 算的是列數，所以結果是 2、1、1：沒下單的會員 3 被算成 1 筆。', '改成 `groupby("member_id")["order_id"].count()`，count 不算缺值，結果是 2、1、0。這題把 3-1 的 count／size 和本課的 left 合併串在一起：left 合併「補出來的列」本身不是資料。'] },
+    ],
+    keypoints: [
+      'merge 依鍵一列一列配對：inner 留兩邊都有的，left 留左表全部，outer 留兩邊全部並依鍵排序。',
+      '用 `indicator=True` 看漏掉的列，用 `validate` 擋住重複鍵造成的列數爆炸。',
+      '和 SQL 不同：pandas 的缺值鍵會互相配對；合併前先統一鍵的型別並處理缺值。',
+    ],
+    sources: ['m3-pd-merge', 'm3-pd-merging', 'm3-pd30'],
+  },
+
+  '3-3': {
+    goals: [
+      '分辨長格式與寬格式，知道各自適合給人讀還是給程式用',
+      '用 pivot_table 把長表攤成寬表，用 melt 把寬表收回長表',
+      '處理重複組合、缺格與多層欄名',
+    ],
+    analogy: {
+      text: ['成績單有兩種寫法。一種是每個學生一列、每科一欄，老師一眼就能比較，這是[[寬格式]]。另一種是每列寫「學生、科目、分數」三格，一個學生佔好幾列，這是[[長格式]]。', '[[pivot table]] 把長的攤成寬的；`melt` 把寬的收回長的。資料內容一樣，只是擺法不同。'],
+      limit: ['成績單兩種寫法的格子數一樣多；樞紐表如果同一個學生同一科有兩筆分數，攤開時必須決定怎麼合成一格（加總、平均），資訊會變少，就收不回原樣了。'],
+    },
+    model: {
+      svg: `<svg viewBox="0 0 560 280" role="img" aria-label="左邊寬格式：月份一欄，台北、台中各一欄，2 列；右邊長格式：月份、門市、營業額三欄，4 列。melt 把寬變長，pivot 把長變寬">
+        ${m3Marker('m3a3')}
+        <text x="10" y="30" font-size="19" font-weight="900">寬格式</text>
+        <text x="300" y="30" font-size="19" font-weight="900">長格式</text>
+        ${[['month', '台北', '台中'], ['2026-10', '330', '230'], ['2026-11', '375', '250']].map((r, i) => r.map((t, c) => m3Cell(10 + [0, 90, 160][c], 50 + i * 34, c ? 70 : 90, 30, i === 0 ? '' : c === 1 ? 'm2' : c === 2 ? 'm4' : '', t)).join('')).join('')}
+        ${[['month', 'store', 'amount', ''], ['2026-10', '台北', '330', 'm2'], ['2026-11', '台北', '375', 'm2'], ['2026-10', '台中', '230', 'm4'], ['2026-11', '台中', '250', 'm4']].map(([a, b, v, col], i) => `${m3Cell(300, 50 + i * 34, 90, 30, '', a)}${m3Cell(390, 50 + i * 34, 70, 30, col, b)}${m3Cell(460, 50 + i * 34, 90, 30, col, v)}`).join('')}
+        ${m3Line('M240 99 H298', 'm3a3')}${m3Line('M298 133 H240', 'm3a3')}
+        <text x="269" y="88" text-anchor="middle" font-size="18" font-weight="900">melt</text>
+        <text x="269" y="160" text-anchor="middle" font-size="18" font-weight="900">pivot</text>
+        <text x="10" y="250" font-size="18">給人讀：橫著比門市</text>
+        <text x="300" y="250" font-size="18">給程式：一列一筆觀測</text>
+      </svg>`,
+      caption: '同樣 4 個數字。寬格式把門市寫在欄名裡；長格式把門市當成一欄的值，所以能直接分組、篩選、畫圖。',
+    },
+    define: [
+      { term: 'pivot table', en: 'pivot table', def: '樞紐分析表：一欄當列、一欄攤成欄，格子放彙總值。', example: '`pivot_table(index="month", columns="store")`' },
+      { term: '長格式', en: 'long format', def: '每列一筆觀測：識別欄加一個值。', example: '`month, store, amount`' },
+      { term: '寬格式', en: 'wide format', def: '同一種量分散在多個欄。', example: '每個門市一欄。' },
+    ],
+    examples: {
+      blocks: [
+        { type: 'heading', id: 'worked', text: '完整範例：月報表攤成寬表，再收回來' },
+        '情境：沿用 3-1 的 18 列營業額（長格式，而且同店同月有 drink、food 兩列）。老闆要一張「列是月份、欄是門市」的月報表，最下面一列是合計。',
+        { type: 'widget', name: 'pyrun', props: {
+          title: 'pivot_table 與 melt',
+          packages: ['pandas'],
+          files: { 'sales.csv': M3_SALES_CSV },
+          code: "import pandas as pd\ndf = pd.read_csv('sales.csv')\n\nwide = df.pivot_table(index='month', columns='store', values='amount',\n                      aggfunc='sum', margins=True, margins_name='Total')\nprint(wide)\n\n# pivot 不彙總：同一格有兩個值就報錯\ntry:\n    df.pivot(index='month', columns='store', values='amount')\nexcept ValueError as e:\n    print('pivot 失敗：', e)\n\n# 收回長格式\nmonthly = df.pivot_table(index='month', columns='store', values='amount', aggfunc='sum')\nlong = monthly.reset_index().melt(id_vars='month', var_name='store', value_name='amount')\nprint(long.head(4))",
+          note: '預期：2026-10 列是 Kaohsiung 265、Taichung 230、Taipei 330、Total 825，右下角 2687；pivot 失敗訊息是 Index contains duplicate entries, cannot reshape；long 共 9 列。',
+        } },
+        '兩個細節：欄的順序是依字母排的（Kaohsiung、Taichung、Taipei），不是資料裡出現的順序；`pivot_table` 的 `aggfunc` 預設是 `mean`，不寫 `aggfunc="sum"` 會得到平均，月報表上的數字就差了一半。',
+        { type: 'heading', id: 'anim', text: 'melt 一格一格搬' },
+        '下面把 2 個月 × 3 家門市的寬表收成長表。看每一步：一整欄的值往下搬，欄名被複製到 store 欄，月份也跟著複製。',
+        { type: 'widget', name: 'm3melt', props: { id: 'month', ids: ['2026-10', '2026-11'], cols: ['台北', '台中', '高雄'], values: [[330, 230, 265], [375, 250, 270]], varName: 'store', valueName: 'amount' } },
+        { type: 'svg', svg: `<svg viewBox="0 0 560 250" role="img" aria-label="pivot_table 和 melt 的參數對應：index 對應 id_vars，columns 對應 var_name，values 對應 value_name">
+          ${m3Marker('m3a4')}
+          <text x="10" y="28" font-size="19" font-weight="900">pivot_table（長 → 寬）</text>
+          <text x="300" y="28" font-size="19" font-weight="900">melt（寬 → 長）</text>
+          ${[["index='month'", "id_vars='month'", '留著當列'], ["columns='store'", "var_name='store'", '欄名 ↔ 一欄的值'], ["values='amount'", "value_name='amount'", '格子 ↔ 值']].map(([a, b, note], i) => `${m3Box(10, 50 + i * 66, 250, 44, 'm2', a, '')}${m3Box(300, 50 + i * 66, 250, 44, 'm3', b, '')}${m3Line(`M262 ${72 + i * 66} H298`, 'm3a4', true)}<text x="280" y="${110 + i * 66}" text-anchor="middle" font-size="18">${note}</text>`).join('')}
+        </svg>`, caption: '三組參數一一對應：記住一邊，就會寫另一邊。' },
+        { type: 'table', head: ['要做的事', '用哪種格式', '為什麼'], rows: [
+          ['給人看的報表、Excel 交付', '寬', '一列一個月，橫著比較'],
+          ['`groupby`、篩選某家門市', '長', '門市是一欄的值，可以直接分組'],
+          ['seaborn、Plotly 依門市上色（5-2、5-3）', '長', '顏色要對應到一個欄位'],
+          ['新增一家門市', '長', '多幾列就好；寬格式要改欄位結構'],
+          ['算兩家門市的差', '寬', '兩欄直接相減'],
+        ] },
+        { type: 'heading', id: 'export', text: '交給別人之前的整理' },
+        { type: 'list', items: [
+          '`reset_index()`：把月份從索引變回普通欄位，存成 CSV 或 Excel 時才會有欄名。',
+          '`wide.columns.name = None`：拿掉左上角殘留的 `store` 字樣。',
+          '`round(0)` 或 `round(1)`：報表不需要小數點後十位。',
+          '`to_excel("月報.xlsx", index=False)`：寫 .xlsx 需要另外安裝 openpyxl（1-3）；自動產出報表見 7-2。',
+        ] },
+        { type: 'heading', id: 'crosstab', text: '交叉表與占比' },
+        '樞紐表常被用來看「比例」：每家門市的營業額裡，飲料占幾成？`pd.crosstab` 加上 `normalize="index"` 會把每一列除以該列的合計，一列加起來是 1。`normalize="columns"` 則是每一欄加起來是 1，回答的是另一個問題：所有飲料營業額裡，各門市占幾成。',
+        { type: 'code', lang: 'python', title: '每家門市的品類占比', code: "share = pd.crosstab(df['store'], df['category'], values=df['amount'],\n                    aggfunc='sum', normalize='index')\nprint(share.round(3))\n# category   drink   food\n# store\n# Kaohsiung  0.345  0.655\n# Taichung   0.345  0.655\n# Taipei     0.362  0.638" },
+        '讀法：台北的營業額裡飲料占 36.2%，比另外兩家高一點。比例表最容易被誤讀的是分母，標題或欄名要寫清楚「占自家門市營業額」，不然讀者可能以為是「占全公司飲料營業額」。同樣的數字用長條圖呈現（5-1）通常更好比較。',
+        { type: 'heading', id: 'deep', text: '深入：整齊資料與樞紐表的副作用' },
+        'Wickham 在 2014 年的〈Tidy Data〉提出整齊資料的三條規則：每個變數一欄、每筆觀測一列、每種觀測單位一張表。長格式通常就是整齊的；「台北、台中、高雄」其實是同一個變數（門市）的值，寫在欄名裡就違反第一條。原則是清理和分析用長格式，最後要給人看才攤成寬格式。',
+        '樞紐表有三個副作用：一、缺的組合變成 NaN，整數欄因此變成浮點數，用 `fill_value=0` 補（前提是「沒有」真的等於 0）。二、`aggfunc` 給兩個以上時，欄名變成兩層（MultiIndex），例如 `("sum", "drink")`，寫入 CSV 前要攤平。三、結果的欄軸帶著名字 `store`，`reset_index()` 之後印出來左上角會多一個 store，設 `columns.name = None` 即可。',
+        '只想數次數或做交叉表時，`pd.crosstab(df["store"], df["category"])` 比 `pivot_table` 短。pandas 3.0 起 `pivot_table` 的 `observed` 預設也是 `True`：鍵是類別型時，沒出現的類別不會自動長出空欄。',
+      ],
+    },
+    mistakes: [
+      { wrong: '用 `pivot` 攤開同月同店有多列的資料。', why: '`pivot` 不彙總，同一格有兩個值時拋出 `ValueError: Index contains duplicate entries`。', right: '改用 `pivot_table` 並寫明 `aggfunc="sum"`；或先 `groupby` 彙總成每格一列再 `pivot`。' },
+      { wrong: '`pivot_table` 不寫 `aggfunc`。', why: '預設是 `mean`，報表上的「營業額」其實是平均，數字明顯偏小卻不會報錯。', right: '每次都明寫 `aggfunc="sum"`（或你要的函式），並用 `margins=True` 核對總計。' },
+      { wrong: '拿寬格式直接畫「依門市上色」的折線圖或做 groupby。', why: '門市寫在欄名裡，不是一欄的值，分組與上色都找不到對象。', right: '先 `melt(id_vars="month", var_name="store", value_name="amount")` 轉成長格式。' },
+    ],
+    practice: [
+      { level: '深入思考', type: 'reveal', q: ['問卷匯出的寬表有 respondent、q1_score、q1_time、q2_score、q2_time 五欄（每題的分數與作答秒數）。你想算「每一題的平均分數與平均秒數」。直接 `melt(id_vars="respondent")` 會得到什麼？要怎麼轉才整齊？'], answer: ['直接 melt 會得到 respondent、variable、value 三欄，variable 是「q1_score」「q1_time」這種字串；分數和秒數混在同一個 value 欄，取平均沒有意義。', '原因：欄名裡同時藏了兩個變數，題號（q1、q2）與量的種類（score、time）。整齊資料要每個變數一欄。', '做法：先 melt，再用 `.str.split("_", expand=True)` 把 variable 切成 question 與 measure 兩欄（2-2），最後 `pivot_table(index=["respondent", "question"], columns="measure", values="value")`，得到 respondent、question、score、time 四欄。這時 `groupby("question")[["score", "time"]].mean()` 就是答案。先拉長、再拆欄名、再部分攤開，是處理寬表的常見三步。'] },
+    ],
+    keypoints: [
+      '長格式一列一筆觀測，適合分析與畫圖；寬格式適合給人看，最後一步再攤開。',
+      '`pivot_table(index, columns, values, aggfunc)` 攤開，`melt(id_vars, var_name, value_name)` 收回，參數一一對應。',
+      '`pivot_table` 的 `aggfunc` 預設是 mean，一定要明寫；缺格用 `fill_value`，重複組合不能用 `pivot`。',
+    ],
+    sources: ['m3-pd-reshape', 'm3-pd-pivot-table', 'm3-pd30', 'm3-wickham-tidy'],
+  },
+});
+</script>

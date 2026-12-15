@@ -1,0 +1,186 @@
+<script>
+/* ==========================================================================
+   模組 8：速查與一頁地圖
+   ========================================================================== */
+defineSources({
+  'm8-sqlite-lang': { title: 'SQLite：SQL As Understood By SQLite', url: 'https://sqlite.org/lang.html' },
+  'm8-sqlite-cli': { title: 'SQLite：Command Line Shell For SQLite（.tables、.schema、.mode）', url: 'https://sqlite.org/cli.html' },
+  'm8-pg-sql': { title: 'PostgreSQL 文件：SQL Commands', url: 'https://www.postgresql.org/docs/current/sql-commands.html' },
+  'm8-pg-select': { title: 'PostgreSQL 文件：SELECT（各子句的處理順序）', url: 'https://www.postgresql.org/docs/current/sql-select.html' },
+  'm8-sqlite-release': { title: 'SQLite：Release History', url: 'https://sqlite.org/changes.html' },
+  'm8-sqljs': { title: 'sql.js（瀏覽器裡的 SQLite）', url: 'https://github.com/sql-js/sql.js' },
+});
+
+const M8_SHOP_SETUP = "CREATE TABLE members(id INTEGER PRIMARY KEY, name TEXT NOT NULL, city TEXT);\nCREATE TABLE products(id INTEGER PRIMARY KEY, name TEXT NOT NULL, price INTEGER NOT NULL CHECK (price >= 0));\nCREATE TABLE orders(id INTEGER PRIMARY KEY, member_id INTEGER NOT NULL REFERENCES members(id), product_id INTEGER NOT NULL REFERENCES products(id), qty INTEGER NOT NULL, ordered_at TEXT NOT NULL);\nINSERT INTO members(name, city) VALUES ('阿明','台北'),('小華','台中'),('美玲','高雄'),('志豪','台北'),('佳蓉',NULL);\nINSERT INTO products(name, price) VALUES ('珍珠奶茶',60),('烏龍拿鐵',75),('芒果冰沙',90),('黑糖鮮奶',70);\nINSERT INTO orders(member_id, product_id, qty, ordered_at) VALUES\n (1,1,2,'2026-11-02'),(1,3,1,'2026-11-05'),(2,2,3,'2026-11-05'),(3,1,1,'2026-11-08'),\n (3,4,2,'2026-11-12'),(4,3,2,'2026-11-15'),(1,2,1,'2026-11-20'),(2,1,4,'2026-11-22'),\n (4,1,1,'2026-11-25'),(3,3,1,'2026-11-28');";
+
+/* 圖用：一排帶編號的方框 */
+function m8Steps(items, y, color) {
+  const w = 70; const gap = 8;
+  return items.map((t, i) => {
+    const x = 10 + i * (w + gap);
+    return `<rect x="${x}" y="${y}" width="${w}" height="56" style="fill:var(--${color})" class="stroke-ink" stroke-width="3"/>`
+      + `<text x="${x + w / 2}" y="${y + 24}" text-anchor="middle" font-size="16" font-weight="900" class="on-color">${i + 1}</text>`
+      + `<text x="${x + w / 2}" y="${y + 46}" text-anchor="middle" font-size="13" class="on-color mono">${t}</text>`;
+  }).join('');
+}
+
+defineLessons({
+  '8-1': {
+    layout: 'reference',
+    minutes: 10,
+    sources: ['m8-sqlite-lang', 'm8-sqlite-cli', 'm8-pg-sql', 'm8-pg-select', 'm7-pg-json', 'm7-pg-dump', 'm7-pg-psql'],
+    blocks: [
+      '這一頁是查閱用的速查表，每一列都標了出處單元，忘記意思就回去看那一課。語法以 SQLite 為主，PostgreSQL 不同的地方另外標出。最下面有一個練習場，可以直接改查詢執行。',
+      { type: 'svg', svg: `<svg viewBox="0 0 560 230" role="img" aria-label="SELECT 的寫法順序與執行順序：寫的時候是 SELECT、FROM、WHERE、GROUP BY、HAVING、ORDER BY、LIMIT；資料庫實際處理的順序是 FROM 與 JOIN、WHERE、GROUP BY、HAVING、SELECT、ORDER BY、LIMIT">
+        <text x="10" y="30" font-size="17" font-weight="900">寫的順序</text>
+        ${m8Steps(['SELECT', 'FROM', 'WHERE', 'GROUP BY', 'HAVING', 'ORDER BY', 'LIMIT'], 42, 'neutral')}
+        <text x="10" y="140" font-size="17" font-weight="900">資料庫處理的順序</text>
+        ${m8Steps(['FROM', 'WHERE', 'GROUP BY', 'HAVING', 'SELECT', 'ORDER BY', 'LIMIT'], 152, 'm2')}
+      </svg>`, caption: '這張圖解釋了兩個常見錯誤：WHERE 裡不能用 SELECT 才取的別名（WHERE 先處理）；要篩選分組後的結果用 HAVING，不是 WHERE（見 1-2）。' },
+      { type: 'heading', id: 'query', text: '查詢' },
+      { type: 'table', caption: '一張表的查詢', head: ['要做的事', '寫法', '出處'], rows: [
+        ['挑欄位、改名', '`SELECT name, price * qty AS 小計 FROM …`', '1-1'],
+        ['篩選列', "`WHERE city = '台北' AND price >= 60`", '1-1'],
+        ['範圍、清單、模糊', "`BETWEEN 60 AND 90`、`IN ('台北','台中')`、`LIKE '珍珠%'`", '1-1'],
+        ['排序、取前幾筆', '`ORDER BY 消費 DESC, name LIMIT 10 OFFSET 20`', '1-1'],
+        ['去重複', '`SELECT DISTINCT city FROM members`', '1-1'],
+        ['彙總', '`COUNT(*)`、`COUNT(欄)`、`SUM`、`AVG`、`MIN`、`MAX`', '1-2'],
+        ['分組後再篩', '`GROUP BY city HAVING COUNT(*) >= 2`', '1-2'],
+        ['判斷 NULL', '`IS NULL`、`IS NOT NULL`（不能寫 `= NULL`）', '1-3'],
+        ['NULL 換成預設值', "`COALESCE(city, '未填')`", '1-3'],
+        ['條件分類', "`CASE WHEN price >= 80 THEN '高' ELSE '一般' END`", '1-4'],
+        ['日期', "SQLite `date('now')`、`strftime('%Y-%m', ordered_at)`；PG `current_date`、`date_trunc('month', ordered_at)`", '1-4、7-1'],
+      ] },
+      { type: 'heading', id: 'join', text: '多張表' },
+      { type: 'table', caption: '連接、子查詢、視窗函式', head: ['要做的事', '寫法', '出處'], rows: [
+        ['兩邊都有才留下', '`FROM orders o JOIN members m ON m.id = o.member_id`', '2-2'],
+        ['左邊全部留下', '`FROM members m LEFT JOIN orders o ON o.member_id = m.id`', '2-2'],
+        ['找「沒有對應」的列', '`LEFT JOIN … WHERE o.id IS NULL`', '2-2'],
+        ['用另一個查詢的結果篩選', '`WHERE member_id IN (SELECT id FROM members WHERE city = …)`', '2-3'],
+        ['替中間結果取名字', '`WITH monthly AS (SELECT …) SELECT … FROM monthly`', '2-3'],
+        ['排名', '`RANK() OVER (ORDER BY 消費 DESC)`、`ROW_NUMBER() OVER (PARTITION BY city …)`', '2-4'],
+        ['累計', '`SUM(amount) OVER (ORDER BY ordered_at)`', '2-4'],
+      ] },
+      { type: 'heading', id: 'write', text: '改資料與交易' },
+      { type: 'svg', svg: `<svg viewBox="0 0 560 220" role="img" aria-label="安全改資料的流程：一，BEGIN 開始交易；二，用同樣的 WHERE 先 SELECT 預覽；三，執行 UPDATE 或 DELETE；四，檢查影響的列數；五，數字對就 COMMIT，不對就 ROLLBACK">
+        <defs><marker id="m8a1" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" class="fill-ink"/></marker></defs>
+        <g font-size="16">
+          <rect x="10" y="20" width="96" height="70" style="fill:var(--m3)" class="stroke-ink" stroke-width="3"/><text x="58" y="50" text-anchor="middle" font-weight="900" class="on-color">1</text><text x="58" y="76" text-anchor="middle" class="on-color mono">BEGIN</text>
+          <rect x="122" y="20" width="96" height="70" style="fill:var(--m3)" class="stroke-ink" stroke-width="3"/><text x="170" y="50" text-anchor="middle" font-weight="900" class="on-color">2 預覽</text><text x="170" y="76" text-anchor="middle" class="on-color mono">SELECT</text>
+          <rect x="234" y="20" width="96" height="70" style="fill:var(--m3)" class="stroke-ink" stroke-width="3"/><text x="282" y="50" text-anchor="middle" font-weight="900" class="on-color">3 執行</text><text x="282" y="76" text-anchor="middle" class="on-color mono">UPDATE</text>
+          <rect x="346" y="20" width="96" height="70" style="fill:var(--m3)" class="stroke-ink" stroke-width="3"/><text x="394" y="50" text-anchor="middle" font-weight="900" class="on-color">4 檢查</text><text x="394" y="76" text-anchor="middle" class="on-color">影響列數</text>
+          <rect x="458" y="20" width="92" height="70" style="fill:var(--success)" class="stroke-ink" stroke-width="3"/><text x="504" y="50" text-anchor="middle" font-weight="900" class="on-color">對</text><text x="504" y="76" text-anchor="middle" class="on-color mono">COMMIT</text>
+          <rect x="458" y="130" width="92" height="70" style="fill:var(--danger)" class="stroke-ink" stroke-width="3"/><text x="504" y="160" text-anchor="middle" font-weight="900" class="on-color">不對</text><text x="504" y="186" text-anchor="middle" class="on-color mono">ROLLBACK</text>
+        </g>
+        <g class="stroke-ink" stroke-width="3" fill="none">
+          <path d="M106 55 H114" marker-end="url(#m8a1)"/><path d="M218 55 H226" marker-end="url(#m8a1)"/><path d="M330 55 H338" marker-end="url(#m8a1)"/><path d="M442 55 H450" marker-end="url(#m8a1)"/>
+          <path d="M394 90 V165 H450" marker-end="url(#m8a1)"/>
+        </g>
+        <text x="200" y="160" font-size="16">第 2 步和第 3 步用</text>
+        <text x="200" y="184" font-size="16">一字不差的 WHERE</text>
+      </svg>`, caption: '這五步就是 3-1、3-2 的濃縮版。沒有 BEGIN 的 UPDATE，執行完就沒有回頭路。' },
+      { type: 'table', caption: '新增、修改、刪除', head: ['要做的事', '寫法', '出處'], rows: [
+        ['新增', "`INSERT INTO members(name, city) VALUES ('阿明', '台北')`", '3-1'],
+        ['新增並拿回 id', '`INSERT … RETURNING id`', '3-1、7-1'],
+        ['修改', "`UPDATE products SET price = 65 WHERE id = 1`", '3-1'],
+        ['刪除', '`DELETE FROM orders WHERE ordered_at < …`（先 SELECT 預覽）', '3-1'],
+        ['交易', '`BEGIN;` … `COMMIT;` 或 `ROLLBACK;`', '3-2'],
+        ['有就更新、沒有就新增', '`INSERT … ON CONFLICT(id) DO UPDATE SET price = excluded.price`', '3-3'],
+      ] },
+      { type: 'heading', id: 'design', text: '設計、索引與程式' },
+      { type: 'table', caption: '建表、約束、索引、在程式裡用', head: ['要做的事', '寫法', '出處'], rows: [
+        ['主鍵', 'SQLite `id INTEGER PRIMARY KEY`；PG `id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY`', '2-1、7-1'],
+        ['外鍵', '`member_id INTEGER REFERENCES members(id)`（SQLite 要 `PRAGMA foreign_keys = ON`）', '2-1'],
+        ['不可空、不可重複、規則', '`NOT NULL`、`UNIQUE`、`CHECK (price >= 0)`', '4-2'],
+        ['改結構', '`ALTER TABLE orders ADD COLUMN note TEXT`；寫成 migration 檔', '4-3'],
+        ['建索引', '`CREATE INDEX orders_member_idx ON orders(member_id)`', '5-1'],
+        ['看查詢計畫', 'SQLite `EXPLAIN QUERY PLAN SELECT …`；PG `EXPLAIN ANALYZE SELECT …`', '5-2'],
+        ['程式裡帶參數', 'Python `cur.execute("… WHERE id = ?", (member_id,))`；psycopg 用 `%s`', '6-1'],
+        ['JSON 取值', "SQLite `extra ->> '$.channel'`；PG `extra ->> 'channel'`、`extra @> '{…}'`", '7-2'],
+      ] },
+      { type: 'heading', id: 'cli', text: 'sqlite3 與 psql 對照' },
+      { type: 'widget', name: 'm7pair', props: { title: '命令列工具：同一件事的兩種寫法', leftLabel: 'sqlite3', rightLabel: 'psql', items: [
+        { label: '開啟／連線', left: 'sqlite3 shop.db', right: 'psql "$DATABASE_URL"\npsql -h localhost -U postgres -d shop', note: 'SQLite 檔案不存在時會自動建立；psql 要連到已經在執行的伺服器（7-1）。' },
+        { label: '列出資料表', left: '.tables', right: '\\dt', note: 'sqlite3 的點指令、psql 的反斜線指令都不是 SQL，結尾不用分號。' },
+        { label: '看表的結構', left: '.schema orders', right: '\\d orders', note: '' },
+        { label: '輸出好讀的表格', left: '.mode table\n.headers on', right: '\\x auto   -- 欄位太多時自動改成直式', note: '' },
+        { label: '匯出 CSV', left: '.mode csv\n.output orders.csv\nSELECT * FROM orders;\n.output stdout', right: "\\copy (SELECT * FROM orders) TO 'orders.csv' CSV HEADER", note: '`\\copy` 在你的電腦上讀寫檔案；不加反斜線的 `COPY` 是在伺服器那台機器上。' },
+        { label: '備份', left: ".backup shop-backup.db\n-- 或 VACUUM INTO 'shop-backup.db';", right: 'pg_dump -Fc -d "$DATABASE_URL" -f shop.dump   # 在終端機執行', note: '備份要做還原測試才算數（7-3）。' },
+        { label: '離開', left: '.quit', right: '\\q', note: '' },
+      ] } },
+      { type: 'heading', id: 'playground', text: '練習場' },
+      '三張表：會員 5 位（佳蓉沒有下過單）、商品 4 項、訂單 10 筆，全部是 2026 年 11 月。預設查詢把上面幾張表的寫法都用上了；試著把 `JOIN members` 改成 `LEFT JOIN`，或把 HAVING 的 250 改成 0。',
+      { type: 'widget', name: 'sqlrun', props: {
+        title: '飲料店資料庫：會員消費排名',
+        setup: M8_SHOP_SETUP,
+        query: "SELECT m.name AS 會員,\n       COUNT(*) AS 訂單數,\n       SUM(o.qty * p.price) AS 消費,\n       RANK() OVER (ORDER BY SUM(o.qty * p.price) DESC) AS 名次\nFROM orders AS o\nJOIN members AS m ON m.id = o.member_id\nJOIN products AS p ON p.id = o.product_id\nWHERE o.ordered_at >= '2026-11-01'\nGROUP BY m.id, m.name\nHAVING SUM(o.qty * p.price) >= 250\nORDER BY 消費 DESC;",
+        note: '預期結果：小華 2 筆 465 元第 1、美玲 3 筆 290 元第 2、阿明 3 筆 285 元第 3；志豪 240 元被 HAVING 篩掉。',
+      } },
+    ],
+  },
+
+  '8-2': {
+    layout: 'reference',
+    minutes: 10,
+    sources: ['m7-pg-versioning', 'm7-pg19-release', 'm7-supabase-pricing', 'm7-neon-pricing', 'm8-sqlite-release', 'm8-sqljs'],
+    blocks: [
+      '這一頁把整本書收成一張地圖：每個模組的核心觀念、最值得養成的一個習慣，以及哪些內容會過時、去哪裡確認最新狀態。',
+      { type: 'svg', svg: `<svg viewBox="0 0 560 320" role="img" aria-label="全書架構由下往上四層：模組 0 到 1 用 SQL 問一張表；模組 2 到 3 多張表與安全地改資料；模組 4 到 5 設計與效能；模組 6 到 7 在程式裡用、走向 PostgreSQL。右側直欄：交易與約束讓資料可信，貫穿全部">
+        <rect x="10" y="246" width="390" height="60" style="fill:var(--m0)" class="stroke-ink" stroke-width="3"/><text x="28" y="283" font-size="19" font-weight="900" class="on-color">模組 0–1｜用 SQL 問一張表</text>
+        <rect x="10" y="176" width="390" height="60" style="fill:var(--m2)" class="stroke-ink" stroke-width="3"/><text x="28" y="213" font-size="19" font-weight="900" class="on-color">模組 2–3｜多張表、安全地改</text>
+        <rect x="10" y="106" width="390" height="60" style="fill:var(--m4)" class="stroke-ink" stroke-width="3"/><text x="28" y="143" font-size="19" font-weight="900" class="on-color">模組 4–5｜設計與效能</text>
+        <rect x="10" y="36" width="390" height="60" style="fill:var(--m6)" class="stroke-ink" stroke-width="3"/><text x="28" y="73" font-size="19" font-weight="900" class="on-color">模組 6–7｜程式與 PostgreSQL</text>
+        <rect x="420" y="36" width="130" height="270" style="fill:var(--m3)" class="stroke-ink" stroke-width="3"/>
+        <text x="485" y="140" text-anchor="middle" font-size="18" font-weight="900" class="on-color">交易與約束</text>
+        <text x="485" y="172" text-anchor="middle" font-size="17" class="on-color">讓資料可信</text>
+        <text x="485" y="200" text-anchor="middle" font-size="17" class="on-color">貫穿全部</text>
+      </svg>`, caption: '由下往上蓋：一張表都問不清楚，JOIN 和索引只會讓錯誤更快出現。右邊那一欄是這本書的副標「可以信」：每一層都要用到。' },
+      { type: 'heading', id: 'map', text: '全書一頁地圖' },
+      { type: 'table', caption: '每個模組最重要的一件事', head: ['模組', '核心觀念', '最值得養成的一個習慣'], rows: [
+        ['0 起點', '表、列、欄；資料庫讓多筆資料可以查、可以約束', '資料超過一張試算表能管的量，就先問「該不該放進資料庫」（0-1）'],
+        ['1 查詢基本功', 'SELECT 的子句與處理順序；NULL 的三值邏輯', '寫 WHERE 前先想「NULL 的列會怎樣」（1-3）'],
+        ['2 多張表', '主鍵與外鍵；JOIN 讓列配對；視窗函式不壓縮列數', 'JOIN 完先 `COUNT(*)`，確認列數沒有暴增（2-2）'],
+        ['3 改資料與交易', '交易讓多個動作一起成功或一起失敗', '改資料前先用同樣的 WHERE SELECT 預覽（3-1）'],
+        ['4 設計資料表', '一件事只存一次；約束讓錯的資料進不來', '規則寫進約束，不只寫在程式裡（4-2）'],
+        ['5 效能', 'B-tree 索引；用 EXPLAIN 看實際的查詢計畫', '覺得慢先看 EXPLAIN，不要先猜（5-2）'],
+        ['6 在程式裡用', '參數化查詢；ORM 是工具不是替代品', '永遠不用字串拼接 SQL（6-1）'],
+        ['7 PostgreSQL', '用戶端／伺服器、嚴格型別、JSONB、角色與連線', '每月做一次還原測試（7-3）'],
+      ] },
+      { type: 'svg', svg: `<svg viewBox="0 0 560 300" role="img" aria-label="學完之後的地圖：綠色是已知，能查能寫：SELECT、JOIN、GROUP BY、交易、約束、索引、EXPLAIN、參數化查詢、PostgreSQL 基本操作。黃色是已知的未知，知道名字和去哪裡查：複寫與高可用、分割表、預存程序與觸發器、向量搜尋 pgvector、資料倉儲">
+        <rect x="10" y="10" width="540" height="150" style="fill:var(--success)" class="stroke-ink" stroke-width="3"/>
+        <text x="280" y="42" text-anchor="middle" font-size="18" font-weight="900" class="on-color">已知：看得懂、寫得出</text>
+        <text x="30" y="78" font-size="16" class="on-color">SELECT・WHERE・GROUP BY・HAVING・NULL</text>
+        <text x="30" y="106" font-size="16" class="on-color">JOIN・子查詢・CTE・視窗函式・交易・UPSERT</text>
+        <text x="30" y="134" font-size="16" class="on-color">約束・migration・索引・EXPLAIN・參數化查詢</text>
+        <rect x="10" y="176" width="540" height="114" style="fill:var(--warning)" class="stroke-ink" stroke-width="3"/>
+        <text x="280" y="206" text-anchor="middle" font-size="18" font-weight="900" class="on-color">已知的未知：知道名字、知道去哪裡查</text>
+        <text x="30" y="240" font-size="16" class="on-color">複寫與高可用・分割表・觸發器與預存程序</text>
+        <text x="30" y="268" font-size="16" class="on-color">向量搜尋（pgvector）・資料倉儲與分析型資料庫</text>
+      </svg>`, caption: '黃色那一格不是缺漏，而是這本書的目標：你知道它們叫什麼、解決什麼問題，需要時查官方文件就能接著學。' },
+      { type: 'heading', id: 'outdated', text: '會過時的內容與更新方式' },
+      '關聯式模型、SQL 語法、交易與索引的原理幾十年沒變，學一次就能一直用。會變的集中在下面這張表。',
+      { type: 'table', caption: '截至 2026-12-04 的狀態（下次查證：2027-03-04）', head: ['內容', '目前狀態', '怎麼確認最新'], rows: [
+        ['PostgreSQL 版本', '19.0（2026-11-19）最新；18、17、16、15 仍支援；每個主版本支援 5 年', 'postgresql.org 的 Versioning Policy 頁；`SELECT version();`'],
+        ['安裝方式', 'Windows：EDB 安裝程式；macOS：Postgres.app 或 `brew install postgresql@19`；Docker：`postgres:19`', 'postgresql.org/download；`brew info postgresql@19`'],
+        ['託管服務免費方案', 'Supabase：500 MB、2 個啟用中專案、閒置 1 週暫停；Neon：每專案 1 GB、100 CU-hours', '各家 pricing 頁；免費額度常調整'],
+        ['託管服務支援的主版本', 'RDS 的 19 版截至查證日只在預覽環境', '建立資料庫時的版本下拉選單'],
+        ['課內 SQL 練習器', 'sql.js 1.13.0，內含 SQLite 3.49.1（有 FTS4、沒有 FTS5）', '在練習器執行 `SELECT sqlite_version();`'],
+      ] },
+      { type: 'heading', id: 'next', text: '接下來做什麼' },
+      '把這本書用在真的資料上，比再讀一本書有效。下面這份清單是「把一份資料交給資料庫管」時的檢查順序，每一項都對到書裡的一課；勾選會存在這個瀏覽器裡。',
+      { type: 'widget', name: 'checklist', props: { key: 'db-map', items: [
+        '每張表都有主鍵，表和表之間用外鍵連起來（2-1）',
+        '不能空、不能重複、有範圍的欄位，都寫成約束（4-2）',
+        '改 schema 都寫成 migration 檔，放進 git（4-3）',
+        '大量改資料包在交易裡，先 SELECT 預覽再執行（3-1、3-2）',
+        '匯入腳本用 UPSERT，重跑不會多出重複資料（3-3）',
+        '程式裡的 SQL 全部用參數化查詢（6-1）',
+        '常用的篩選條件有索引，用 EXPLAIN 確認過（5-1、5-2）',
+        '程式用最小權限的角色連線，連線字串放在環境變數（7-3）',
+        '備份每天自動跑，每月還原測試一次（7-3）',
+      ] } },
+      '想往下走，可以接著讀之後的《Docker 與部署》，把 7-1 一行帶過的 Docker 和 7-3 的備份排程放到正式環境；或回到《自動化》6-3，把這本書的狀態庫用在自己的排程上。',
+    ],
+  },
+});
+</script>

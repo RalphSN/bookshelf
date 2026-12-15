@@ -1,0 +1,426 @@
+<script>
+/* ==========================================================================
+   模組 5：協作工作流（分支策略、Conventional Commits、程式碼審查與 PR）
+   ========================================================================== */
+defineTerms({
+  '分支策略': { en: 'branching strategy', def: '團隊約定「什麼時候開分支、分支活多久、怎麼合併回主線」的規則。它決定大家的改動隔多久才會碰在一起。', example: 'GitHub flow：每件事一條短命分支，經過 PR 合併回 main。', lesson: '5-1' },
+  'GitHub flow': { en: 'GitHub flow', def: 'GitHub 推薦的輕量分支策略：main 永遠可以部署；每件事從 main 開一條分支，推上去開 Pull Request，審查與測試通過後合併，再刪掉分支。', example: '`git switch -c fix/login-typo` → PR → 合併 → 刪分支。', lesson: '5-1' },
+  'trunk-based': { en: 'trunk-based development', def: '所有人都把改動頻繁地整合進同一條主線（trunk，在 Git 裡通常是 main），不留長命分支。分支如果有，也只活幾小時到一兩天；還沒完成的功能用功能開關藏起來。', example: '每天多次 `git pull --rebase` 後推上 main，或開只活半天的小 PR。', lesson: '5-1' },
+  'Conventional Commits': { en: 'Conventional Commits', def: '一份 commit 訊息的寫法規範：第一行寫成 `類型(範圍): 描述`，不相容的改動加 `!` 或 `BREAKING CHANGE:` 註腳。機器讀得懂，可以自動算版本號、產生變更紀錄。', example: '`feat(login): add remember-me checkbox`', lesson: '5-2' },
+  '程式碼審查': { en: 'code review', def: '改動合併前，由作者以外的人讀過 diff、提出問題或建議，同意後才合併。在 GitHub 上透過 Pull Request 的 review 進行。', example: '審查者按 Approve，或 Request changes 要求修改。', lesson: '5-3' },
+});
+
+defineSources({
+  'm5-gh-flow': { title: 'GitHub Docs：GitHub flow', url: 'https://docs.github.com/en/get-started/using-github/github-flow' },
+  'm5-tbd': { title: 'Trunk Based Development（trunkbaseddevelopment.com）', url: 'https://trunkbaseddevelopment.com/' },
+  'm5-nvie': { title: 'Vincent Driessen：A successful Git branching model（含 2020 年的 Note of reflection）', url: 'https://nvie.com/posts/a-successful-git-branching-model/' },
+  'm5-merge-methods': { title: 'GitHub Docs：About merge methods on GitHub', url: 'https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/configuring-pull-request-merges/about-merge-methods-on-github' },
+  'm5-merge-queue': { title: 'GitHub Docs：Managing a merge queue', url: 'https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/configuring-pull-request-merges/managing-a-merge-queue' },
+  'm5-cc': { title: 'Conventional Commits 1.0.0', url: 'https://www.conventionalcommits.org/en/v1.0.0/' },
+  'm5-git-commit': { title: 'Git 文件：git-commit（DISCUSSION：第一行與空行）', url: 'https://git-scm.com/docs/git-commit#_discussion' },
+  'm5-commitlint': { title: 'commitlint：config-conventional 的類型清單', url: 'https://github.com/conventional-changelog/commitlint/tree/master/%40commitlint/config-conventional' },
+  'm5-rulesets': { title: 'GitHub Docs：Available rules for rulesets（Require a pull request、status checks）', url: 'https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-rulesets/available-rules-for-rulesets' },
+  'm5-codeowners': { title: 'GitHub Docs：About code owners', url: 'https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/customizing-your-repository/about-code-owners' },
+  'm5-gh-pr': { title: 'GitHub CLI manual：gh pr（create、review、checks、merge）', url: 'https://cli.github.com/manual/gh_pr' },
+  'm5-small-cls': { title: 'Google Engineering Practices：Small CLs', url: 'https://google.github.io/eng-practices/review/developer/small-cls.html' },
+});
+
+/* 圖用的小工具：方框、箭頭 */
+function m5Box(x, y, w, h, color, title, sub) {
+  const look = color ? `style="fill:var(--${color})" class="stroke-ink"` : 'class="fill-surface stroke-ink"';
+  const ink = color ? ' class="on-color"' : '';
+  const ty = sub ? y + h / 2 - 6 : y + h / 2 + 8;
+  return `<rect x="${x}" y="${y}" width="${w}" height="${h}" ${look} stroke-width="3"/>`
+    + `<text x="${x + w / 2}" y="${ty}" text-anchor="middle" font-size="22" font-weight="900"${ink}>${title}</text>`
+    + (sub ? `<text x="${x + w / 2}" y="${y + h / 2 + 22}" text-anchor="middle" font-size="22"${ink}>${sub}</text>` : '');
+}
+function m5Marker(id) {
+  return `<defs><marker id="${id}" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" class="fill-ink"/></marker></defs>`;
+}
+function m5Line(d, id) { return `<path d="${d}" class="stroke-ink" stroke-width="3" fill="none" marker-end="url(#${id})"/>`; }
+function m5Dot(x, y, color) { return `<circle cx="${x}" cy="${y}" r="12" style="fill:var(--${color})" class="stroke-ink" stroke-width="3"/>`; }
+
+/* 5-1：兩種策略的 commit 圖（步驟都用真的 git 在暫存目錄跑過） */
+const M5_FLOW_STEPS = [
+  { cmd: 'git switch main && git pull', commits: [{ id: 'a1', parents: [] }], refs: { main: 'a1' }, head: 'main', note: '從最新的 main 出發。' },
+  { cmd: 'git switch -c feature/login', commits: [{ id: 'a1', parents: [] }], refs: { main: 'a1', 'feature/login': 'a1' }, head: 'feature/login', note: '一件事一條分支，名字寫出要做什麼。' },
+  { cmd: 'git commit -m "feat(login): add form"', commits: [{ id: 'a1', parents: [] }, { id: 'f1', parents: ['a1'], lane: 1 }], refs: { main: 'a1', 'feature/login': 'f1' }, head: 'feature/login' },
+  { cmd: 'git commit -m "test(login): cover empty password"', commits: [{ id: 'a1', parents: [] }, { id: 'f1', parents: ['a1'], lane: 1 }, { id: 'f2', parents: ['f1'], lane: 1 }], refs: { main: 'a1', 'feature/login': 'f2' }, head: 'feature/login', note: '接著 `git push -u origin feature/login`，再開 PR。圖上看不出 push，因為 push 只是把同一張圖複製到 GitHub（3-1）。' },
+  { cmd: '（同事的 PR 先合併進 main）', commits: [{ id: 'a1', parents: [] }, { id: 'f1', parents: ['a1'], lane: 1 }, { id: 'f2', parents: ['f1'], lane: 1 }, { id: 'b2', parents: ['a1'] }], refs: { main: 'b2', 'feature/login': 'f2' }, head: 'feature/login', note: '你在審查等待期間，main 往前走了一格。' },
+  { cmd: '在 GitHub 按 Merge pull request', commits: [{ id: 'a1', parents: [] }, { id: 'f1', parents: ['a1'], lane: 1 }, { id: 'f2', parents: ['f1'], lane: 1 }, { id: 'b2', parents: ['a1'] }, { id: 'm3', parents: ['b2', 'f2'] }], refs: { main: 'm3', 'feature/login': 'f2' }, head: 'feature/login', note: '預設的合併方式等於 `git merge --no-ff`：一定產生合併節點 m3，它有兩個父 commit。' },
+  { cmd: '刪掉分支（GitHub 按 Delete branch）', commits: [{ id: 'a1', parents: [] }, { id: 'f1', parents: ['a1'], lane: 1 }, { id: 'f2', parents: ['f1'], lane: 1 }, { id: 'b2', parents: ['a1'] }, { id: 'm3', parents: ['b2', 'f2'] }], refs: { main: 'm3' }, head: 'main', note: '刪的只是標籤；f1、f2 仍然在 main 的歷史裡。' },
+];
+const M5_TRUNK_STEPS = [
+  { cmd: 'git pull --rebase', commits: [{ id: 'a1', parents: [] }], refs: { main: 'a1', 'origin/main': 'a1' }, head: 'main', note: '每天開工先同步主線。' },
+  { cmd: 'git commit -m "feat: add export button (flag off)"', commits: [{ id: 'a1', parents: [] }, { id: 't1', parents: ['a1'], lane: 1 }], refs: { main: 't1', 'origin/main': 'a1' }, head: 'main', note: '直接在 main 上做一小步；功能還沒完成，用功能開關先關著。' },
+  { cmd: 'git fetch', commits: [{ id: 'a1', parents: [] }, { id: 't1', parents: ['a1'], lane: 1 }, { id: 'b2', parents: ['a1'] }], refs: { main: 't1', 'origin/main': 'b2' }, head: 'main', note: '同事在這段時間推了 b2，兩邊分岔了。' },
+  { cmd: 'git rebase origin/main', commits: [{ id: 'a1', parents: [] }, { id: 'b2', parents: ['a1'] }, { id: 't3', parents: ['b2'] }], refs: { main: 't3', 'origin/main': 'b2' }, head: 'main', note: '把 t1 重放到 b2 後面，變成新的 t3（雜湊不同，見 2-4）。歷史保持一直線。' },
+  { cmd: 'git push', commits: [{ id: 'a1', parents: [] }, { id: 'b2', parents: ['a1'] }, { id: 't3', parents: ['b2'] }], refs: { main: 't3', 'origin/main': 't3' }, head: 'main', note: '改動在幾小時內就進了主線，別人下一次 pull 就拿得到。' },
+];
+
+/* 5-2：commit 訊息範例 */
+const M5_COMMIT_PRESETS = [
+  'feat(login): add remember-me checkbox',
+  'fix: handle empty cart total',
+  'feat(api)!: drop v1 endpoints\n\nBREAKING CHANGE: clients must call /api/v2',
+  'docs: fix typo in README',
+  'Update stuff.',
+];
+
+const M5_COMMIT_MSG = `fix(cart): keep total at 0 when cart is empty
+
+The total used to be NaN because reduce() had no initial value.
+Pass 0 as the initial value and add a test for the empty cart.
+
+Closes #42`;
+
+const M5_COMMITLINT = `# 1. 在專案裡安裝（只影響這個專案）
+npm install --save-dev @commitlint/cli @commitlint/config-conventional
+
+# 2. 設定檔：沿用 Conventional Commits 的規則
+echo "export default { extends: ['@commitlint/config-conventional'] };" > commitlint.config.mjs
+
+# 3. 先拿一則訊息試試看（不會動到任何 commit）
+echo "Update stuff." | npx commitlint
+echo "fix(cart): keep total at 0" | npx commitlint`;
+
+const M5_PR_TEMPLATE = `## 這個 PR 做了什麼
+<!-- 一兩句話：改了什麼、為什麼 -->
+
+## 怎麼驗證
+<!-- 跑了哪些指令、看到什麼結果；UI 改動附截圖 -->
+
+## 審查重點
+<!-- 希望審查者特別看哪裡；哪些地方你不確定 -->
+
+## 相關
+Closes #`;
+
+const M5_CODEOWNERS = `# .github/CODEOWNERS：改到這些路徑時，自動請對應的人審查
+# 後面的規則優先；路徑寫法和 .gitignore 類似（7-1）
+*                 @your-name
+/docs/            @your-name @docs-team-member
+/.github/         @your-name`;
+
+defineLessons({
+  '5-1': {
+    goals: [
+      '說出 GitHub flow 的六個步驟，並在 commit 圖上指出每一步改變了什麼',
+      '說出 trunk-based 和 GitHub flow 差在「分支活多久」與「怎麼藏住沒做完的功能」',
+      '依團隊人數、發行方式選一個分支策略，並說得出理由',
+    ],
+    analogy: {
+      text: ['想像一家餐廳的廚房。GitHub flow 像每道新菜先在自己的備料台做好，請主廚試吃（審查）通過，才端上出菜口。trunk-based 則是所有廚師都在同一條出菜線上工作，每人一次只放一小份上去，旁邊有一台自動試吃機（測試）把關。', '兩種都能出好菜。差別在「做好的東西多久才和別人的放在一起」：備料台放太久，菜冷了、和別桌的配菜也對不上了。'],
+      limit: ['菜做壞了丟掉重做就好；程式一旦合併進 main，別人可能已經在它上面繼續寫。這時不能直接丟，要用 revert 做一個「反向的 commit」把它收回（4-1）。'],
+    },
+    model: {
+      svg: `<svg viewBox="0 0 600 330" role="img" aria-label="兩種分支策略的形狀：GitHub flow 的 main 上方有三條短分支，各自活一到三天後合併回來；trunk-based 幾乎所有 commit 都直接排在 main 上，分支只活幾小時">
+        <text x="20" y="34" font-size="22" font-weight="900">GitHub flow：短分支＋PR</text>
+        <path d="M40 140 H580" class="stroke-ink" stroke-width="4" data-free-ends="主線往兩端延伸"/>
+        <path d="M80 140 C 100 90, 120 80, 140 80 H200 C 220 80, 240 100, 250 140" fill="none" class="stroke-ink" stroke-width="3"/>
+        <path d="M260 140 C 280 90, 300 80, 320 80 H360 C 380 80, 395 100, 400 140" fill="none" class="stroke-ink" stroke-width="3"/>
+        <path d="M420 140 C 440 90, 460 80, 480 80 H520 C 540 80, 550 100, 555 140" fill="none" class="stroke-ink" stroke-width="3"/>
+        ${[80, 250, 400, 555].map((x) => m5Dot(x, 140, 'm2')).join('')}
+        ${[140, 200, 320, 360, 480, 520].map((x) => m5Dot(x, 80, 'm1')).join('')}
+        <text x="300" y="186" text-anchor="middle" font-size="22">每條分支活 1–3 天，經過審查才合併</text>
+        <text x="20" y="240" font-size="22" font-weight="900">trunk-based：小步直接進主線</text>
+        <path d="M40 290 H580" class="stroke-ink" stroke-width="4" data-free-ends="主線往兩端延伸"/>
+        ${[70, 130, 190, 250, 310, 370, 430, 490, 550].map((x) => m5Dot(x, 290, 'm3')).join('')}
+      </svg>`,
+      caption: '兩種策略的差別不在指令，而在分支的壽命：壽命越短，你的改動和別人的改動越早碰面，衝突越小。',
+    },
+    define: [
+      { term: '分支策略', en: 'branching strategy', def: '團隊約定的分支開法、壽命與合併方式。', example: 'GitHub flow、trunk-based、git-flow。' },
+      { term: 'GitHub flow', en: 'GitHub flow', def: 'main 隨時可部署；一件事一條分支，經過 PR 審查與測試後合併，合併完刪分支。', example: '`feature/login` → PR → 合併。' },
+      { term: 'trunk-based', en: 'trunk-based development', def: '所有人頻繁整合進同一條主線，不留長命分支；沒做完的功能用功能開關藏起來。', example: '每天多次推上 main。' },
+    ],
+    examples: {
+      blocks: [
+        { type: 'heading', id: 'm5-1-flow', text: 'GitHub flow：六個步驟' },
+        'GitHub 官方文件把這套流程寫成六步。前提只有一個：main 上的東西隨時都可以部署，所以任何還在進行中的工作都不直接放在 main。',
+        { type: 'table', caption: 'GitHub flow 的六步與對應指令', head: ['步驟', '做什麼', '指令或操作'], rows: [
+          ['1 開分支', '從最新的 main 開一條名字有意義的分支', '`git switch main && git pull`，再 `git switch -c feature/login`'],
+          ['2 改動', '小步 commit，每個 commit 只做一件事（5-2）', '`git add`、`git commit`'],
+          ['3 開 PR', '推上 GitHub，開 [[Pull Request]] 說明改了什麼', '`git push -u origin feature/login`，再 `gh pr create --fill`'],
+          ['4 審查', '同事看 diff、留言；自動測試也在這時跑（6-2）', '回應留言，修改後再推同一條分支'],
+          ['5 合併', '審查通過、測試綠燈後合併進 main', 'GitHub 的 Merge 按鈕，或 `gh pr merge`'],
+          ['6 刪分支', '工作完成，刪掉分支避免誤用', '`gh pr merge --delete-branch` 會一併刪除'],
+        ] },
+        '下面用 commit 圖看一次。注意第 5 步：你在等審查的時候，main 被別人往前推了一格；第 6 步按下合併時，GitHub 預設產生一個合併節點。',
+        { type: 'widget', name: 'gitgraph', props: { title: 'GitHub flow：一條功能分支的一生', steps: M5_FLOW_STEPS } },
+        { type: 'code', lang: 'bash', title: 'GitHub flow 的完整指令（macOS zsh 與 Windows PowerShell 都一樣）', code: `git switch main
+git pull                                  # 從最新的 main 出發
+git switch -c feature/login               # 1. 開分支
+# ……改檔案……
+git add login.js login.test.js
+git commit -m "feat(login): add form"     # 2. 小步 commit
+git push -u origin feature/login          # 3. 推上去
+gh pr create --fill                       #    用 commit 訊息當 PR 標題與內文
+gh pr checks --watch                      # 4. 等自動測試跑完
+gh pr merge --merge --delete-branch       # 5、6. 合併並刪掉分支（本機與 GitHub 兩邊）
+git switch main && git pull               # 回到 main，拿到合併後的結果` },
+        { type: 'heading', id: 'm5-1-trunk', text: 'trunk-based：讓主線永遠是最新的' },
+        'trunk-based 把整合的間隔壓到最短：每個人每天都把改動放進主線好幾次。主線在 Git 裡就是 main，trunk 是比較早的叫法。',
+        '它要靠兩件事才不會出事。第一，每次推上去前後都有自動測試（6-2），壞掉立刻知道。第二，還沒完成的功能用功能開關（feature flag）包起來，程式碼已經在 main 裡，但使用者看不到。',
+        { type: 'widget', name: 'gitgraph', props: { title: 'trunk-based：pull --rebase 後直接推上主線', steps: M5_TRUNK_STEPS } },
+        { type: 'code', lang: 'javascript', title: 'export-button.js：功能開關的最小寫法（開關值從環境變數讀）', code: `// 開關預設關閉；部署時設 FEATURE_EXPORT=on 才打開
+const isExportEnabled = process.env.FEATURE_EXPORT === 'on';
+
+export function toolbarButtons() {
+  const buttons = ['save', 'print'];
+  if (isExportEnabled) buttons.push('export');  // 還沒完成的功能藏在開關後面
+  return buttons;
+}
+
+console.log(toolbarButtons());
+// FEATURE_EXPORT 沒設定：[ 'save', 'print' ]
+// FEATURE_EXPORT=on：    [ 'save', 'print', 'export' ]` },
+        'trunk-based 不一定代表「沒有分支、沒有 PR」。團隊大一點時，常見做法是開只活半天到一天的小分支，PR 很小、很快合併；重點仍然是不讓任何分支活太久。',
+        { type: 'svg', svg: `<svg viewBox="0 0 600 300" role="img" aria-label="分支活越久，main 在這段期間累積的別人的 commit 越多，合併時要對齊的差異就越大：長命分支活三週、main 多了很多 commit；GitHub flow 分支活兩天、main 多了幾個；trunk-based 只隔幾小時、main 幾乎沒變">
+          <text x="20" y="34" font-size="22" font-weight="900">分支離開 main 的期間，main 多了幾個 commit</text>
+          ${[['長命分支', '約三週', 70, 520, 'm7'], ['GitHub flow', '1–3 天', 150, 230, 'm4'], ['trunk-based', '幾小時', 230, 70, 'm3']].map(([name, life, y, w, c]) => `<text x="20" y="${y + 28}" font-size="22" font-weight="900">${name}</text><rect x="170" y="${y + 4}" width="${w > 410 ? 410 : w}" height="34" style="fill:var(--${c})" class="stroke-ink" stroke-width="3"/><text x="${170 + (w > 410 ? 410 : w) + 10 > 500 ? 180 : 170 + w + 10}" y="${y + 29}" font-size="22"${w > 410 ? ' class="on-color"' : ''}>${life}</text>`).join('')}
+          <text x="20" y="290" font-size="22">示意圖：長條越長，合併時要處理的差異越多</text>
+        </svg>`, caption: '這是示意，不是量測數據；實際差異取決於團隊人數與改動範圍。原則是：衝突的大小跟分支離開主線的時間一起長大。' },
+        { type: 'heading', id: 'm5-1-choose', text: '怎麼選' },
+        { type: 'table', caption: '依情境挑分支策略', head: ['情境', '建議', '為什麼'], rows: [
+          ['自己一個人的專案', 'GitHub flow 的簡化版：小功能開分支，PR 給自己看一次再合併', 'PR 頁面能看完整 diff，自動測試也有地方跑；歷史清楚'],
+          ['2–10 人、網站或 App 持續部署', 'GitHub flow', 'PR 是審查與測試的固定關卡，學起來最快'],
+          ['測試完整、每天部署多次的團隊', 'trunk-based（短分支或直接推）', '整合間隔最短；前提是自動測試可靠、會用功能開關'],
+          ['要同時維護多個版本的函式庫或桌面軟體', 'GitHub flow 加上 release 分支，或 git-flow', '舊版本需要單獨修補，見下方說明與 7-2'],
+        ] },
+        { type: 'legacy', title: '舊做法 → 現在的做法', rows: [
+          ['git-flow（2010）：`main`、`develop`、`feature/*`、`release/*`、`hotfix/*` 五種分支', '持續部署的網站與 App：GitHub flow 或 trunk-based；只有要同時維護多個版本的軟體才保留 release 分支'],
+        ], note: 'git-flow 的作者在 2020 年 3 月替原文加了一段反思：持續交付的 Web App 應該改用更簡單的流程，例如 GitHub flow；有明確版本號、要同時支援多個版本的軟體，git-flow 仍然適用。' },
+        { type: 'heading', id: 'm5-1-deep', text: '深入：分支策略管的是「整合延遲」' },
+        '每條分支都是一段「還沒和別人對過帳」的時間。延遲越長，兩邊的程式越可能各自假設了不同的東西，等到合併時一次爆發。持續整合（[[CI]]，6-2）的原意就是把這段延遲縮到最短：每個人每天至少整合一次。',
+        '短分支也有代價。trunk-based 要求每一步都不能弄壞主線，所以非常依賴自動測試與功能開關；開關沒有清理，程式裡會留下越來越多 `if (flag)`。GitHub flow 的代價則是等待：PR 等審查的時間，就是分支活著的時間，所以 5-3 會談怎麼讓 PR 小到可以很快被看完。',
+        '團隊變大以後，就算每個 PR 單獨測試都通過，兩個 PR 合在一起仍可能壞掉。GitHub 的合併佇列（merge queue）用來處理這件事：PR 排隊時，會和排在前面的 PR 合在一起再測一次，通過才真的合併。這是 trunk-based 在大團隊的延伸做法，小團隊通常用不到。',
+      ],
+    },
+    mistakes: [
+      { wrong: '一條功能分支開了三個禮拜，最後一次合併。', why: '這段期間 main 已經被改了很多，合併時衝突一次湧上來，也很難審查。', right: '把功能切小，每一小塊做完就開 PR 合併；還沒完成的部分用功能開關藏起來。' },
+      { wrong: '在 main 上直接改還沒完成的功能，然後推上去。', why: 'GitHub flow 的前提是 main 隨時可部署；半成品會讓別人拉到壞掉的程式。', right: '用分支加 PR；或者照 trunk-based 的做法，用功能開關包起來、確定測試通過才推。' },
+      { wrong: '小團隊做網站，也照搬 git-flow 的 develop、release、hotfix 分支。', why: '多出來的分支沒有解決任何問題，只增加合併次數與「現在該從哪條開分支」的困惑。', right: '持續部署的專案用 GitHub flow；真的要同時維護多個版本時，再加 release 分支。' },
+    ],
+    practice: [
+      { level: '深入思考', type: 'reveal', q: ['你和一位同事一起做一個網站，每週部署一次。同事想做一個要兩週才完成的「會員系統」，他打算開一條 `feature/member` 分支做到完再合併。你會建議怎麼做？'], answer: ['先找出問題：兩週的分支，期間 main 每天都在變；最後合併時，會員系統可能碰到你改過的路由、樣式、資料結構，衝突與審查都會變得很大。', '建議：把會員系統切成可以各自合併的小塊，例如「資料表與 API」「登入頁（開關關閉）」「會員中心頁（開關關閉）」。每塊兩三天內開 PR 合併，頁面入口用功能開關控制，最後一個 PR 才打開開關。', '常見的錯誤想法是「功能沒做完不能合併」。可以合併的條件是「不會弄壞現有功能」，不是「功能全部完成」；功能開關就是把這兩件事分開的工具。'] },
+    ],
+    keypoints: [
+      'GitHub flow：main 隨時可部署，一件事一條短分支，經過 PR 審查與測試才合併，合併完刪分支。',
+      'trunk-based：大家頻繁整合進同一條主線，沒做完的功能用功能開關藏起來，非常依賴自動測試。',
+      '分支越短命，衝突越小；選策略時先問「需不需要同時維護多個版本」。',
+    ],
+    sources: ['m5-gh-flow', 'm5-tbd', 'm5-nvie', 'm5-merge-methods', 'm5-merge-queue', 'm5-gh-pr'],
+  },
+
+  '5-2': {
+    goals: [
+      '照 Conventional Commits 寫出 commit 訊息的第一行：類型、範圍、描述',
+      '標出不相容的改動，並說出每種類型對版本號的影響',
+      '用 commitlint 在 commit 前自動檢查訊息格式',
+    ],
+    analogy: {
+      text: ['commit 訊息像是寄包裹時寫在箱子上的標籤。標籤寫「東西」，收件的人要拆開才知道裡面是什麼；寫「易碎：玻璃杯 6 個」，搬運的人一眼就知道怎麼處理。', '[[Conventional Commits]] 就是一套大家約好的標籤格式：箱子上第一個字固定寫類別（新功能、修正、文件），連機器都看得懂。'],
+      limit: ['包裹標籤寫錯，頂多搬運時多小心一點；commit 訊息一旦推上去被別人拉走，就很難再改（改了會變成新的 commit，見 2-4）。所以要在 commit 前檢查，而不是事後補救。'],
+    },
+    model: {
+      svg: `<svg viewBox="0 0 600 330" role="img" aria-label="一則 Conventional Commits 訊息的結構：第一行由類型 feat、括號裡的範圍 api、表示不相容的驚嘆號、冒號加空白、描述組成；接著空一行是內文；最後是註腳，例如 BREAKING CHANGE 與 Closes">
+        ${m5Marker('m5a1')}
+        <rect x="20" y="20" width="560" height="56" class="fill-surface stroke-ink" stroke-width="3"/>
+        <text x="36" y="58" font-size="24" font-weight="900" class="mono">feat(api)!: drop v1</text>
+        ${m5Box(20, 110, 100, 60, 'm2', '類型', '')}
+        ${m5Box(140, 110, 100, 60, 'm6', '範圍', '')}
+        ${m5Box(260, 110, 120, 60, 'm7', '不相容', '')}
+        ${m5Box(400, 110, 180, 60, 'm3', '描述', '')}
+        ${m5Line('M70 108 V78', 'm5a1')}${m5Line('M190 108 V78', 'm5a1')}${m5Line('M320 108 V78', 'm5a1')}${m5Line('M490 108 V78', 'm5a1')}
+        <rect x="20" y="200" width="560" height="46" class="fill-surface stroke-ink" stroke-width="3"/>
+        <text x="36" y="231" font-size="22">內文：為什麼改、怎麼改（選填）</text>
+        <rect x="20" y="262" width="560" height="46" class="fill-surface stroke-ink" stroke-width="3"/>
+        <text x="36" y="293" font-size="22" class="mono">BREAKING CHANGE: …　Closes #42</text>
+      </svg>`,
+      caption: '第一行是給人和機器掃描用的標題；第一行與內文之間一定空一行，Git 才知道標題在哪裡結束。',
+    },
+    define: [
+      { term: 'Conventional Commits', en: 'Conventional Commits', def: '第一行寫成 `類型(範圍): 描述` 的 commit 訊息規範；`feat` 對應新功能、`fix` 對應修正，`!` 或 `BREAKING CHANGE:` 標出不相容的改動。', example: '`fix(cart): keep total at 0 when cart is empty`' },
+    ],
+    examples: {
+      blocks: [
+        { type: 'heading', id: 'm5-2-before', text: '同一段歷史，兩種寫法' },
+        { type: 'compare', title: '`git log --oneline` 看起來的樣子', kind: '對照', badLabel: '✗ 隨手寫', goodLabel: '✓ Conventional Commits', code: true,
+          bad: 'a91c2e0 update\n3f0d7b1 fix\n77e1c45 改一下\n0b5e9a2 WIP\nc12f3d8 final', good: 'a91c2e0 feat(cart): add coupon field\n3f0d7b1 fix(cart): keep total at 0 when cart is empty\n77e1c45 docs: explain coupon rules in README\n0b5e9a2 test(cart): cover expired coupon\nc12f3d8 refactor(cart): extract price calculation',
+          why: ['左邊要一個個 `git show` 才知道改了什麼；右邊掃一眼就能找到「哪個 commit 修了購物車」。', '右邊的類型讓工具能自動分類：哪些要寫進變更紀錄、版本號該升哪一位。', '找 bug 時（例如用 `git log --grep "fix(cart)"`）能直接篩出相關的 commit。'] },
+        { type: 'heading', id: 'm5-2-types', text: '類型與版本號' },
+        '規範本身只定義了 `feat` 與 `fix`，其他類型是社群慣例，最常見的是 commitlint 的 `config-conventional` 那份清單。類型會對應到[[語意化版本]]的哪一位（7-2）：',
+        { type: 'table', caption: '常見類型（`feat`、`fix` 來自規範；其餘依 commitlint config-conventional）', head: ['類型', '用在', '版本號影響'], rows: [
+          ['`feat`', '新增使用者看得到的功能', 'MINOR'],
+          ['`fix`', '修正錯誤', 'PATCH'],
+          ['任何類型加 `!`，或有 `BREAKING CHANGE:` 註腳', '不相容的改動：舊的用法會壞', 'MAJOR'],
+          ['`docs`', '只改文件', '不影響'],
+          ['`refactor`', '重構：不加功能、不修錯', '不影響'],
+          ['`test`', '新增或修改測試', '不影響'],
+          ['`perf`', '效能改善', '不影響（有些工具設定成 PATCH）'],
+          ['`build`、`ci`', '建置系統、相依套件、CI 設定（6-1）', '不影響'],
+          ['`style`、`chore`、`revert`', '格式、雜務、還原先前的 commit', '不影響'],
+        ] },
+        '下面的檢查器可以拆開任何一則訊息。試試最後一個範例，再把它改到通過；也可以貼上你自己專案裡最近的 commit 訊息。',
+        { type: 'widget', name: 'm5commit', props: { presets: M5_COMMIT_PRESETS } },
+        { type: 'heading', id: 'm5-2-body', text: '完整範例：第一行之外的內文與註腳' },
+        '第一行說「做了什麼」，內文說「為什麼這樣做」。不是每個 commit 都需要內文，但修 bug 時寫下原因，半年後的你會感謝現在的自己。',
+        { type: 'code', lang: 'text', title: '一則有內文與註腳的 commit 訊息', code: M5_COMMIT_MSG },
+        { type: 'code', lang: 'bash', title: '多行訊息的寫法：用編輯器，或給兩次 -m', code: `# 不加 -m：Git 開啟編輯器，第一行寫標題、空一行、再寫內文
+git commit
+
+# 每個 -m 是一段，Git 自動在段落之間空一行
+git commit -m "fix(cart): keep total at 0 when cart is empty" -m "reduce() had no initial value, so an empty cart gave NaN."` },
+        '描述的寫法：英文用祈使句、小寫開頭、結尾不加句號，就像在下指令「add」「fix」。Git 文件建議第一行不超過 50 個字元；很多團隊放寬到 72，超過時 GitHub 會把多的部分折起來。中文團隊也可以寫中文描述，類型仍然用英文，工具才認得。',
+        { type: 'heading', id: 'm5-2-lint', text: '讓機器檢查：commitlint' },
+        '靠人記格式一定會忘。commitlint 是一個 Node.js 工具，讀一則訊息、依規則回報哪裡不對。先在終端機試，不會動到任何 commit：',
+        { type: 'code', lang: 'bash', title: '在專案裡試 commitlint（需要 Node.js，見《JavaScript 完整入門》）', code: M5_COMMITLINT },
+        { type: 'code', lang: 'text', title: '兩則訊息的檢查結果（commitlint 21.3，2026-12-12 實測）', code: `⧗   --- input ---
+Update stuff.
+✖   subject may not be empty [subject-empty]
+✖   subject may not end with full stop [subject-full-stop]
+✖   type may not be empty [type-empty]
+
+✖   found 3 problems, 0 warnings
+
+（第二則 fix(cart): … 沒有任何輸出，結束代碼 0：通過）` },
+        '要在每次 commit 時自動檢查，常見做法是用 Git 的 commit-msg hook（例如透過 husky 設定），或在 PR 上用 CI 檢查（6-2）。團隊專案建議兩者都放：本機擋住大部分，CI 擋住忘了裝 hook 的人。',
+        { type: 'svg', svg: `<svg viewBox="0 0 600 340" role="img" aria-label="照規範寫的 commit 訊息怎麼變成版本號：上次發行 1.4.2 之後有三個 commit，分別是 docs、fix、feat；工具取影響最大的 feat，下一版是 1.5.0，並把 feat 與 fix 寫進變更紀錄，docs 不寫">
+          ${m5Marker('m5a4')}
+          <text x="20" y="32" font-size="22" font-weight="900">上次發行 v1.4.2 之後的 commit</text>
+          ${m5Box(20, 50, 260, 48, '', 'docs: …', '')}
+          ${m5Box(20, 108, 260, 48, 'm4', 'fix: …', '')}
+          ${m5Box(20, 166, 260, 48, 'm2', 'feat: …', '')}
+          ${m5Box(340, 60, 240, 70, 'm3', '下一版 v1.5.0', '')}
+          ${m5Box(340, 160, 240, 90, '', '變更紀錄', 'Features、Fixes')}
+          ${m5Line('M280 190 L338 100', 'm5a4')}${m5Line('M280 132 L338 190', 'm5a4')}${m5Line('M280 196 L338 214', 'm5a4')}
+          <text x="20" y="290" font-size="22">取影響最大的一個：feat → MINOR</text>
+          <text x="20" y="324" font-size="22">docs 不影響版本，也不進變更紀錄</text>
+        </svg>`, caption: '這就是 7-2 語意化版本的自動化：semantic-release、release-please 這類工具讀的就是 commit 訊息。類型寫錯，版本號就跟著錯。' },
+        { type: 'heading', id: 'm5-2-deep', text: '深入：PR 合併方式會改變你看到的訊息' },
+        'GitHub 的 PR 有三種合併方式，會決定 main 上留下哪些 commit 訊息。用 squash 合併時，整個 PR 被壓成一個 commit，預設用 PR 標題當訊息；這時分支上的訊息寫得隨便也不會進到 main，真正要照規範寫的是 PR 標題。',
+        { type: 'table', caption: '合併方式與 main 上留下的訊息', head: ['合併方式', 'main 上留下什麼', '要照規範寫的地方'], rows: [
+          ['Create a merge commit（預設）', '分支上所有 commit＋一個合併節點', '每一個 commit'],
+          ['Squash and merge', '整個 PR 一個 commit', 'PR 標題（預設當成訊息）'],
+          ['Rebase and merge', '分支上所有 commit，一個個重放到 main', '每一個 commit'],
+        ] },
+        '規範的限制也要知道：它只管格式，不管內容。`fix: stuff` 完全合規，卻什麼都沒說；類型選錯（把不相容的改動標成 `fix`）會讓自動版本號直接算錯。工具只能擋住格式問題，內容仍然要靠審查（5-3）。',
+      ],
+    },
+    mistakes: [
+      { wrong: '`git commit -m "update"`、`"fix"`、`"WIP"`。', why: '半年後要找某個改動時，這些訊息完全沒有資訊；也沒辦法自動產生變更紀錄。', right: '照 `類型(範圍): 描述` 寫，例如 `fix(cart): keep total at 0 when cart is empty`。' },
+      { wrong: '刪掉一個 API 欄位，訊息寫 `fix(api): remove old field`。', why: '這是不相容的改動，自動版本工具卻只會升 PATCH，使用者升級後程式直接壞掉。', right: '加上 `!` 或 `BREAKING CHANGE:` 註腳：`feat(api)!: remove old field`，版本號升 MAJOR。' },
+      { wrong: '一個 commit 同時修 bug、加功能、改格式，訊息只能挑一個類型寫。', why: '類型只能有一個，另外兩件事就從歷史裡「消失」了，revert 時也會一起被收回。', right: '用 `git add -p` 分批暫存（1-1），拆成三個 commit，各自一個類型。' },
+    ],
+    keypoints: [
+      'commit 訊息第一行寫成 `類型(範圍): 描述`；`feat` 升 MINOR、`fix` 升 PATCH，`!` 或 `BREAKING CHANGE:` 升 MAJOR。',
+      '第一行說做了什麼，空一行後的內文說為什麼；一個 commit 只做一件事，類型才選得出來。',
+      '用 commitlint 在本機與 CI 自動檢查格式；用 squash 合併時，要照規範寫的是 PR 標題。',
+    ],
+    sources: ['m5-cc', 'm5-git-commit', 'm5-commitlint', 'm5-merge-methods'],
+  },
+
+  '5-3': {
+    goals: [
+      '開一個容易審查的 PR：一件事、說明清楚、附上怎麼驗證',
+      '用 Approve、Comment、Request changes 回覆審查，並分得出留言的輕重',
+      '用 ruleset 與 CODEOWNERS 讓「沒審查、沒測試就不能合併」變成規則',
+    ],
+    analogy: {
+      text: ['[[程式碼審查]]像是請朋友幫你看履歷。給他一頁重點清楚的履歷，五分鐘就能給你有用的建議；丟給他十頁、什麼都寫的文件，他只能說「看起來不錯」。', 'PR 也一樣：越小、越清楚，審查者越能真的看懂，抓到問題的機會越大。'],
+      limit: ['朋友看履歷只能給建議，決定權在你；團隊的 PR 審查可以設成強制關卡，沒有人核准就按不下合併。這是規則，不只是禮貌。'],
+    },
+    model: {
+      svg: `<svg viewBox="0 0 600 330" role="img" aria-label="一個 PR 從開啟到合併的關卡：作者開 PR 之後，自動測試與審查同時進行；審查可能要求修改，作者推新的 commit 後回到審查；兩個關卡都通過才能合併">
+        ${m5Marker('m5a2')}
+        ${m5Box(20, 130, 130, 70, 'm0', '開 PR', '作者')}
+        ${m5Box(220, 30, 160, 70, 'm2', '自動測試', 'CI（6-2）')}
+        ${m5Box(220, 230, 160, 70, 'm5', '審查', '同事')}
+        ${m5Box(450, 130, 130, 70, 'm3', '合併', '兩關都過')}
+        ${m5Line('M150 150 L218 80', 'm5a2')}${m5Line('M150 180 L218 250', 'm5a2')}
+        ${m5Line('M380 80 L448 150', 'm5a2')}${m5Line('M380 250 L448 180', 'm5a2')}
+        <path d="M218 285 H60 V204" fill="none" class="stroke-ink" stroke-width="3" stroke-dasharray="8 6" marker-end="url(#m5a2)"/>
+        <text x="140" y="275" text-anchor="middle" font-size="22">要求修改</text>
+      </svg>`,
+      caption: '測試回答「有沒有壞掉」，審查回答「這樣改對不對、看不看得懂」。兩個關卡缺一不可。',
+    },
+    define: [
+      { term: '程式碼審查', en: 'code review', def: '合併前由作者以外的人讀 diff、提問與建議，同意後才合併。', example: 'PR 上的 Approve、Request changes。' },
+    ],
+    examples: {
+      blocks: [
+        { type: 'heading', id: 'm5-3-author', text: '作者這邊：讓 PR 好審' },
+        'Google 的工程實務文件把理由寫得很直接：小的改動審得快、審得仔細、比較不容易藏 bug，被退回時浪費的工作也少。「小」的標準不是行數，而是「只做一件事、自己能獨立成立」。',
+        { type: 'table', caption: '開 PR 前的檢查', head: ['項目', '怎麼做', '為什麼'], rows: [
+          ['一件事', '格式調整、重構、新功能分成不同 PR', '審查者一次只需要想一件事'],
+          ['自己先看一次 diff', '`gh pr diff` 或在 PR 頁的 Files changed 從頭看到尾', '除錯用的 `console.log`、不小心改到的檔案，自己最先發現'],
+          ['說明為什麼', 'PR 描述寫目的、做法、怎麼驗證', 'diff 只看得出「改了什麼」，看不出「為什麼」'],
+          ['測試先過', '等 CI 綠燈再請人看', '別讓人花時間審一個還會再大改的版本'],
+          ['標出不確定的地方', '在自己的 PR 上留言「這裡我不確定」', '把審查者的注意力引到最需要的地方'],
+        ] },
+        { type: 'code', lang: 'markdown', title: '.github/pull_request_template.md：開 PR 時自動帶出的範本', code: M5_PR_TEMPLATE },
+        { type: 'heading', id: 'm5-3-cli', text: '一次完整的審查往返' },
+        '下面用 GitHub CLI（`gh`，3-2）走一次：作者開 PR，審查者在自己的電腦拉下來跑，要求修改，作者修好，最後核准並合併。網頁上的按鈕做的是同一件事。',
+        { type: 'widget', name: 'term', props: { shell: 'zsh', title: 'PR 的一次往返（輸出為示意）', caption: '`gh pr checkout` 讓審查者在本機實際跑一次，而不只是讀 diff。', steps: [
+          { cmd: 'gh pr create --title "fix(cart): keep total at 0 when cart is empty" --body-file pr.md --reviewer amy', out: 'https://github.com/you/shop/pull/42', note: '作者開 PR，指定審查者。`--body-file` 讀取寫好的說明檔。' },
+          { cmd: 'gh pr checkout 42', out: "Switched to branch 'fix/cart-total'", note: '審查者把 PR 的分支拉到自己的電腦。' },
+          { cmd: 'npm test', out: '# tests 12\n# pass 12\n# fail 0', note: '在本機跑測試，順便手動試一次空購物車。' },
+          { cmd: 'gh pr review 42 --request-changes --body "空購物車沒問題了，但優惠券為 0 元時還是 NaN，可以一起處理嗎？"', out: '- Requested changes to pull request you/shop#42', note: '發現漏掉的情況，要求修改。' },
+          { cmd: 'git commit -am "fix(cart): handle zero-value coupon" && git push', out: 'To github.com:you/shop.git\n   3f0d7b1..8a2c9e4  fix/cart-total -> fix/cart-total', note: '作者在同一條分支補 commit 推上去，PR 自動更新，CI 重跑。' },
+          { cmd: 'gh pr review 42 --approve --body "LGTM，謝謝補上測試"', out: '✓ Approved pull request you/shop#42', note: '審查者核准。LGTM 是 looks good to me 的縮寫。' },
+          { cmd: 'gh pr merge 42 --squash --delete-branch', out: '✓ Squashed and merged pull request you/shop#42\n✓ Deleted local and remote branch fix/cart-total', note: '用 squash 合併：main 上只留一個 commit，訊息是 PR 標題（5-2）。' },
+        ] } },
+        { type: 'heading', id: 'm5-3-draft', text: '還沒準備好：草稿 PR' },
+        '想早點讓人看方向、但程式還沒寫完時，開草稿 PR（draft pull request）：`gh pr create --draft`，或在網頁的建立按鈕旁選 Create draft pull request。草稿 PR 不能合併，CODEOWNERS 也不會被自動請來審查；按下 Ready for review 之後才會通知他們。',
+        '草稿的好處是讓 CI 先跑、讓方向先對齊。三天後才發現整個做法不被接受，比三天前就問一句代價高得多。',
+        { type: 'table', caption: '作者回覆審查留言的方式', head: ['情況', '怎麼回'], rows: [
+          ['同意，已經改了', '在同一條分支推新 commit，回覆「已修正」並附 commit 連結；讓審查者自己按 Resolve conversation'],
+          ['不同意', '說明理由與取捨，不要沉默略過；談不攏就約十分鐘當面或視訊討論'],
+          ['範圍外的好建議', '回覆「另開 issue 處理」並真的開，這個 PR 保持只做一件事'],
+        ] },
+        { type: 'heading', id: 'm5-3-reviewer', text: '審查者這邊：留言要分輕重' },
+        'GitHub 的審查有三種結果：Comment（只留言）、Approve（核准）、Request changes（要求修改）。選了 Request changes 之後，要等同一位審查者核准，或由有寫入權限的人撤銷這個審查，PR 才能合併。',
+        { type: 'table', caption: '留言加上前綴，作者就知道哪些一定要改', head: ['前綴', '意思', '範例'], rows: [
+          ['（沒有前綴）', '必須處理：錯誤、安全、需求不符', '「這裡沒檢查使用者有沒有權限刪除別人的訂單。」'],
+          ['`nit:`', '小事，改不改都可以（nitpick）', '「nit: 變數名稱用 `isEmpty` 比 `flag` 清楚。」'],
+          ['`question:`', '我看不懂，請解釋；不一定要改', '「question: 為什麼這裡要 sleep 2 秒？」'],
+          ['`suggestion:`', '提供另一種寫法，作者決定', '可以搭配 GitHub 的 suggestion 區塊，作者一鍵套用'],
+        ] },
+        '審查時依序看：先看 PR 描述確定目的，再看測試確定行為，最後才看實作細節。命名與格式這類小事交給 linter 與 formatter，人只看機器看不出來的東西：邏輯、邊界情況、安全、可讀性。',
+        { type: 'heading', id: 'm5-3-rules', text: '把習慣變成規則：ruleset 與 CODEOWNERS' },
+        '靠自覺的規則遲早會被忘記。GitHub 的 ruleset（Settings → Rules → Rulesets）可以對 main 設下關卡，沒過關的 PR 按不下合併。',
+        { type: 'svg', svg: `<svg viewBox="0 0 600 300" role="img" aria-label="對 main 設 ruleset 後，一個 PR 要合併前會檢查四道關卡：一定要經過 PR、核准人數足夠、狀態檢查也就是 CI 通過、禁止 force push；四道都通過，合併按鈕才會亮">
+          ${m5Marker('m5a3')}
+          ${m5Box(20, 20, 270, 60, 'm2', '必須經過 PR', '')}
+          ${m5Box(310, 20, 270, 60, 'm5', '核准人數 ≥ 1', '')}
+          ${m5Box(20, 100, 270, 60, 'm6', 'CI 狀態檢查通過', '')}
+          ${m5Box(310, 100, 270, 60, 'm7', '禁止 force push', '')}
+          <path d="M300 162 V208" class="stroke-ink" stroke-width="3" fill="none" marker-end="url(#m5a3)" data-free-ends="從上面兩列關卡的中間出發"/>
+          ${m5Box(170, 210, 260, 70, 'm3', '合併按鈕亮起', '')}
+        </svg>`, caption: '自己一個人的專案，至少開「必須通過 CI」與「禁止 force push」。哪些方案、哪種 repo 可以用 ruleset，各方案細節本課未逐一查證，請在 Settings → Rules 確認。' },
+        'CODEOWNERS 檔案指定「改到哪些路徑要請誰審」。開 PR 時 GitHub 會自動請對應的人審查；搭配 ruleset 的「Require review from Code Owners」，沒有他們核准就不能合併。',
+        { type: 'code', lang: 'text', title: '.github/CODEOWNERS', code: M5_CODEOWNERS },
+        { type: 'heading', id: 'm5-3-deep', text: '深入：審查抓不到什麼，以及一個人怎麼審' },
+        '審查不是測試的替代品。人很不擅長在 diff 裡「執行」程式，尤其是大的 PR；Google 的文件也提到，大改動來回的細節留言一多，重要的問題反而容易被漏掉。所以分工是：會不會跑壞交給測試（6-2），審查專心在設計與意圖。',
+        'ruleset 的核准條件還有一個細節：可以設定「有新 commit 推上來就撤銷舊的核准」。不開的話，作者可以在拿到核准後再推一大包改動，舊的核准照樣有效。團隊專案建議打開。',
+        '一個人的專案沒有同事可以審。實用的替代做法：開 PR 後隔一段時間（例如隔天）再用審查者的角度看一次 diff；或請 AI 助手當第一位審查者，但把它的意見當成 `question:` 等級，最後的判斷仍然是你。這也是 Claude Code 的 `/code-review` 這類指令的定位。',
+      ],
+    },
+    mistakes: [
+      { wrong: '一個 PR 改了 40 個檔案：新功能、順手重構、全專案重新排版。', why: '審查者分不出哪些是真正的改動，只能說「看起來不錯」；出問題時也沒辦法只收回其中一部分。', right: '拆成三個 PR：排版（只動格式）、重構、新功能，各自可以獨立審查與還原。' },
+      { wrong: '審查只留一句「LGTM」，其實沒有打開 Files changed。', why: '核准等於替這個改動背書；沒看過就核准，審查這道關卡等於不存在。', right: '至少讀過描述與測試；看不懂的地方留 `question:`，真的沒空就說明「只看了某部分」。' },
+      { wrong: '作者把每一則留言都當成必須照改的命令，或全部當成意見忽略。', why: '分不出輕重，不是改出一堆不必要的東西，就是漏掉真正的問題。', right: '審查者用 `nit:`、`question:` 標出輕重；作者對必改的處理、對 nit 可以回覆理由後保留原樣。' },
+    ],
+    practice: [
+      { level: '深入思考', type: 'reveal', q: ['你的團隊規定 main 必須 1 人核准、CI 通過才能合併。某天線上出了緊急 bug，唯一能審查的同事在搭飛機。你有 repo 的管理員權限。你會怎麼做？事後要補什麼？'], answer: ['選項有兩個：用管理員權限跳過規則合併（`gh pr merge --admin`，或在 ruleset 設了 bypass 名單的情況下），或請團隊外有權限的人審。先評估：修正的範圍有多小、CI 有沒有通過、不修的損失有多大。', '如果決定跳過：讓 PR 仍然通過 CI，只跳過「人工核准」；修正只做最小改動，不要順便加別的；在 PR 描述寫清楚為什麼跳過。', '事後補：同事回來後補做審查（可以在已合併的 PR 上留言），有問題就開新的 PR 修。也要檢討為什麼只有一位審查者，例如在 CODEOWNERS 多加一位。常見的錯誤是「既然是緊急，就連 CI 一起跳過」；緊急時最需要測試，因為沒有時間慢慢找第二個 bug。'] },
+    ],
+    keypoints: [
+      'PR 只做一件事，描述寫目的與怎麼驗證，自己先看過一次 diff、等 CI 綠燈再請人審。',
+      '審查留言分輕重：沒有前綴的必須處理，`nit:`、`question:`、`suggestion:` 由作者判斷。',
+      '用 ruleset 把「必須 PR、必須核准、必須通過 CI」變成合併前的關卡，用 CODEOWNERS 自動指定審查者。',
+    ],
+    sources: ['m5-small-cls', 'm5-gh-pr', 'm5-rulesets', 'm5-codeowners', 'm5-merge-methods'],
+  },
+});
+</script>

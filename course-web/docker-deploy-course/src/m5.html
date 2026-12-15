@@ -1,0 +1,495 @@
+<script>
+/* ==========================================================================
+   模組 5：部署到網路上
+   ========================================================================== */
+defineTerms({
+  'VPS': { en: 'virtual private server', def: '向雲端業者租的一台虛擬主機，有自己的 IP 與 root 權限。作業系統、Docker、防火牆、更新都由你自己管。', example: 'Hetzner、DigitalOcean 每月幾美元的最小規格。', lesson: '5-1' },
+  'PaaS': { en: 'Platform as a Service', def: '把程式或 Dockerfile 交給平台，平台負責建置、執行、HTTPS 與擴充；你不用管主機，但要照平台的規則（例如監聽指定的埠）。', example: 'Render、Railway、Fly.io。', lesson: '5-1' },
+  'Serverless': { en: 'serverless', def: '不用管伺服器、也不用一直開著：有請求時平台才啟動容器或函式，依實際使用的時間與次數計費，沒流量時可以降到零。', example: 'Google Cloud Run、AWS Lambda。', lesson: '5-1' },
+  '反向代理': { en: 'reverse proxy', def: '站在服務前面接收所有請求的程式：處理 HTTPS、依網域或路徑把請求轉給後面的容器，再把回應送回去。', example: 'Caddy、Nginx、Traefik。', lesson: '5-2' },
+  'HTTPS': { en: 'HTTP Secure', def: '在 TLS 加密連線上跑的 HTTP。路上的人看不到網址路徑、Cookie 與內容，瀏覽器也能確認對方真的是這個網域。', example: '`https://shop.example.com`', lesson: '5-2' },
+  'TLS 憑證': { en: 'TLS certificate', def: '由憑證機構簽發、證明「這把公鑰屬於這個網域」的電子文件。伺服器在 TLS 握手時出示，瀏覽器驗證後才建立加密連線。', example: 'Let\'s Encrypt 免費簽發，預設有效 90 天。', lesson: '5-2' },
+  '網域': { en: 'domain name', def: '給人記的網站名稱，透過 DNS 對應到伺服器的 IP。A 記錄指向 IP，CNAME 記錄指向另一個名稱。', example: '`shop.example.com` → `203.0.113.10`', lesson: '5-3' },
+});
+
+defineSources({
+  'm5-hetzner': { title: 'Hetzner Cloud：Regular Performance 方案價格（CPX02 等）', url: 'https://www.hetzner.com/cloud/regular-performance/' },
+  'm5-do': { title: 'DigitalOcean：Droplet Pricing（Basic Droplets）', url: 'https://www.digitalocean.com/pricing/droplets' },
+  'm5-render-pricing': { title: 'Render：Pricing（instance、bandwidth、Postgres）', url: 'https://render.com/pricing' },
+  'm5-render-free': { title: 'Render Docs：Deploy for Free（15 分鐘休眠、750 小時）', url: 'https://render.com/docs/free' },
+  'm5-railway-pricing': { title: 'Railway：Pricing（Hobby $5、資源單價）', url: 'https://railway.com/pricing' },
+  'm5-fly-pricing': { title: 'Fly.io Docs：Pricing（Machines、volume、流量、IPv4）', url: 'https://docs.fly.io/about/pricing' },
+  'm5-cloudrun-pricing': { title: 'Google Cloud：Cloud Run pricing（免費額度）', url: 'https://cloud.google.com/run/pricing' },
+  'm5-caddy-https': { title: 'Caddy Docs：Automatic HTTPS', url: 'https://caddyserver.com/docs/automatic-https' },
+  'm5-caddy-proxy': { title: 'Caddy Docs：reverse_proxy（預設的 X-Forwarded-* 標頭）', url: 'https://caddyserver.com/docs/caddyfile/directives/reverse_proxy' },
+  'm5-caddy-image': { title: 'Docker Hub：caddy 官方 image（/data、/config、compose 範例）', url: 'https://hub.docker.com/_/caddy' },
+  'm5-docker-ufw': { title: 'Docker Docs：Packet filtering and firewalls（發佈的埠會繞過 ufw）', url: 'https://docs.docker.com/engine/network/packet-filtering-firewalls/' },
+  'm5-le-profiles': { title: 'Let\'s Encrypt：Profiles（classic 90 天、tlsserver 45 天、上限時程）', url: 'https://letsencrypt.org/docs/profiles/' },
+  'm5-render-docker': { title: 'Render Docs：Docker on Render', url: 'https://render.com/docs/docker' },
+  'm5-render-env': { title: 'Render Docs：Default environment variables（PORT 預設 10000）', url: 'https://render.com/docs/environment-variables' },
+  'm5-railway-docker': { title: 'Railway Docs：Dockerfiles（自動偵測、RAILWAY_DOCKERFILE_PATH）', url: 'https://docs.railway.com/builds/dockerfiles' },
+  'm5-fly-deploy': { title: 'Fly.io Docs：Deploy an app（fly launch、fly deploy）', url: 'https://docs.fly.io/launch/deploy' },
+  'm5-fly-config': { title: 'Fly.io Docs：fly.toml 設定參考（http_service）', url: 'https://docs.fly.io/reference/configuration/' },
+});
+
+/* 圖用的小工具：方框、箭頭 */
+function m5Box(x, y, w, h, color, title, sub) {
+  const look = color ? `style="fill:var(--${color})" class="stroke-ink"` : 'class="fill-surface stroke-ink"';
+  const ink = color ? ' class="on-color"' : '';
+  const ty = sub ? y + h / 2 - 4 : y + h / 2 + 7;
+  return `<rect x="${x}" y="${y}" width="${w}" height="${h}" ${look} stroke-width="3"/>`
+    + `<text x="${x + w / 2}" y="${ty}" text-anchor="middle" font-size="19" font-weight="900"${ink}>${title}</text>`
+    + (sub ? `<text x="${x + w / 2}" y="${y + h / 2 + 20}" text-anchor="middle" font-size="18"${ink}>${sub}</text>` : '');
+}
+function m5Marker(id) {
+  return `<defs><marker id="${id}" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" class="fill-ink"/></marker></defs>`;
+}
+function m5Line(d, id) { return `<path d="${d}" class="stroke-ink" stroke-width="3" fill="none" marker-end="url(#${id})"/>`; }
+
+/* 5-1 責任分界表：誰管哪一層 */
+const M5_LAYERS = ['你的程式', '執行個數', 'HTTPS 憑證', '系統更新', '硬體'];
+const M5_WHO = {
+  VPS: ['you', 'you', 'you', 'you', 'pf'],
+  PaaS: ['you', 'pick', 'pf', 'pf', 'pf'],
+  Serverless: ['you', 'pf', 'pf', 'pf', 'pf'],
+};
+const M5_WHO_TEXT = { you: '你管', pick: '你選', pf: '平台管' };
+function m5LayerSvg() {
+  const cols = Object.keys(M5_WHO);
+  const head = cols.map((c, i) => `<text x="${212 + i * 140}" y="40" text-anchor="middle" font-size="19" font-weight="900">${c}</text>`).join('');
+  const rows = M5_LAYERS.map((layer, r) => {
+    const y = 56 + r * 52;
+    const cells = cols.map((c, i) => {
+      const who = M5_WHO[c][r];
+      const x = 150 + i * 140;
+      const look = who === 'pf' ? 'class="fill-surface stroke-ink"' : `style="fill:var(--${who === 'you' ? 'm5' : 'm4'})" class="stroke-ink"`;
+      return `<rect x="${x}" y="${y}" width="125" height="44" ${look} stroke-width="2"/><text x="${x + 62.5}" y="${y + 29}" text-anchor="middle" font-size="18" font-weight="${who === 'pf' ? 400 : 900}"${who === 'pf' ? '' : ' class="on-color"'}>${M5_WHO_TEXT[who]}</text>`;
+    }).join('');
+    return `<text x="10" y="${y + 29}" font-size="18">${layer}</text>${cells}`;
+  }).join('');
+  return `<svg viewBox="0 0 560 330" role="img" aria-label="責任分界：VPS 上你的程式、執行個數、HTTPS 憑證、系統更新都是你管，只有硬體由平台管；PaaS 你管程式、自己選執行個數，其餘平台管；Serverless 只有程式是你管，其餘都由平台管">${head}${rows}</svg>`;
+}
+
+/* 5-1 費用試算：價格查證到 2026-12-10，美元／月 */
+const M5_MEM_GB = [0.25, 0.5, 1];
+const M5_DO_TIERS = [[0.5, 4], [1, 6], [2, 12], [4, 24], [8, 48]];
+const M5_FLY_PRICE = [2.19, 3.69, 6.70];
+const M5_RAILWAY_CPU = 0.05;
+function m5Cost(v) {
+  const mem = M5_MEM_GB[v.mem];
+  const need = v.svc * mem + 0.5;
+  const tier = M5_DO_TIERS.find(([gb]) => gb >= need) || M5_DO_TIERS[M5_DO_TIERS.length - 1];
+  const render = v.svc * (mem <= 0.5 ? 7 : 25) + Math.max(0, v.egress - 5) * 0.15;
+  const usage = v.svc * mem * 10 + v.svc * M5_RAILWAY_CPU * 20 + v.egress * 0.05;
+  const railway = 5 + Math.max(0, usage - 5);
+  const fly = v.svc * M5_FLY_PRICE[v.mem] + v.egress * 0.02;
+  return { vps: tier[1], vpsGb: tier[0], render, railway, fly };
+}
+const m5Usd = (n) => `$${n.toFixed(2)}`;
+
+/* 5-3 Render 免費方案：每月 750 小時 */
+const M5_FREE_HOURS = 750;
+const M5_MONTH_DAYS = 31;
+
+const M5_CADDYFILE = `shop.example.com {
+	reverse_proxy app:3000
+}
+
+n8n.example.com {
+	reverse_proxy n8n:5678
+}
+`;
+
+const M5_PROXY_COMPOSE = `services:
+  caddy:
+    image: caddy:2
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    volumes:
+      - ./conf:/etc/caddy
+      - caddy_data:/data
+      - caddy_config:/config
+  app:
+    image: ghcr.io/you/shop:1.2.0
+    restart: unless-stopped
+    environment:
+      PORT: "3000"
+    expose:
+      - "3000"
+
+volumes:
+  caddy_data:
+  caddy_config:
+`;
+
+const M5_UFW = `# Ubuntu 的 ufw：只開 SSH、HTTP、HTTPS
+sudo ufw allow OpenSSH
+sudo ufw allow 80/tcp
+sudo ufw allow 443/tcp
+sudo ufw enable
+sudo ufw status
+`;
+
+const M5_PORT_JS = `// server.js：監聽平台給的 PORT，綁 0.0.0.0
+const http = require('node:http');
+
+const PORT = Number(process.env.PORT ?? 10000);
+const HOST = '0.0.0.0';
+
+http.createServer((req, res) => {
+  res.end(\`hello from \${process.env.RENDER_SERVICE_NAME ?? 'local'}\\n\`);
+}).listen(PORT, HOST, () => console.log(\`listening on \${HOST}:\${PORT}\`));
+`;
+
+const M5_FLY_TOML = `app = "orders-api"
+primary_region = "nrt"
+
+[http_service]
+  internal_port = 8080
+  force_https = true
+  auto_stop_machines = "stop"
+  auto_start_machines = true
+  min_machines_running = 0
+
+[[vm]]
+  memory = "512mb"
+`;
+
+const M5_FLY_CMDS = `fly launch --no-deploy        # 產生 fly.toml，有 Dockerfile 就用它
+fly secrets set DB_PASSWORD="$DB_PASSWORD"   # 從你的環境變數讀，不寫死
+fly deploy                    # 建 image、啟動新版
+`;
+
+defineLessons({
+  '5-1': {
+    goals: [
+      '說出 VPS、PaaS、Serverless 各自替你管到哪一層',
+      '依服務數、記憶體、流量估算每月費用，並找出帳單上容易漏看的項目',
+      '依「要不要常駐、想不想管主機」選出部署方式',
+    ],
+    analogy: {
+      text: ['住的地方有三種：[[VPS]] 像租一間空房子，水電裝潢都自己來；[[PaaS]] 像住飯店，房間有人打掃、櫃台幫你收包裹；[[Serverless]] 像按次計費的會議室，有人進來才開燈計費。'],
+      limit: ['租屋的價格一目了然；雲端帳單還要算流量、硬碟、IP 與閒置時間，便宜方案常在你沒注意的那一項收錢。'],
+    },
+    model: {
+      svg: m5LayerSvg(),
+      caption: '越往右，平台替你管的越多；你付出的是彈性與每單位資源的價格。',
+    },
+    define: [
+      { term: 'VPS', en: 'virtual private server', def: '租來的一台虛擬主機，作業系統以上都自己管。', example: 'Hetzner CPX02。' },
+      { term: 'PaaS', en: 'Platform as a Service', def: '交出程式或 Dockerfile，平台負責建置、執行與 HTTPS。', example: 'Render、Railway、Fly.io。' },
+      { term: 'Serverless', en: 'serverless', def: '有請求才執行、依使用量計費，沒流量可以降到零。', example: 'Cloud Run。' },
+    ],
+    examples: {
+      blocks: [
+        { type: 'timely', body: ['價格查證日 2026-12-10，未稅；歐元與美元以各家官網標示為準，下次查證建議 2027-03。'] },
+        { type: 'table', head: ['方式', '代表與起價', '優點', '代價'], rows: [
+          ['VPS', 'Hetzner CPX02：1 vCPU、1 GB，赫爾辛基 €5.49／月、德國 €6.49／月，含 IPv4 與 20 TB 流量；DigitalOcean：512 MiB $4／月、1 GiB $6／月', '最便宜、什麼都能跑、流量額度大', '系統更新、防火牆、備份、HTTPS 都自己來（5-2、7-2）'],
+          ['PaaS', 'Render：免費方案，付費 512 MB $7／月；Railway Hobby：$5／月含 $5 用量；Fly.io：shared-cpu-1x 256 MB $2.19／月起', '推上去就上線，HTTPS 與重新部署都處理好', '每單位記憶體較貴；要照平台規則（5-3）'],
+          ['Serverless', 'Cloud Run（Tier 1 區域）：每月免費 180,000 vCPU 秒、360,000 GiB 秒、200 萬次請求', '沒流量時接近零元，自動擴充', '冷啟動延遲；不適合常駐的排程、長連線'],
+        ] },
+        '三種方式不是互斥的。常見的組合是：網站前端放 PaaS、資料庫用平台代管、排程與 n8n 放一台 VPS。先把每個服務分開看，再決定放哪裡。',
+        { type: 'heading', id: 'read', text: '讀定價頁的三個重點' },
+        { type: 'list', items: [
+          '**單位**：VPS 與 Render 是「每台、每月」固定價；Railway 與 Fly.io 照秒計算實際用量；Cloud Run 照請求次數與執行秒數。固定價好預估，用量制在流量低時便宜、暴增時也跟著暴增。',
+          'vCPU 分成共用（shared）與專用（dedicated）。便宜方案幾乎都是共用：平常夠用，但隔壁的機器忙起來時，你的速度也會被拖慢。',
+          '看清楚稅與幣別：Hetzner 標價未稅、以歐元計；美國業者多以美元計、另加當地稅。比價時換成同一種幣別，再加上信用卡的海外手續費。',
+        ] },
+        { type: 'heading', id: 'worked', text: '完整範例：一個小專案每月要多少錢' },
+        '情境：一個訂單 API 加一個背景工作，共 2 個服務，各用 512 MB 記憶體，每月流出 20 GB。下面的試算用各家官網單價計算；VPS 以 DigitalOcean 為例，會挑「所有服務加 0.5 GB 系統開銷」放得下的最小規格。',
+        { type: 'widget', name: 'knobs', props: {
+          title: '改服務數、記憶體、流量，看月費（美元）',
+          sliders: [
+            { id: 'svc', label: '服務數', min: 1, max: 6, value: 2, unit: '個' },
+            { id: 'mem', label: '每個服務的記憶體', min: 0, max: 2, value: 1, format: (i) => ['256 MB', '512 MB', '1 GB'][i], ends: ['256 MB', '1 GB'] },
+            { id: 'egress', label: '每月流出流量', min: 0, max: 200, step: 5, value: 20, unit: 'GB' },
+          ],
+          compute: (v) => {
+            const c = m5Cost(v);
+            const max = Math.max(c.vps, c.render, c.railway, c.fly);
+            const cheapest = [['VPS', c.vps], ['Render', c.render], ['Railway', c.railway], ['Fly.io', c.fly]].sort((a, b) => a[1] - b[1])[0];
+            return {
+              rows: [
+                { label: `VPS（DigitalOcean ${c.vpsGb} GB）`, value: m5Usd(c.vps), ratio: c.vps / max },
+                { label: 'Render', value: m5Usd(c.render), ratio: c.render / max },
+                { label: 'Railway Hobby', value: m5Usd(c.railway), ratio: c.railway / max },
+                { label: 'Fly.io', value: m5Usd(c.fly), ratio: c.fly / max },
+              ],
+              note: `這組設定最便宜的是 **${cheapest[0]}**（${m5Usd(cheapest[1])}／月）。VPS 的流量含在月費裡；Render 超過 5 GB 每 GB $0.15，Railway 每 GB $0.05，Fly.io 北美與歐洲每 GB $0.02。Railway 假設每個服務平均用 ${M5_RAILWAY_CPU} vCPU；Fly.io 未扣每月 $5 的用量額度。`,
+            };
+          },
+        } },
+        '預設值算出來：VPS 要 2 GB 的規格 $12，Render $16.25（2 × $7 加超出的 15 GB 流量 $2.25），Railway $13，Fly.io $7.78。差距主要來自記憶體單價和流量計費方式，服務越多、流量越大，VPS 越划算。',
+        { type: 'table', head: ['平台', '怎麼算出來的（預設值）'], rows: [
+          ['VPS', '2 × 0.5 GB ＋ 0.5 GB 系統開銷 ＝ 1.5 GB → 選 2 GB 方案 $12，流量含在內'],
+          ['Render', '2 個 512 MB instance × $7 ＝ $14；流量 20 − 5 ＝ 15 GB × $0.15 ＝ $2.25'],
+          ['Railway', '記憶體 1 GB × $10 ＋ CPU 0.1 vCPU × $20 ＋ 流量 20 GB × $0.05 ＝ $13；Hobby 的 $5 已含在內'],
+          ['Fly.io', '2 台 512 MB × $3.69 ＝ $7.38；流量 20 GB × $0.02 ＝ $0.40'],
+        ], caption: '試算只算主機、記憶體與流量；資料庫、硬碟、網域另計。' },
+        '換個情境再拉一次：把服務數拉到 6、記憶體拉到 1 GB、流量 200 GB，VPS 是 $48，Render 變成 $179.25。這就是很多人「專案長大後從 PaaS 搬到 VPS」的原因。反過來，只有 1 個 256 MB 的小工具時，Fly.io 的 $2.19 比任何 VPS 都便宜。',
+        { type: 'svg', svg: `<svg viewBox="0 0 560 320" role="img" aria-label="選擇部署方式的分支圖：先問要一直開著嗎，例如排程或 WebSocket；不需要就選 Serverless；需要的話再問想自己管主機嗎，想的話選 VPS（5-2），不想的話選 PaaS（5-3）">
+          ${m5Marker('m5a1')}
+          ${m5Box(180, 10, 200, 64, 'm0', '要一直開著嗎？', '排程、WebSocket')}
+          ${m5Box(30, 130, 200, 64, '', '想自己管主機？', '省錢、要彈性')}
+          ${m5Box(330, 130, 200, 64, 'm5', 'Serverless', '有請求才計費')}
+          ${m5Box(10, 244, 140, 64, 'm5', 'VPS', '見 5-2')}
+          ${m5Box(170, 244, 140, 64, 'm5', 'PaaS', '見 5-3')}
+          <path d="M280 74 V100 H130" class="stroke-ink" stroke-width="3" fill="none"/>${m5Line('M130 100 V128', 'm5a1')}
+          <path d="M280 100 H430" class="stroke-ink" stroke-width="3" fill="none"/>${m5Line('M430 100 V128', 'm5a1')}
+          <text x="150" y="122" font-size="18">是</text>
+          <text x="410" y="122" text-anchor="end" font-size="18">否</text>
+          <path d="M130 194 V218 H80" class="stroke-ink" stroke-width="3" fill="none"/>${m5Line('M80 218 V242', 'm5a1')}
+          <path d="M130 218 H240" class="stroke-ink" stroke-width="3" fill="none"/>${m5Line('M240 218 V242', 'm5a1')}
+          <text x="74" y="236" text-anchor="end" font-size="18">是</text>
+          <text x="246" y="236" font-size="18">否</text>
+        </svg>`, caption: '自架 n8n（4-3）要跑排程，屬於「要一直開著」；只在使用者點按時才運作的 API，可以考慮 Serverless。' },
+        { type: 'table', head: ['情境', '建議', '為什麼'], rows: [
+          ['公司內部的報表小工具，上班時間才有人用', 'Serverless 或會休眠的 PaaS', '晚上和週末沒流量，不必付整個月的錢'],
+          ['家裡自架 n8n，每天早上跑排程', 'VPS（4-3）', '要一直開著，而且要保存資料與加密金鑰'],
+          ['作品集網站加一個留言 API', 'PaaS', '不想管主機，推 GitHub 就更新'],
+          ['社團活動報名，報名當天流量暴增', 'Serverless 或 PaaS 的自動擴充', '只為一天的尖峰買大主機不划算'],
+        ] },
+        { type: 'heading', id: 'deep', text: '深入：帳單上容易漏看的項目' },
+        { type: 'table', head: ['項目', '例子（2026-12-10）', '怎麼避免意外'], rows: [
+          ['出站流量', 'Render Hobby 含 5 GB，超過每 GB $0.15；DigitalOcean 最小方案含 500 GiB；Hetzner 歐洲含 20 TB', '估算圖片、下載檔的流量；大檔案放物件儲存或 CDN'],
+          ['IP 位址', 'Fly.io 專用 IPv4 每月 $2（共用 IPv4 與 IPv6 免費）；Hetzner 標價已含 IPv4', '確認標價有沒有含 IPv4'],
+          ['硬碟與資料庫', 'Render 免費服務沒有永久硬碟；免費 Postgres 上限 1 GB、建立 30 天後到期', '正式資料放付費資料庫或 volume，並備份（7-2）'],
+          ['你的時間', 'VPS 的系統更新、防火牆、監控都要自己做', '把每月維護時間也算成成本'],
+        ] },
+        '另一個取捨是規模。一台 VPS 加 Compose 能撐的流量比多數人想像的大；真正的限制常是「只有一台」：主機維修時服務就停。要不停機，需要多台機器加負載平衡，或交給平台處理，這時 PaaS 每單位較貴的價格買到的是可用性。',
+      ],
+    },
+    mistakes: [
+      { wrong: '把要常駐的服務（n8n 排程、聊天機器人）放在會休眠的免費方案。', why: 'Render 免費服務 15 分鐘沒有流量就休眠，排程不會自己醒來執行。', right: '常駐服務用付費的最小規格，或放在 VPS。' },
+      { wrong: '只比較月費，沒看流量、IPv4、硬碟的計價。', why: '流量大的服務，流量費可能比主機本身還貴。', right: '用試算把流量與附加項目一起算，並在平台設定帳單警示。' },
+      { wrong: '第一個專案就上 Kubernetes。', why: '要學、要維護的東西多出一大截，小專案用不到它的好處。', right: '先用 PaaS 或一台 VPS 加 Compose，真的需要多台機器再升級。' },
+    ],
+    practice: [
+      { level: '深入思考', type: 'reveal', q: ['兩個專案：A 是 LINE 機器人，每天約 300 次 webhook，每次處理 0.5 秒；B 是監控程式，每 5 分鐘呼叫一次外部 API 並記錄結果。各自適合什麼部署方式？'], answer: ['A：請求稀疏、每次很短，Serverless 很適合，費用多半落在免費額度內。要注意冷啟動：LINE 要求 webhook 在時限內回應，第一次請求若要等容器啟動，可能逾時，必要時設最少 1 個常駐實例（會開始計費）。', 'B：要每 5 分鐘自己醒來，屬於常駐型。放在會休眠的免費 PaaS 不會跑；可以用 VPS 上的排程、付費 PaaS 的背景工作，或改成「平台排程器每 5 分鐘呼叫一次 Serverless」的組合。關鍵是先問「誰叫醒它」。'] },
+    ],
+    keypoints: [
+      'VPS 自己管作業系統以上，PaaS 交出程式與 Dockerfile，Serverless 有請求才執行。',
+      '比價要連流量、IPv4、硬碟一起算；記憶體需求越大、流量越大，VPS 越划算。',
+      '先問「要不要一直開著、想不想管主機」，再選方式。',
+    ],
+    sources: ['m5-hetzner', 'm5-do', 'm5-render-pricing', 'm5-render-free', 'm5-railway-pricing', 'm5-fly-pricing', 'm5-cloudrun-pricing'],
+  },
+
+  '5-2': {
+    goals: [
+      '說出反向代理在 VPS 上做的三件事：收 443、TLS 終結、依網域轉給容器',
+      '用 Caddy 與 Compose 讓服務自動拿到 Let\'s Encrypt 憑證',
+      '只對外開 22、80、443，應用程式的埠不直接公開',
+    ],
+    analogy: {
+      text: ['大樓的櫃台：訪客都從正門進來，櫃台核對來訪證件、拆開外層信封，看收件人是誰，再送到對應樓層的辦公室。辦公室不用自己對街開門。正門是 443 埠，證件是 [[TLS 憑證]]，櫃台就是[[反向代理]]。'],
+      limit: ['櫃台後面的走廊是開放的：反向代理把請求轉給容器時是明文 HTTP，只有在「同一台主機、你信任主機本身」時才說得過去。'],
+    },
+    model: {
+      svg: `<svg viewBox="0 0 560 305" role="img" aria-label="VPS 上的反向代理：瀏覽器用 HTTPS 連到 Caddy 的 80 與 443 埠，Caddy 依網域把請求轉給同一個 Docker 網路裡的 app:3000 或 n8n:5678；防火牆只開 22、80、443">
+        ${m5Marker('m5a2')}
+        <rect x="200" y="20" width="355" height="250" class="stroke-ink" stroke-width="2" stroke-dasharray="8 6" fill="none"/>
+        <text x="212" y="48" font-size="18">VPS・Docker 網路</text>
+        ${m5Box(10, 110, 110, 70, '', '瀏覽器', '')}
+        ${m5Box(220, 110, 140, 70, 'm5', 'Caddy', ':80 :443')}
+        ${m5Box(410, 40, 140, 70, '', 'app', ':3000')}
+        ${m5Box(410, 180, 140, 70, '', 'n8n', ':5678')}
+        ${m5Line('M120 145 H218', 'm5a2')}
+        <text x="160" y="135" text-anchor="middle" font-size="18">HTTPS</text>
+        ${m5Line('M360 130 H384 V75 H408', 'm5a2')}
+        ${m5Line('M360 160 H384 V215 H408', 'm5a2')}
+        <text x="377" y="295" text-anchor="middle" font-size="18">對外只開 22、80、443</text>
+      </svg>`,
+      caption: '加密在 Caddy 結束（TLS 終結）；app 與 n8n 的埠只在 Docker 網路裡，外面連不到。',
+    },
+    define: [
+      { term: '反向代理', en: 'reverse proxy', def: '站在服務前面接所有請求，處理 HTTPS 並轉給後面的容器。', example: 'Caddy、Nginx。' },
+      { term: 'HTTPS', en: 'HTTP Secure', def: '在 TLS 加密連線上跑的 HTTP。', example: '`https://`' },
+      { term: 'TLS 憑證', en: 'TLS certificate', def: '證明公鑰屬於某個網域的文件，由憑證機構簽發。', example: 'Let\'s Encrypt。' },
+    ],
+    examples: {
+      blocks: [
+        '下面的動畫走一次完整的請求：使用者在網址列打了 `shop.example.com`。注意封包顏色：綠色是加密，橘色是明文。',
+        { type: 'widget', name: 'm5proxy', props: { steps: [
+          { at: 'browser', node: 'dns', tag: 'DNS？', secure: false, note: '瀏覽器先問 DNS：`shop.example.com` 在哪？A 記錄回答 `203.0.113.10`，也就是 VPS 的 IP。' },
+          { at: 'mid1', node: 'caddy', tag: 'HTTP :80', secure: false, note: '網址沒打 `https://`，請求先到 80 埠。Caddy 不處理內容，直接回一個轉址，叫瀏覽器改用 HTTPS。' },
+          { at: 'mid1', node: 'caddy', tag: '握手', secure: true, note: 'TLS 握手：Caddy 出示 Let\'s Encrypt 簽發的憑證，瀏覽器確認網域相符、簽發者可信，雙方協商出這次連線的加密金鑰。' },
+          { at: 'caddy', node: 'caddy', tag: '加密', secure: true, note: '加密的請求抵達 443 埠。路上的人只看得到 IP 和網域名稱，看不到路徑、Cookie 與內容。' },
+          { at: 'caddy', node: 'caddy', tag: '解密', secure: false, note: '**TLS 終結**：Caddy 解密，讀 `Host` 標頭是 `shop.example.com`，查 Caddyfile 找到 `reverse_proxy app:3000`。' },
+          { at: 'app', node: 'app', tag: 'HTTP', secure: false, note: '轉給 `app:3000`。這段走 Docker 內部網路、是明文 HTTP；Caddy 會加上 `X-Forwarded-For`、`X-Forwarded-Proto` 告訴 app 原始來源。' },
+          { at: 'browser', node: 'browser', tag: '加密', secure: true, note: 'app 回應後，Caddy 再加密送回瀏覽器。同一條 TLS 連線之後可以重複使用，不必每次握手。' },
+        ] } },
+        { type: 'heading', id: 'worked', text: '完整範例：Caddy 加兩個服務' },
+        '情境：一台 VPS 上要放公司官網的訂購 API（`shop.example.com`）和自架的 n8n（`n8n.example.com`），兩個都要 HTTPS。上線順序：',
+        { type: 'list', ordered: true, items: [
+          '在網域商的 DNS 為兩個名稱各加一筆 A 記錄，指到 VPS 的 IP（5-3 有 DNS 記錄的說明）。',
+          '在 VPS 開防火牆：22、80、443。',
+          '放好 `conf/Caddyfile` 與 `compose.yaml`，執行 `docker compose up -d`。',
+          '看 `docker compose logs -f caddy`，等到憑證申請成功的訊息，再用瀏覽器打開兩個網址。',
+        ] },
+        { type: 'code', lang: 'text', label: 'CADDYFILE', title: 'conf/Caddyfile', code: M5_CADDYFILE },
+        { type: 'code', lang: 'yaml', title: 'compose.yaml（n8n 的服務定義見 4-3，這裡省略）', code: M5_PROXY_COMPOSE },
+        '這份 compose 裡，只有 Caddy 用 `ports` 對外開了 80 與 443（`443/udp` 給 HTTP/3 使用）；Caddyfile 用資料夾的方式掛進去，Caddy 官方 image 的說明建議這樣做，編輯器存檔時才不會讓容器讀到舊版本。',
+        'Caddyfile 只寫了網域和要轉去哪，Caddy 就會自動申請憑證、續期，並把 HTTP 轉址到 HTTPS。條件是：DNS 指到這台主機、80 與 443 對外開放、`/data` 是會保存的 volume。app 用 `expose` 而不是 `ports`，只有同一個網路裡的 Caddy 連得到它。',
+        { type: 'code', lang: 'bash', title: '防火牆', code: M5_UFW },
+        { type: 'svg', svg: `<svg viewBox="0 0 560 260" role="img" aria-label="自動申請憑證的流程：1 Caddy 向 Let's Encrypt 下單要 shop.example.com 的憑證；2 Let's Encrypt 出題，要求放一個指定的檔案；3 Let's Encrypt 從 80 埠讀那個檔案驗收；4 驗收通過，簽發有效 90 天的憑證，Caddy 會在到期前自動續期">
+          ${m5Marker('m5a3')}
+          ${m5Box(10, 30, 250, 76, '', '1 Caddy 下單', '我要 shop.example.com')}
+          ${m5Box(300, 30, 250, 76, '', '2 Let\'s Encrypt 出題', '放一個指定的檔案')}
+          ${m5Box(300, 170, 250, 76, '', '3 來你家驗收', '從 80 埠讀那個檔案')}
+          ${m5Box(10, 170, 250, 76, 'm3', '4 簽發憑證', '有效 90 天，自動續期')}
+          ${m5Line('M260 68 H298', 'm5a3')}${m5Line('M425 106 V168', 'm5a3')}${m5Line('M300 208 H262', 'm5a3')}
+        </svg>`, caption: '這是 HTTP 驗證（HTTP-01）；Caddy 預設也會用 443 埠的 TLS-ALPN 驗證。兩者都要求網域真的指到你的主機。' },
+        { type: 'unverified', body: ['本機沒有 Docker 與 VPS：Caddyfile、compose.yaml、ufw 指令依 Caddy、Docker Hub 與 Docker 官方文件撰寫，YAML 語法已用解析器確認，沒有實際部署。'] },
+        { type: 'heading', id: 'choose', text: 'Caddy、Nginx、Traefik 怎麼選' },
+        { type: 'table', head: ['工具', '設定方式', 'HTTPS', '適合'], rows: [
+          ['Caddy', 'Caddyfile，幾行就好', '內建自動申請與續期', '個人專案、第一次架站'],
+          ['Nginx', 'nginx.conf，功能多、寫法較長', '要另外搭 certbot 等工具', '已經熟 Nginx、需要細部調校'],
+          ['Traefik', '容器上的 labels 自動發現', '內建自動申請與續期', '服務常增減、像 4-3 的 n8n 範本'],
+        ] },
+        '三者做的事一樣：收 443、終結 TLS、依網域轉發。選一個你看得懂設定檔的就好。上線後用瀏覽器打開網址、點網址列的鎖頭，可以看到憑證的簽發者與到期日；也可以在終端機用 `curl -I https://shop.example.com` 確認回應正常。',
+        { type: 'heading', id: 'deep', text: '深入：防火牆擋不住 Docker 發佈的埠' },
+        'Docker 官方文件說明：用 `ports` 發佈的埠，封包在 ufw 的規則之前就被轉送，ufw 等於沒作用。所以「ufw 只開 443、app 卻寫 `3000:3000`」時，3000 其實對全世界開著。內部服務用 `expose` 或乾脆不寫；真的要從主機連，就綁本機：`127.0.0.1:3000:3000`。',
+        '憑證壽命會越來越短。Let\'s Encrypt 預設（classic）是 90 天，已提供 45 天的 tlsserver 選項；產業規範的上限從 2027-03-15 起降到 100 天、2029-03-15 起降到 47 天。手動更新憑證已經不可行，自動續期是基本要求。',
+        '`caddy_data` 一定要保存。這裡放著憑證與私鑰，每次重建容器都重新申請的話，很快會撞到憑證機構的頻率上限，Caddy 文件提醒最多可能一週拿不到 HTTPS。測試時用 Let\'s Encrypt 的 staging 環境。',
+      ],
+    },
+    mistakes: [
+      { wrong: 'app 寫 `ports: "3000:3000"`，以為 ufw 會擋。', why: 'Docker 發佈的埠繞過 ufw，3000 直接對外公開，而且沒有 HTTPS。', right: '內部服務用 `expose`；需要從主機連時綁 `127.0.0.1:3000:3000`。' },
+      { wrong: '沒有把 `/data` 掛成 volume。', why: '憑證存在容器裡，重建就消失、重新申請，容易撞到頻率上限。', right: '掛 `caddy_data:/data`，並列入備份。' },
+      { wrong: 'DNS 剛改完就啟動 Caddy，看到申請失敗就一直重啟。', why: 'DNS 還沒生效，驗收打不到你的主機；反覆重試消耗頻率額度。', right: '先用 `nslookup shop.example.com` 確認回的是 VPS 的 IP，再啟動。' },
+    ],
+    practice: [
+      { level: '深入思考', type: 'reveal', q: ['你的 app 要記錄使用者 IP 做防濫用，部署到 Caddy 後面後，日誌裡每個請求的 IP 都一樣。為什麼？怎麼修，又要小心什麼？'], answer: ['app 看到的連線來源是 Caddy 容器，不是使用者，所以 IP 全是同一個 Docker 內部位址。真正的使用者 IP 在 Caddy 加上的 `X-Forwarded-For` 標頭裡。', '修法：讓 app 讀這個標頭（例如 Express 的 `trust proxy` 設定）。要小心的是只信任來自 Caddy 的標頭：如果 app 的埠也對外公開，任何人都能自己塞一個假的 `X-Forwarded-For` 冒充別人的 IP，這又回到「app 的埠不要公開」。'] },
+    ],
+    keypoints: [
+      '反向代理收 443、做 TLS 終結、依網域轉給容器；內部那段是明文 HTTP。',
+      'Caddy 只要網域指對、80／443 開放、`/data` 保存，就會自動申請並續期憑證。',
+      'Docker 發佈的埠會繞過 ufw：內部服務用 `expose` 或綁 `127.0.0.1`。',
+    ],
+    sources: ['m5-caddy-https', 'm5-caddy-proxy', 'm5-caddy-image', 'm5-docker-ufw', 'm5-le-profiles'],
+  },
+
+  '5-3': {
+    goals: [
+      '把有 Dockerfile 的專案部署到 PaaS：連 GitHub、設環境變數、綁網域',
+      '讓程式監聽平台給的 `PORT`，並綁 `0.0.0.0`',
+      '看懂免費方案的休眠、時數與檔案不保存，判斷何時升級或換 VPS',
+    ],
+    analogy: {
+      text: ['把包裹交給物流中心：你只負責把箱子封好（程式碼加 Dockerfile），倉儲、配送、門市招牌（HTTPS 與[[網域]]）都由物流公司處理。'],
+      limit: ['物流公司有自己的箱子規格：PaaS 要你監聽它指定的埠、不能把資料存在本機硬碟，規格不合就送不出去。'],
+    },
+    model: {
+      svg: `<svg viewBox="0 0 560 260" role="img" aria-label="PaaS 的部署流程：git push 到 GitHub，平台照 Dockerfile 建 image，帶著環境變數啟動新版，等新版在 PORT 上回應，再把流量切過去、舊版下線，最後在 HTTPS 網址上線">
+        ${m5Marker('m5a4')}
+        ${m5Box(10, 30, 160, 76, '', 'git push', 'GitHub')}
+        ${m5Box(200, 30, 160, 76, '', '建 image', '照 Dockerfile')}
+        ${m5Box(390, 30, 160, 76, '', '啟動新版', '帶環境變數')}
+        ${m5Box(390, 170, 160, 76, '', '等埠回應', '綁 PORT')}
+        ${m5Box(200, 170, 160, 76, '', '切換流量', '舊版下線')}
+        ${m5Box(10, 170, 160, 76, 'm5', '上線', 'HTTPS 網址')}
+        ${m5Line('M170 68 H198', 'm5a4')}${m5Line('M360 68 H388', 'm5a4')}
+        ${m5Line('M470 106 V168', 'm5a4')}${m5Line('M390 208 H362', 'm5a4')}${m5Line('M200 208 H172', 'm5a4')}
+      </svg>`,
+      caption: '新版在埠上回應之前，舊版繼續服務；新版起不來，部署就失敗、舊版留著。自動化這條流程見第 6 模組。',
+    },
+    define: [
+      { term: '網域', en: 'domain name', def: '給人記的網站名稱，透過 DNS 對應到 IP 或另一個名稱。', example: '`shop.example.com`' },
+    ],
+    examples: {
+      blocks: [
+        { type: 'table', head: ['平台', '怎麼用 Dockerfile', '要注意的'], rows: [
+          ['Render', '建立 Web Service 時語言選 Docker；Dockerfile 不在根目錄就填路徑', '程式要監聽 `PORT`（預設 10000）並綁 `0.0.0.0`；環境變數也會當成 build args 傳入'],
+          ['Railway', '根目錄有 `Dockerfile` 就自動使用；其他路徑用 `RAILWAY_DOCKERFILE_PATH` 指定', 'Hobby 方案 $5／月含 $5 用量，超過照用量計費'],
+          ['Fly.io', '`fly launch` 產生 `fly.toml`，工作目錄有 Dockerfile 就用它', '`internal_port` 要和程式監聽的埠一致（預設 8080）'],
+        ], caption: '查證日 2026-12-10。各家介面常改版，按鈕名稱以官方文件為準。' },
+        { type: 'heading', id: 'worked', text: '完整範例：同一個 image 部署到 Render 與 Fly.io' },
+        '最常見的部署失敗是「平台說偵測不到開啟的埠」。原因幾乎都是程式寫死了埠、或只綁 `localhost`。先把程式改成讀 `PORT`：',
+        { type: 'code', lang: 'javascript', title: 'server.js（Node.js 可直接執行）', code: M5_PORT_JS },
+        { type: 'code', lang: 'text', title: '在筆電上試跑', code: '$ PORT=8080 node server.js\nlistening on 0.0.0.0:8080\n$ curl http://localhost:8080/\nhello from local' },
+        { type: 'tabs', label: '平台', tabs: [
+          { label: 'Render', blocks: [
+            { type: 'list', ordered: true, items: [
+              'New → Web Service，連結 GitHub repo；語言選 Docker。',
+              'Environment 頁加入 `DB_PASSWORD` 等變數；敏感值不要在 Dockerfile 用 `ARG` 引用（4-1）。',
+              '選方案：免費（會休眠）或付費 instance；建立後每次 push 到指定分支就自動重新部署。',
+              'Settings → Custom Domains 加入 `api.example.com`，照畫面指示在 DNS 加 CNAME，平台會自動申請憑證。',
+            ] },
+          ] },
+          { label: 'Fly.io', blocks: [
+            { type: 'code', lang: 'toml', title: 'fly.toml', code: M5_FLY_TOML },
+            { type: 'code', lang: 'bash', title: '部署', code: M5_FLY_CMDS },
+            '`auto_stop_machines = "stop"` 加 `min_machines_running = 0`：沒流量時機器會停、有請求再啟動，省錢但有冷啟動。要常駐就把最少機器數設成 1。',
+          ] },
+        ] },
+        { type: 'unverified', body: ['本機沒有 Render、Fly.io 帳號與 Docker：步驟與 fly.toml 依官方文件撰寫，TOML 語法已用解析器確認，沒有實際部署。`server.js` 有在 Node.js 實際執行過。'] },
+        { type: 'heading', id: 'domain', text: '綁自己的網域' },
+        '平台會先給一個預設網址（例如 `orders-api.onrender.com`）。要換成自己的網域，做法大同小異：在平台加入網域，再到網域商的 DNS 加一筆記錄指過去，平台驗證後自動申請 [[TLS 憑證]]。',
+        { type: 'table', head: ['要綁的名稱', 'DNS 記錄', '說明'], rows: [
+          ['`api.example.com`（子網域）', 'CNAME → 平台給的名稱', '最常見；平台換 IP 你也不用改'],
+          ['`example.com`（根網域）', 'A 記錄 → 平台給的 IP，或網域商的 ALIAS', '根網域通常不能用 CNAME，照平台文件做'],
+        ], caption: 'DNS 生效可能要幾分鐘到幾小時；生效前憑證會申請失敗，屬於正常現象。' },
+        { type: 'heading', id: 'free', text: '免費方案的時數算得夠嗎' },
+        'Render 每個工作區每月有 750 小時免費時數，所有免費服務共用；休眠時不算時數，用完就全部暫停到下個月。試算你的服務會在第幾天用完：',
+        { type: 'widget', name: 'knobs', props: {
+          title: 'Render 免費時數（以 31 天的月份計算）',
+          sliders: [
+            { id: 'svc', label: '免費服務數', min: 1, max: 4, value: 2, unit: '個' },
+            { id: 'awake', label: '每天醒著的時數', min: 1, max: 24, value: 14, unit: '小時' },
+          ],
+          compute: (v) => {
+            const perDay = v.svc * v.awake;
+            const used = perDay * M5_MONTH_DAYS;
+            const left = Math.max(0, M5_FREE_HOURS - used);
+            const runOutDay = Math.ceil(M5_FREE_HOURS / perDay);
+            return {
+              rows: [
+                { label: '一個月要用', value: `${used} 小時`, ratio: used / (4 * 24 * M5_MONTH_DAYS) },
+                { label: '免費額度剩下', value: `${left} 小時`, ratio: left / M5_FREE_HOURS },
+              ],
+              note: used > M5_FREE_HOURS
+                ? `每天用 ${perDay} 小時，會在**第 ${runOutDay} 天**用完，之後所有免費服務暫停到下個月。`
+                : `每天用 ${perDay} 小時，整個月用 ${used} 小時，在 ${M5_FREE_HOURS} 小時內。`,
+            };
+          },
+        } },
+        { type: 'svg', svg: `<svg viewBox="0 0 560 220" role="img" aria-label="免費服務一天的示意時間軸：0 點到 9 點休眠，9 點第一個請求進來，冷啟動約 1 分鐘後醒著到 12 點，12 點到 14 點休眠，14 點到 18 點醒著，最後一個請求後 15 分鐘沒有流量又進入休眠，直到 24 點">
+          <rect x="40" y="110" width="180" height="30" class="fill-bg stroke-ink" stroke-width="2"/><text x="130" y="131" text-anchor="middle" font-size="18">休眠</text>
+          <rect x="220" y="110" width="60" height="30" style="fill:var(--m3)" class="stroke-ink" stroke-width="2"/><text x="250" y="131" text-anchor="middle" font-size="18" class="on-color">醒著</text>
+          <rect x="280" y="110" width="40" height="30" class="fill-bg stroke-ink" stroke-width="2"/>
+          <rect x="320" y="110" width="80" height="30" style="fill:var(--m3)" class="stroke-ink" stroke-width="2"/><text x="360" y="131" text-anchor="middle" font-size="18" class="on-color">醒著</text>
+          <rect x="400" y="110" width="120" height="30" class="fill-bg stroke-ink" stroke-width="2"/><text x="460" y="131" text-anchor="middle" font-size="18">休眠</text>
+          ${[0, 6, 12, 18, 24].map((h) => `<text x="${40 + h * 20}" y="170" text-anchor="middle" font-size="18">${h}</text>`).join('')}
+          <path d="M220 96 V108" class="stroke-ink" stroke-width="2"/>
+          <text x="220" y="88" text-anchor="middle" font-size="18">9:00 冷啟動約 1 分鐘</text>
+          <path d="M400 62 V108" class="stroke-ink" stroke-width="2"/>
+          <text x="420" y="52" text-anchor="middle" font-size="18">15 分鐘沒流量就休眠</text>
+          <text x="280" y="205" text-anchor="middle" font-size="18">時（示意，非實測）</text>
+        </svg>`, caption: '休眠後第一個請求要等服務醒來；對排程或 webhook 來說，這段等待可能就是逾時。' },
+        { type: 'heading', id: 'deep', text: '深入：PaaS 的限制與退路' },
+        '檔案系統是暫時的：Render 免費服務不能掛永久硬碟，重新部署、重啟、休眠後本機檔案都會消失。使用者上傳的檔案要放物件儲存，資料放資料庫，這也是 4-1 那套「狀態放外面」的延伸。',
+        '平台綁定的風險可以控制。只要 Dockerfile 是標準寫法、設定都走環境變數，同一個 image 隨時能搬到 VPS 跑在 5-2 的 Caddy 後面；盡量不要依賴某個平台獨有的建置功能。',
+        '取捨可以這樣算：PaaS 每月多付的錢，換到的是不用管系統更新、憑證、重新部署。專案還在驗證想法時，時間比錢貴，選 PaaS；服務穩定、流量變大、帳單開始痛，再搬到 VPS。',
+      ],
+    },
+    mistakes: [
+      { wrong: '程式寫死 `listen(3000)`，或只綁 `localhost`。', why: '平台把流量送到它指定的埠和網路介面，找不到開啟的埠就判定部署失敗。', right: '讀 `process.env.PORT`，綁 `0.0.0.0`；Fly.io 則讓 `internal_port` 和程式一致。' },
+      { wrong: '在免費方案把上傳的檔案存在容器的資料夾。', why: '重新部署、重啟或休眠後，檔案就消失。', right: '檔案放物件儲存，資料放資料庫；需要硬碟就用付費方案的 volume。' },
+      { wrong: '在 Dockerfile 用 `ARG DB_PASSWORD` 接平台傳進來的密碼。', why: 'Render 會把環境變數當 build args 傳入，寫進 `ARG` 的值可能留在 image 裡。', right: '密碼只在執行時讀環境變數；建置時需要的秘密用平台的 secret file 或 secret mount（4-1）。' },
+    ],
+    practice: [
+      { level: '深入思考', type: 'reveal', q: ['你把 4-3 的 n8n 直接部署到 Render 的免費方案，介面打得開、workflow 也存得進去。一週後發現排程沒跑、而且重新部署後 workflow 全部不見。請說出兩個原因，並提出至少兩種改法。'], answer: ['原因一：免費服務 15 分鐘沒有外部流量就休眠，n8n 的排程是在程式裡面計時的，程式睡著就不會觸發。原因二：免費服務沒有永久硬碟，n8n 預設把 SQLite 資料庫和加密金鑰存在 `/home/node/.n8n`，重新部署或休眠後就消失。', '改法：(1) 改用付費 instance 並掛永久硬碟（或改接平台代管的 PostgreSQL，加密金鑰用環境變數保管）；(2) 回到 VPS 照 4-3 部署。常見的錯誤想法是「用外部服務每 10 分鐘戳一下讓它不睡」：就算醒著，資料仍會在重新部署時消失，而且會吃掉免費時數。'] },
+    ],
+    keypoints: [
+      'PaaS 吃標準 Dockerfile：連 GitHub、設環境變數、綁網域，push 就重新部署。',
+      '程式讀 `PORT`、綁 `0.0.0.0`；Fly.io 的 `internal_port` 要對上。',
+      '免費方案會休眠、時數有上限、檔案不保存；常駐或有狀態的服務用付費方案或 VPS。',
+    ],
+    sources: ['m5-render-docker', 'm5-render-env', 'm5-render-free', 'm5-railway-docker', 'm5-railway-pricing', 'm5-fly-deploy', 'm5-fly-config'],
+  },
+});
+</script>

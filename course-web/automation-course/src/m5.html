@@ -1,0 +1,447 @@
+<script>
+/* ==========================================================================
+   模組 5：無程式碼平台
+   ========================================================================== */
+defineTerms({
+  '無程式碼平台': { en: 'no-code automation platform', def: '用拖拉方塊、填表單的方式串接各種服務的自動化平台，主機、排程、連線都由平台代管。代價是按用量計費，以及流程被綁在平台上。', example: 'Zapier、Make、n8n、Power Automate。', lesson: '5-1' },
+  '工作流': { en: 'workflow', def: '一條由觸發開始、經過一連串步驟的自動化流程。各平台的叫法不同：Zapier 叫 Zap，Make 叫 scenario，Power Automate 叫 flow。', example: '「新訂單 → 篩選金額 → 寫進試算表 → 傳通知」。', lesson: '5-1' },
+  '計費單位': { en: 'billing unit', def: '平台用來計算用量與收費的單位。每家的定義不同，同一條工作流在不同平台會算出差很多的數字。', example: 'Zapier 的 task、Make 的 credit、n8n 的 execution、Power Automate 的 Power Platform 請求。', lesson: '5-1' },
+  '節點': { en: 'node', def: '工作流裡的一個步驟方塊。n8n 的節點收進一串項目（items），處理後再交出一串項目給下一個節點。', example: 'Webhook 節點、Filter 節點、Code 節點。', lesson: '5-2' },
+  'RPA': { en: 'Robotic Process Automation', def: '用軟體模擬人在畫面上的操作：點按鈕、打字、複製貼上。適合沒有 API 的舊系統，但畫面一改就容易壞。', example: 'Power Automate for desktop 錄下你在 Excel 與公司系統之間複製資料的動作。', lesson: '5-3' },
+});
+
+defineSources({
+  'm5-zapier-pricing': { title: 'Zapier：Pricing（方案、task 級距、計算方式）', url: 'https://zapier.com/pricing' },
+  'm5-make-pricing': { title: 'Make：Pricing（方案與 credits）', url: 'https://www.make.com/en/pricing' },
+  'm5-make-params': { title: 'Make Help Center：Pricing parameters（credit 的計算方式）', url: 'https://www.make.com/en/help/general/pricing-parameters' },
+  'm5-jetadmin-make': { title: 'Jet Admin：Make.com Pricing in 2026（第三方，2026-09-26）', url: 'https://www.jetadmin.io/blog/make-pricing/' },
+  'm5-n8n-pricing': { title: 'n8n：Pricing（Starter、Pro、Business）', url: 'https://n8n.io/pricing/' },
+  'm5-n8n-license': { title: 'n8n GitHub：Sustainable Use License', url: 'https://github.com/n8n-io/n8n/blob/master/LICENSE.md' },
+  'm5-pa-pricing': { title: 'Microsoft：Power Automate pricing', url: 'https://www.microsoft.com/en-us/power-platform/products/power-automate/pricing' },
+  'm5-pp-limits': { title: 'Microsoft Learn：Requests limits and allocations（2026-11-10 更新）', url: 'https://learn.microsoft.com/en-us/power-platform/admin/api-request-limits-allocations' },
+  'm5-n8n-docker': { title: 'n8n Docs：Docker installation', url: 'https://docs.n8n.io/hosting/installation/docker/' },
+  'm5-n8n-npm': { title: 'n8n Docs：npm installation（Node.js 版本需求）', url: 'https://docs.n8n.io/hosting/installation/npm/' },
+  'm5-n8n-webhook': { title: 'n8n Docs：Webhook node（Test URL 與 Production URL）', url: 'https://docs.n8n.io/integrations/builtin/core-nodes/n8n-nodes-base.webhook/' },
+  'm5-n8n-splitout': { title: 'n8n Docs：Split Out node', url: 'https://docs.n8n.io/integrations/builtin/core-nodes/n8n-nodes-base.splitout/' },
+  'm5-n8n-filter': { title: 'n8n Docs：Filter node（比較運算）', url: 'https://docs.n8n.io/integrations/builtin/core-nodes/n8n-nodes-base.filter/' },
+  'm5-n8n-code': { title: 'n8n Docs：Code node', url: 'https://docs.n8n.io/code/code-node/' },
+  'm5-n8n-data': { title: 'n8n Docs：Data structure', url: 'https://docs.n8n.io/data/data-structure/' },
+  'm5-n8n-input': { title: 'n8n Docs：Current node input（$input.all）', url: 'https://docs.n8n.io/code/builtin/current-node-input/' },
+  'm5-apple-whatsnew': { title: 'Apple 支援：Shortcuts 26 的新功能（Mac 個人自動化、Use Model）', url: 'https://support.apple.com/125148' },
+  'm5-apple-auto-ios': { title: 'Apple 捷徑使用手冊：建立新的個人自動化（iPhone）', url: 'https://support.apple.com/guide/shortcuts/create-a-new-personal-automation-apdfbdbd7123/ios' },
+  'm5-apple-cli': { title: 'Apple 捷徑使用手冊（Mac）：從命令列執行捷徑', url: 'https://support.apple.com/guide/shortcuts-mac/apd455c82f02/mac' },
+  'm5-pad-intro': { title: 'Microsoft Learn：Introduction to desktop flows', url: 'https://learn.microsoft.com/en-us/power-automate/desktop-flows/introduction' },
+  'm5-pad-req': { title: 'Microsoft Learn：Power Automate for desktop 的需求與帳戶比較', url: 'https://learn.microsoft.com/en-us/power-automate/desktop-flows/requirements' },
+});
+
+/* 方案資料（查證於 2026-11-26；價格為美元或歐元的每月價，年繳） */
+const M5_VERIFIED_ON = '2026-11-26';
+/* Zapier Pro：[每月 task 上限, 年繳每月美元]；100 為免費方案 */
+const M5_ZAPIER_PRO = [[100, 0], [750, 19.99], [1500, 39], [2000, 49], [5000, 89], [10000, 129], [20000, 189], [50000, 289], [100000, 489], [200000, 769], [300000, 1069], [400000, 1269], [500000, 1499], [750000, 1999], [1000000, 2199], [1250000, 2599], [1500000, 2999], [1750000, 3199], [2000000, 3389]];
+/* Make：免費 1,000 credits；Core 10,000 credits 年繳約 9 美元（僅第三方來源） */
+const M5_MAKE_FREE = 1000;
+const M5_MAKE_CORE = { credits: 10000, usd: 9 };
+/* n8n 雲端：[每月執行上限, 年繳每月歐元, 方案名] */
+const M5_N8N = [[2500, 20, 'Starter'], [10000, 50, 'Pro'], [40000, 667, 'Business（僅自架）']];
+/* Power Automate：每人每 24 小時的 Power Platform 請求上限（正式上限） */
+const M5_PA_SEEDED_DAILY = 6000;
+const M5_PA_PREMIUM = { daily: 40000, usd: 15 };
+const M5_PA_PROCESS = { daily: 250000, usd: 150 };
+const M5_DAYS_PER_MONTH = 30;
+
+function m5ZapierPlan(tasks) {
+  const tier = M5_ZAPIER_PRO.find(([cap]) => cap >= tasks);
+  if (!tier) return { text: '超過 200 萬 task：洽業務', usd: null };
+  if (tier[1] === 0) return { text: '免費方案（100 task）', usd: 0 };
+  return { text: `Pro ${tier[0].toLocaleString()} task：$${tier[1]}／月`, usd: tier[1] };
+}
+function m5MakePlan(credits) {
+  if (credits <= M5_MAKE_FREE) return { text: '免費方案（1,000 credits）', usd: 0 };
+  if (credits <= M5_MAKE_CORE.credits) return { text: `Core 10,000 credits：約 $${M5_MAKE_CORE.usd}／月`, usd: M5_MAKE_CORE.usd };
+  return { text: `超過 Core 10k 級距，需選約 ${Math.ceil(credits / 10000) * 10000 / 1000}k 的級距（價格以官網為準）`, usd: null };
+}
+function m5N8nPlan(executions) {
+  const tier = M5_N8N.find(([cap]) => cap >= executions);
+  if (!tier) return { text: 'Enterprise：洽業務；或自架社群版', eur: null };
+  return { text: `${tier[2]} ${tier[0].toLocaleString()} 次：€${tier[1]}／月`, eur: tier[1] };
+}
+function m5PaPlan(daily) {
+  if (daily <= M5_PA_SEEDED_DAILY) return { text: 'Microsoft 365 內含的額度可能就夠（只限標準連接器）', usd: 0 };
+  if (daily <= M5_PA_PREMIUM.daily) return { text: `Premium：$${M5_PA_PREMIUM.usd}／人／月`, usd: M5_PA_PREMIUM.usd };
+  return { text: `Process：$${M5_PA_PROCESS.usd}／流程／月（每 24 小時 250k）`, usd: M5_PA_PROCESS.usd };
+}
+
+/* 水平或垂直的箭頭：線段停在箭頭底部，箭頭尖端落在 (x2, y2) */
+const M5_HEAD = 10;
+function m5Arrow(x1, y1, x2, y2) {
+  const dx = Math.sign(x2 - x1);
+  const dy = Math.sign(y2 - y1);
+  const bx = x2 - dx * M5_HEAD;
+  const by = y2 - dy * M5_HEAD;
+  const head = dx ? `${x2},${y2} ${bx},${y2 - 6} ${bx},${y2 + 6}` : `${x2},${y2} ${x2 - 6},${by} ${x2 + 6},${by}`;
+  return `<path d="M${x1} ${y1} L${bx} ${by}" class="stroke-ink" stroke-width="3" fill="none"/><polygon points="${head}" class="fill-ink"/>`;
+}
+
+defineLessons({
+  '5-1': {
+    goals: [
+      '說出 Zapier、Make、n8n、Power Automate 各用什麼計費單位',
+      '用每月執行量與步驟數，估出各平台大約要哪個方案',
+      '看見月費以外的成本：輪詢間隔、超量計費與自架的維護',
+    ],
+    analogy: {
+      text: [
+        '四個平台像四種通勤方式。Zapier 像計程車按段計費，每個動作步驟收一次；Make 像悠遊卡，每刷一次模組扣一點；n8n 雲端像按「搭乘次數」收費，不管坐幾站；自架 n8n 則像自己買車，沒有車資，但保養、停車都是你的事。Power Automate 像公司配車，按人頭或按機器人月租。',
+        '所以比較平台時，先問的不是「月費多少」，而是「我的[[工作流]]在它的[[計費單位]]裡算幾個」。同一條流程，在四個平台算出來的數字可以差到十幾倍。',
+      ],
+      limit: ['交通費率幾年才調一次；這些平台的方案、單位名稱和級距常常在變，例如 Make 現在的單位叫 credits，Zapier 為 AI 代理另外設了「活動」單位。本課的價格查證於 2026-11-26，下次要用前先回官網確認。'],
+    },
+    model: {
+      svg: `<svg viewBox="0 0 560 300" role="img" aria-label="四個平台的計費單位：Zapier 的 task 是每個成功的動作步驟，觸發不算；Make 的 credit 是每個模組處理每筆資料，篩選不算；n8n 的執行是整條工作流跑一次，不管幾步；Power Automate 的請求是觸發與每個動作，包含條件判斷，另外按人或按流程月租">
+        ${[['Zapier', 'm7', 'task', '每個動作步驟', '觸發不算'], ['Make', 'm5', 'credit', '每模組每筆', '篩選不算'], ['n8n', 'm3', '執行', '整條跑一次', '不管幾步'], ['', 'm2', '請求', '觸發＋每個動作', '另有月租']].map(([name, c, unit, a, b], i) => `
+          <rect x="${8 + i * 138}" y="20" width="128" height="56" style="fill:var(--${c})" class="stroke-ink" stroke-width="3"/>
+          ${name ? `<text x="${72 + i * 138}" y="55" text-anchor="middle" font-size="18" font-weight="900" class="on-color">${name}</text>`
+            : `<text x="${72 + i * 138}" y="44" text-anchor="middle" font-size="16" font-weight="900" class="on-color">Power</text><text x="${72 + i * 138}" y="66" text-anchor="middle" font-size="16" font-weight="900" class="on-color">Automate</text>`}
+          <rect x="${8 + i * 138}" y="76" width="128" height="176" class="fill-surface stroke-ink" stroke-width="3"/>
+          <text x="${72 + i * 138}" y="106" text-anchor="middle" font-size="16">計費單位</text>
+          <text x="${72 + i * 138}" y="138" text-anchor="middle" font-size="20" font-weight="900">${unit}</text>
+          <text x="${72 + i * 138}" y="188" text-anchor="middle" font-size="16">${a}</text>
+          <text x="${72 + i * 138}" y="220" text-anchor="middle" font-size="16">${b}</text>`).join('')}
+        <text x="280" y="284" text-anchor="middle" font-size="16">同一條流程，四種數法</text>
+      </svg>`,
+      caption: '心智模型：先把流程拆成「觸發一次、處理幾筆、每筆經過幾個步驟」，再套進各家的數法。',
+    },
+    define: [
+      { term: '無程式碼平台', en: 'no-code automation platform', def: '用拖拉與填表串接服務的自動化平台，主機與排程由平台代管，按用量收費。', example: 'Zapier、Make。' },
+      { term: '工作流', en: 'workflow', def: '從觸發開始的一串自動化步驟；Zapier 叫 Zap、Make 叫 scenario、Power Automate 叫 flow。', example: '新訂單 → 篩選 → 寫入 → 通知。' },
+      { term: '計費單位', en: 'billing unit', def: '平台計算用量的單位，定義各家不同。', example: 'task、credit、execution、請求。' },
+    ],
+    examples: {
+      blocks: [
+        { type: 'heading', id: 'plans', text: '四個平台的方案一覽（查證於 2026-11-26）' },
+        { type: 'table', caption: '價格皆為年繳換算的每月價；月繳較貴', head: ['平台', '免費額度', '入門付費方案', '計費單位怎麼數', '觸發的檢查頻率'], rows: [
+          ['[Zapier](https://zapier.com/pricing)', '每月 100 task', 'Pro 750 task：年繳 $19.99、月繳 $29.99', '成功完成的動作步驟各算 1；觸發、Filter、Formatter、Paths 等內建工具不算；AI 步驟依模型另計', '免費 15 分鐘、Pro 2 分鐘、Team 1 分鐘'],
+          ['[Make](https://www.make.com/en/pricing)', '每月 1,000 credits', 'Core 10,000 credits：年繳約 $9（僅第三方資料）', '大多數模組動作各算 1，包含觸發讀資料；Router 與錯誤處理模組不算', '免費 15 分鐘、付費 1 分鐘（官網文字未列出，第三方資料）'],
+          ['[n8n](https://n8n.io/pricing/)', '雲端無；自架社群版不收授權費', 'Starter 2,500 次執行：年繳 €20', '整條工作流跑一次算 1 次，不論幾個步驟、幾筆資料', '自架時由你的主機決定'],
+          ['[Power Automate](https://www.microsoft.com/en-us/power-platform/products/power-automate/pricing)', 'Windows 桌面版可用 Microsoft 帳戶免費使用；部分 Microsoft 365 方案內含雲端流程', 'Premium：每人 $15', '每個觸發與動作（含條件、變數）各算 1 個請求；Premium 每人每 24 小時 40,000 個', '依連接器而定'],
+        ] },
+        { type: 'timely', body: ['價格與級距會變。Make 官網的價格由頁面程式載入，查證時從官方文字只確認到免費 1,000 credits 與計算規則，Core 的價格來自 2026-09-26 的第三方整理。n8n 月繳約 €24（Starter）與 €60（Pro）也只有第三方來源。'] },
+        { type: 'heading', id: 'count', text: '同一條工作流，四種算法' },
+        '情境：網店一次進來 5 筆新訂單，流程是「新訂單 → 只留金額超過 1,000 的 → 寫進試算表 → 傳通知」。按播放，看訂單一筆筆流過節點，下方的計數器照各家規則累加。',
+        { type: 'widget', name: 'm5flow', props: {
+          items: ['#101 $1,200', '#102 $300', '#103 $2,500', '#104 $1,800', '#105 $90'],
+          nodes: [
+            { name: '新訂單', kind: 'trigger', pass: [0, 1, 2, 3, 4], note: '觸發：5 筆訂單進來。Zapier 讓每筆各跑一次 Zap，觸發不收 task；Make 的觸發模組讀一次算 1 credit；n8n 這一次執行就算 1 次；Power Automate 假設每筆訂單各觸發一次，算 5 個請求。' },
+            { name: '金額 > 1,000', kind: 'filter', pass: [0, 2, 3], note: '篩選：留下 3 筆。Zapier 的 Filter 與 Make 設在連線上的篩選都不收費；Power Automate 的條件判斷是動作，5 筆各算 1 個請求。' },
+            { name: '寫進試算表', kind: 'action', pass: [0, 2, 3], note: '動作：3 筆各寫一列。三個按量計費的平台各加 3；n8n 不變。' },
+            { name: '傳通知', kind: 'action', pass: [0, 2, 3], note: '動作：3 筆各傳一則。最後 Zapier 6 task、Make 7 credits、n8n 1 次執行、Power Automate 16 個請求。' },
+          ],
+        } },
+        { type: 'svg', svg: `<svg viewBox="0 0 560 230" role="img" aria-label="同一條處理 5 筆訂單的流程，各平台算出的單位數：Zapier 6 個 task，Make 7 個 credit，n8n 1 次執行，Power Automate 16 個請求">
+          ${[['Zapier', 6, 'm7'], ['Make', 7, 'm5'], ['n8n', 1, 'm3'], ['Power Automate', 16, 'm2']].map(([name, n, c], i) => `
+            <text x="10" y="${51 + i * 46}" font-size="16" font-weight="700">${name}</text>
+            <rect x="150" y="${30 + i * 46}" width="${n * 22.5}" height="30" style="fill:var(--${c})" class="stroke-ink" stroke-width="3"/>
+            <text x="${158 + n * 22.5}" y="${51 + i * 46}" font-size="16" font-weight="900">${n}</text>`).join('')}
+          <text x="280" y="218" text-anchor="middle" font-size="16">單位數不能直接比價：每個單位的價格不同</text>
+        </svg>`, caption: '這是簡化模型：真實的數字還受觸發方式影響，例如 n8n 若每筆訂單用 Webhook 各觸發一次，就變成 5 次執行。' },
+        { type: 'heading', id: 'estimate', text: '每月執行量 → 大約要哪個方案' },
+        '把你的流程換算成兩個數字：每月觸發幾次、每次觸發後有幾個動作步驟。下面的試算用簡化規則：每次觸發只處理 1 筆、沒有篩選，Make 與 Power Automate 把觸發也算進去。',
+        { type: 'widget', name: 'knobs', props: { title: '每月執行量 → 各平台的方案（價格資料查證於 2026-11-26）', sliders: [
+          { id: 'runs', label: '每月觸發次數', min: 100, max: 60000, step: 100, value: 2000, unit: '次' },
+          { id: 'steps', label: '每次觸發後的動作步驟', min: 1, max: 10, step: 1, value: 3, unit: '步' },
+        ], compute: (v) => {
+          const tasks = v.runs * v.steps;
+          const credits = v.runs * (v.steps + 1);
+          const daily = Math.ceil((v.runs / M5_DAYS_PER_MONTH) * (v.steps + 1));
+          const z = m5ZapierPlan(tasks);
+          const mk = m5MakePlan(credits);
+          const n = m5N8nPlan(v.runs);
+          const pa = m5PaPlan(daily);
+          return { rows: [
+            { label: `Zapier：${tasks.toLocaleString()} task`, value: z.text, ratio: Math.min(1, tasks / 100000) },
+            { label: `Make：${credits.toLocaleString()} credits`, value: mk.text, ratio: Math.min(1, credits / 100000) },
+            { label: `n8n 雲端：${v.runs.toLocaleString()} 次執行`, value: n.text, ratio: Math.min(1, v.runs / 40000) },
+            { label: `Power Automate：每天約 ${daily.toLocaleString()} 個請求`, value: pa.text, ratio: Math.min(1, daily / M5_PA_PREMIUM.daily) },
+          ], note: `預設每月 2,000 次、每次 3 步：Zapier 6,000 task，落在 Pro 10,000 級距（$129／月）；Make 8,000 credits，Core 夠用（約 $9／月，第三方資料）；n8n 2,000 次執行，Starter 夠用（€20／月）；Power Automate 每天約 267 個請求，遠低於 Microsoft 365 內含的每人 6,000。價格為年繳換算，查證於 ${M5_VERIFIED_ON}。` };
+        } } },
+        'Zapier 在 Pro 與 Team 方案可以開啟「超量按 task 計費」：年繳的超量單價是基本單價的 1.25 倍、月繳是 2.5 倍，而且用到訂閱量的 3 倍會強制暫停到下個週期。沒開的話，額度用完流程就停。',
+        { type: 'heading', id: 'choose', text: '怎麼選：從情境倒推' },
+        '價格只是其中一個條件。更常決定選擇的，是你已經在用什麼、資料能不能離開公司，以及誰要維護。下表是常見情境的起點，不是唯一答案。',
+        { type: 'table', caption: '情境 → 先試哪一個', head: ['情境', '先試', '為什麼', '要注意'], rows: [
+          ['個人或小團隊，串常見的雲端服務（Gmail、Google 試算表、Slack）', 'Zapier', '可串接的服務最多，設定像填表單，上手最快', '步驟多、量大時 task 很快用完'],
+          ['流程有分支、迴圈、要整理大量資料', 'Make', '畫布式的流程圖看得到資料怎麼流，單位價格較低', '每個模組每筆都算 credit，迴圈要先估量'],
+          ['會一點程式、要自己掌握資料，或一次處理大批資料', 'n8n（雲端或自架）', '按執行次數計費，批次處理很省；可以自架，資料留在自己的主機', '自架要自己顧備份、升級與安全'],
+          ['公司用 Microsoft 365，資料在 SharePoint、Outlook、Teams', 'Power Automate', '和 Microsoft 365 整合最深，帳號與權限沿用公司管理', '進階連接器要 Premium；請求上限依授權計算'],
+          ['只是每天跑一個固定的小腳本', '腳本＋排程（第 1、2 模組）', '不需要平台，也不會有用量費', '要自己處理錯誤通知（7-2）'],
+        ] },
+        '一個實用的做法是先用免費額度把流程跑一週，看平台後台實際記下的用量，再乘以四週去對照級距。估算和實測常常差一倍，多半是漏算了篩選前的筆數，或忘了重試也會計費。',
+        { type: 'heading', id: 'deep', text: '深入：單位便宜不等於總成本低' },
+        '**計費單位決定了「什麼樣的流程會貴」。** Zapier 與 Make 按步驟數乘以筆數收費，步驟多、資料量大的流程會很貴；n8n 按執行次數收費，一次處理一大批資料很划算，但每筆資料各觸發一次（例如每張表單用 Webhook 進來），次數就和筆數一樣多。Power Automate 的條件判斷、變數設定也算請求，迴圈裡的每個動作都要乘上圈數。',
+        '輪詢的頻率是另一個隱形成本。Zapier 免費方案每 15 分鐘才檢查一次觸發，需要即時就要付費或改用 Webhook 觸發（4-2）。Power Automate 的請求上限目前還在過渡期，以「每條流程」計；官方文件寫明從 2027 年 4 月起分階段改為「每位使用者」合計，原本沒被限速的流程可能開始被限速。',
+        '自架 n8n 沒有授權費，Sustainable Use License 允許內部業務、個人與非商業用途，但不能把它包裝成付費服務賣給別人。真正的成本在主機、備份、升級與安全更新：每個月花 2 小時維護，用 0-2 的[[時間帳]]算，可能比付 €20 的雲端方案還貴。',
+      ],
+    },
+    mistakes: [
+      { wrong: '只比較首頁上的月費，挑最便宜的平台。', why: '單位定義不同：同一條流程在 Zapier 是 6 個 task、在 Power Automate 是 16 個請求，單價也不同，首頁價格不能直接比。', right: '先把流程拆成「觸發次數 × 每次步驟數」，換算成各家單位，再對照級距。' },
+      { wrong: '用 Zapier 免費方案做「客人留言就立刻通知我」。', why: '免費方案每 15 分鐘才檢查一次觸發，客人可能等 15 分鐘才被看到。', right: '需要即時，就選支援 Webhook 觸發的做法，或付費方案的 1–2 分鐘輪詢。' },
+      { wrong: '自架 n8n，覺得「免費」就不用管了。', why: '沒有備份，硬碟壞了工作流與憑證全沒；不升級，安全漏洞一直開著；主機停了也沒人知道。', right: '把主機、備份、升級、監控（7-3）都算進成本；不想維護就用雲端方案。' },
+    ],
+    practice: [
+      { level: '深入思考', type: 'reveal', q: ['公司每天收 200 張發票，每張要經過 5 個動作步驟。發票可以「每張到了就處理」，也可以「每天 18:00 一次處理當天全部」。這兩種觸發方式，在 Zapier、n8n 雲端、Make 各會算出多少單位？你會怎麼選？'], answer: [
+        '一個月約 6,000 張。Zapier 不管哪種觸發，都是每張 5 個 task：30,000 task，落在 50,000 級距（年繳 $289／月）。n8n 每張觸發是 6,000 次執行（Pro €50）；每天批次只有 30 次執行（Starter €20 就夠）。Make 每張觸發是 6,000＋30,000＝36,000 credits；批次是 30＋30,000＝30,030 credits，差別不大，兩種都遠超過 Core 的 10k。',
+        '結論：觸發方式只對「按執行次數計費」的 n8n 影響很大，對按步驟計費的 Zapier、Make 幾乎沒影響。如果發票不需要即時處理，每天批次搭配 n8n 最省；若要即時，就要把每張觸發的成本算進去。',
+      ] },
+    ],
+    keypoints: [
+      'Zapier 數動作步驟、Make 數模組處理、n8n 數執行次數、Power Automate 數請求。',
+      '比價前先把流程換算成各家單位，再對照級距。',
+      '輪詢間隔、超量計費、自架維護，都是月費以外的成本。',
+    ],
+    sources: ['m5-zapier-pricing', 'm5-make-pricing', 'm5-make-params', 'm5-jetadmin-make', 'm5-n8n-pricing', 'm5-n8n-license', 'm5-pa-pricing', 'm5-pp-limits'],
+  },
+
+  '5-2': {
+    goals: [
+      '在自己的電腦用 Docker 或 npx 啟動 n8n',
+      '理解 n8n 的資料模型：每個節點收進一串項目、交出一串項目',
+      '做出「Webhook 收名單 → 拆開 → 整理去重 → 篩選」的工作流，並用 curl 測試',
+    ],
+    analogy: {
+      text: [
+        'n8n 的工作流像一條輸送帶，每個[[節點]]是一個工作站。箱子（項目，item）從左邊進來，工作站對每個箱子做一件事，再把箱子送到下一站；有的工作站會把一個大箱子拆成好幾個小箱子，有的會把不合格的箱子挑掉。',
+        '這和《終端機指令》裡的管線很像：每個節點只做一件小事，串起來完成一個任務。差別是管線裡流的是一行行文字，n8n 流的是一個個 [[JSON]] 物件。',
+      ],
+      limit: ['真的輸送帶一次只過一個箱子；n8n 的節點通常一次拿到整串項目，再對每一個執行一次。Code 節點可以選「一次處理全部」或「每個項目各跑一次」，寫法會不一樣。'],
+    },
+    model: {
+      svg: `<svg viewBox="0 0 560 240" role="img" aria-label="n8n 工作流的資料流：Webhook 收到 1 個項目，Split Out 拆成 4 個，Code 整理去重後剩 3 個，Filter 留下 2 個有效的；整條跑完算 1 次執行">
+        <text x="280" y="36" text-anchor="middle" font-size="18" font-weight="900">每個節點收一串 items、交出一串 items</text>
+        ${[['Webhook', '收一包', 'm2', 1], ['Split Out', '拆成多筆', 'm4', 4], ['Code', '整理去重', 'm5', 3], ['Filter', '留有效的', 'm0', 2]].map(([a, b, c, n], i) => `
+          <rect x="${8 + i * 138}" y="70" width="112" height="80" style="fill:var(--${c})" class="stroke-ink" stroke-width="3"/>
+          <text x="${64 + i * 138}" y="104" text-anchor="middle" font-size="18" font-weight="900" class="on-color">${a}</text>
+          <text x="${64 + i * 138}" y="132" text-anchor="middle" font-size="16" class="on-color">${b}</text>
+          <text x="${64 + i * 138}" y="178" text-anchor="middle" font-size="16" font-weight="700">輸出 ${n} 筆</text>`).join('')}
+        ${m5Arrow(120, 110, 146, 110)}${m5Arrow(258, 110, 284, 110)}${m5Arrow(396, 110, 422, 110)}
+        <text x="280" y="222" text-anchor="middle" font-size="16">整條跑完＝1 次執行（n8n 雲端的計費單位）</text>
+      </svg>`,
+      caption: '看懂每個節點「進來幾筆、出去幾筆」，就看懂了九成的 n8n 除錯。',
+    },
+    define: [
+      { term: '節點', en: 'node', def: '工作流裡的一個步驟方塊，收進一串項目、交出一串項目。', example: 'Webhook、Split Out、Code、Filter。' },
+      { term: '項目', en: 'item', def: 'n8n 在節點之間傳遞的一筆資料，結構是 `{ json: {...} }`；一串項目就是這種物件的陣列。', example: '`{ json: { name: "Amy", email: "amy@a.tw" } }`。' },
+    ],
+    examples: {
+      blocks: [
+        { type: 'heading', id: 'start', text: '第一步：在自己電腦開起 n8n' },
+        '最快的方法是 Docker（兩個系統指令幾乎一樣）。`-v` 把資料存在名為 `n8n_data` 的磁碟區，容器刪掉也不會遺失；兩個時區變數讓排程觸發照台灣時間跑（2-3 談過 [[UTC]]）。',
+        { type: 'tabs', label: '選作業系統', tabs: [
+          { label: 'Windows：PowerShell', blocks: [
+            { type: 'code', lang: 'powershell', title: '啟動 n8n（需要 Docker Desktop）', code: `docker volume create n8n_data
+docker run -it --rm --name n8n -p 5678:5678 -e GENERIC_TIMEZONE="Asia/Taipei" -e TZ="Asia/Taipei" -e N8N_ENFORCE_SETTINGS_FILE_PERMISSIONS=true -v n8n_data:/home/node/.n8n n8nio/n8n` },
+          ] },
+          { label: 'macOS：zsh', blocks: [
+            { type: 'code', lang: 'bash', title: '啟動 n8n（需要 Docker Desktop）', code: `docker volume create n8n_data
+docker run -it --rm --name n8n -p 5678:5678 \\
+  -e GENERIC_TIMEZONE="Asia/Taipei" -e TZ="Asia/Taipei" \\
+  -e N8N_ENFORCE_SETTINGS_FILE_PERMISSIONS=true \\
+  -v n8n_data:/home/node/.n8n \\
+  n8nio/n8n` },
+          ] },
+        ] },
+        '看到啟動訊息後，用瀏覽器開 `http://localhost:5678` 建立擁有者帳號。沒有 Docker 的話，裝好 Node.js（n8n 要求 20.19 到 24.x）後執行 `npx n8n` 也能試用。n8n 文件目前把這個 `docker run` 指南標為較舊的寫法，長期使用建議改用 Docker Compose。',
+        { type: 'heading', id: 'build', text: '第二步：拼出工作流' },
+        '情境：活動報名表一次送來一包名單，裡面有大小寫混用、多了空白、重複報名、email 打錯的資料。我們要整理成乾淨的名單。在編輯器裡依序加入四個節點：',
+        { type: 'list', ordered: true, items: [
+          '**Webhook**：HTTP Method 選 `POST`，Path 填 `signup`；Respond 選「When Last Node Finishes」，讓回應直接帶回最後一個節點的結果。',
+          '**Split Out**：Field to Split Out 填 `body.signups`，把一包名單拆成一人一個項目。',
+          '**Code**：模式用預設的「Run Once for All Items」，貼上下面的程式碼。',
+          '**Filter**：條件選 String 的「matches regex」，值填 `{{ $json.email }}`，規則填 `^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$`。',
+        ] },
+        { type: 'code', lang: 'javascript', title: 'Code 節點：去空白、轉小寫、去重複', code: `const seen = new Set();
+const out = [];
+for (const item of $input.all()) {
+  const email = String(item.json.email ?? '').trim().toLowerCase();
+  if (seen.has(email)) continue;
+  seen.add(email);
+  out.push({ json: { name: String(item.json.name ?? '').trim(), email } });
+}
+return out;` },
+        '`$input.all()` 拿到上一個節點交來的整串項目；回傳的陣列就是交給下一個節點的項目。每個項目的資料放在 `json` 欄位裡，這是 n8n 的固定結構。',
+        { type: 'heading', id: 'test', text: '第三步：用 curl 送一包測試資料' },
+        '在 Webhook 節點按「Listen for Test Event」，複製它的 Test URL（本機通常是 `http://localhost:5678/webhook-test/signup`），然後送出測試名單：',
+        { type: 'tabs', label: '選作業系統', tabs: [
+          { label: 'Windows：PowerShell', blocks: [
+            { type: 'code', lang: 'powershell', title: '送出測試名單', code: `$body = @{ signups = @(
+  @{ name = 'Amy';  email = ' AMY@a.tw ' }
+  @{ name = 'Ben';  email = 'ben@' }
+  @{ name = 'Amy';  email = 'amy@a.tw' }
+  @{ name = 'Cara'; email = 'cara@b.tw' }
+) } | ConvertTo-Json -Depth 3
+Invoke-RestMethod -Uri 'http://localhost:5678/webhook-test/signup' -Method Post -Body $body -ContentType 'application/json'` },
+          ] },
+          { label: 'macOS：zsh', blocks: [
+            { type: 'code', lang: 'bash', title: '送出測試名單', code: `curl -s -X POST http://localhost:5678/webhook-test/signup \\
+  -H 'Content-Type: application/json' \\
+  --data '{"signups":[{"name":"Amy","email":" AMY@a.tw "},{"name":"Ben","email":"ben@"},{"name":"Amy","email":"amy@a.tw"},{"name":"Cara","email":"cara@b.tw"}]}'` },
+          ] },
+        ] },
+        '按下一步，看這包資料在四個節點之間怎麼變形。每一站的「流出的資料」，就是你在 n8n 編輯器點開那個節點時，右側 Output 看到的項目。',
+        { type: 'widget', name: 'pipeflow', props: { stages: [
+          { cmd: 'Webhook', out: ['1 個項目：body.signups 有 4 人'], note: 'Webhook 只產生 **1 個項目**：整包 JSON 放在 `body` 裡，另外還有 `headers`、`query`、`params`。' },
+          { cmd: 'Split Out', out: ['Amy  " AMY@a.tw "', 'Ben  "ben@"', 'Amy  "amy@a.tw"', 'Cara "cara@b.tw"'], note: 'Split Out 把陣列拆開：**4 個項目**，每人一個。之後的節點都會對每一個項目各做一次。' },
+          { cmd: 'Code', out: ['Amy  amy@a.tw', 'Ben  ben@', 'Cara cara@b.tw'], note: 'Code 去空白、轉小寫，第二個 Amy 和第一個變成同一個 email，被去重：剩 **3 個項目**。' },
+          { cmd: 'Filter', out: ['Amy  amy@a.tw', 'Cara cara@b.tw'], err: ['Ben  ben@（不符合規則，丟棄）'], note: 'Filter 用規則檢查 email 格式，`ben@` 被丟掉：剩 **2 個項目**，也是 curl 拿回的結果。整條跑完，只算 **1 次執行**。' },
+        ] } },
+        { type: 'svg', svg: `<svg viewBox="0 0 560 260" role="img" aria-label="自架 n8n 的組成：你的電腦裡有 n8n 容器，開在 5678 連接埠，資料存在 n8n_data 磁碟區，瀏覽器從 localhost 連進去；外面的表單服務要送 Webhook 進來，需要公開網址">
+          <rect x="10" y="20" width="360" height="220" class="fill-surface stroke-ink" stroke-width="3" stroke-dasharray="10 6"/>
+          <text x="26" y="46" font-size="16" font-weight="900">你的電腦</text>
+          <rect x="30" y="60" width="200" height="80" style="fill:var(--m5)" class="stroke-ink" stroke-width="3"/>
+          <text x="130" y="94" text-anchor="middle" font-size="18" font-weight="900" class="on-color">n8n 容器</text>
+          <text x="130" y="122" text-anchor="middle" font-size="16" class="on-color">port 5678</text>
+          <rect x="30" y="170" width="200" height="50" style="fill:var(--m3)" class="stroke-ink" stroke-width="3"/>
+          <text x="130" y="201" text-anchor="middle" font-size="16" font-weight="900" class="on-color">n8n_data 磁碟區</text>
+          ${m5Arrow(130, 140, 130, 170)}
+          <rect x="250" y="60" width="100" height="80" style="fill:var(--m2)" class="stroke-ink" stroke-width="3"/>
+          <text x="300" y="94" text-anchor="middle" font-size="18" font-weight="900" class="on-color">瀏覽器</text>
+          <text x="300" y="122" text-anchor="middle" font-size="16" class="on-color">localhost</text>
+          ${m5Arrow(250, 100, 230, 100)}
+          <rect x="420" y="60" width="130" height="80" style="fill:var(--m4)" class="stroke-ink" stroke-width="3"/>
+          <text x="485" y="106" text-anchor="middle" font-size="18" font-weight="900" class="on-color">表單服務</text>
+          ${m5Arrow(420, 100, 370, 100)}
+          <text x="485" y="176" text-anchor="middle" font-size="16">需要公開網址</text>
+          <text x="485" y="200" text-anchor="middle" font-size="16">（通道或雲端）</text>
+        </svg>`, caption: '工作流、帳號與連線憑證都在 `n8n_data` 裡；備份這個磁碟區，就是備份整個 n8n。' },
+        { type: 'heading', id: 'deep', text: '深入：Test URL、Production URL 與項目的陷阱' },
+        'Webhook 節點有兩個網址。Test URL 只在你按下「Listen for Test Event」或執行工作流時有效，資料會顯示在編輯器裡，方便除錯；Production URL 要在工作流發布（Publish）後才會註冊，資料不會出現在編輯器，要到 Executions 分頁看。把 Test URL 填進正式的表單服務，是最常見的「明明測試會動、上線就不動」。',
+        '項目的數量決定後面節點跑幾次。如果你在 Split Out 之後加一個「傳 Slack 通知」節點，它會傳 4 則，而不是 1 則；想要一則總結，就要先用彙總類的節點或 Code 把多個項目合成一個。反過來，Code 節點選「Run Once for Each Item」時，程式碼會被執行好幾次，裡面的 `seen` 每次都是新的，去重就失效了。',
+        '自架時要自己顧的事：定期備份 `n8n_data`、升級映像檔前先備份並讀版本說明、別把 5678 連接埠直接開到網路上。授權方面，n8n 的 Sustainable Use License 允許內部業務與個人使用，不允許把 n8n 本身包成服務賣給別人。',
+      ],
+    },
+    mistakes: [
+      { wrong: '把 Webhook 節點的 Test URL 填進正式的表單服務。', why: 'Test URL 只在編輯器聆聽時有效；你關掉頁面後，表單送來的資料全部落空。', right: '工作流發布後，改用 Production URL，並到 Executions 分頁確認有收到。' },
+      { wrong: '`docker run` 沒加 `-v n8n_data:/home/node/.n8n`。', why: '加了 `--rm` 的容器一停就被刪掉，裡面的工作流、帳號、憑證跟著消失。', right: '一定掛磁碟區，並定期備份它。' },
+      { wrong: '沒設 `GENERIC_TIMEZONE`，排程觸發設了「每天 9:00」。', why: '容器預設可能不是台灣時區，結果每天在錯的時間跑。', right: '啟動時設 `GENERIC_TIMEZONE` 與 `TZ` 為 `Asia/Taipei`，並在第一次執行後核對時間。' },
+    ],
+    practice: [
+      { level: '深入思考', type: 'reveal', q: ['你把這條工作流的 Code 節點改成「Run Once for Each Item」，並把程式改成處理 `$json` 單一項目、照樣用 `seen` 去重。測試時發現兩個 Amy 都留下來了。為什麼？要怎麼修？'], answer: [
+        '「每個項目各跑一次」代表程式碼被執行 4 次，每次都從頭建立一個新的 `seen`，所以每次看到的都是空集合，去重永遠不會成立。',
+        '修法有兩種：改回「Run Once for All Items」，在一次執行裡看到全部項目；或改用 n8n 內建的去重節點處理這一步。共同原則是：需要「比較不同項目」的邏輯，必須放在能同時看到所有項目的地方。',
+      ] },
+    ],
+    keypoints: [
+      'n8n 的節點收一串項目、交一串項目；看懂進出幾筆就能除錯。',
+      'Test URL 只給編輯器測試，上線要用發布後的 Production URL。',
+      '自架要掛磁碟區、設時區、定期備份。',
+    ],
+    sources: ['m5-n8n-docker', 'm5-n8n-npm', 'm5-n8n-webhook', 'm5-n8n-splitout', 'm5-n8n-filter', 'm5-n8n-code', 'm5-n8n-data', 'm5-n8n-input', 'm5-n8n-license'],
+  },
+
+  '5-3': {
+    goals: [
+      '用捷徑的個人自動化，讓 iPhone 或 Mac 在特定時間或事件自動做事',
+      '知道 Power Automate for desktop 免費能做什麼、哪些要付費或要 Pro 版 Windows',
+      '判斷什麼時候用 RPA、什麼時候該回頭找 API',
+    ],
+    analogy: {
+      text: [
+        '[[RPA]] 像請一位照著操作手冊做事的實習生：打開系統、點「匯出」、把數字貼進 Excel。他不需要系統開後門，人看得到的畫面他就能操作。API 則是員工通道，直接到倉庫拿貨。',
+        '手機與電腦上的捷徑介於兩者之間：它用 App 開放出來的動作（例如「建立提醒事項」「移動檔案」），比點畫面穩，又不需要寫程式。',
+      ],
+      limit: ['實習生看到按鈕換了位置，會停下來問你；RPA 只會照座標或元素名稱去點，按鈕一換位置，它可能點錯地方還繼續往下做。'],
+    },
+    model: {
+      svg: `<svg viewBox="0 0 560 300" role="img" aria-label="三層自動化的穩定度：最上層是 API 與指令列，最穩；中間是捷徑的 App 動作；最下層是 RPA 模擬點畫面，最通用也最容易壞；右側箭頭由上往下，從越穩到越通用">
+        ${[['API／指令列', '最穩：直接拿資料', 'success'], ['捷徑的 App 動作', '中間：用 App 開放的動作', 'm4'], ['RPA：模擬點畫面', '最通用，也最容易壞', 'm7']].map(([a, b, c], i) => `
+          <rect x="10" y="${30 + i * 85}" width="460" height="70" style="fill:var(--${c})" class="stroke-ink" stroke-width="4"/>
+          <text x="28" y="${60 + i * 85}" font-size="18" font-weight="900" class="on-color">${a}</text>
+          <text x="28" y="${86 + i * 85}" font-size="16" class="on-color">${b}</text>`).join('')}
+        ${m5Arrow(515, 34, 515, 266)}
+        <text x="515" y="22" text-anchor="middle" font-size="16">越穩</text>
+        <text x="515" y="290" text-anchor="middle" font-size="16">越通用</text>
+      </svg>`,
+      caption: '能在上層解決就不往下：有 API 用 API，App 有動作就用捷徑，兩者都沒有才錄 RPA。',
+    },
+    define: [
+      { term: 'RPA', en: 'Robotic Process Automation', def: '用軟體模擬人操作畫面：點擊、輸入、複製貼上。適合沒有 API 的舊系統。', example: 'Power Automate for desktop、UiPath。' },
+    ],
+    examples: {
+      blocks: [
+        { type: 'heading', id: 'compare', text: '兩個系統內建的工具' },
+        { type: 'table', caption: '捷徑與 Power Automate for desktop（查證於 2026-11-26）', head: ['比較', '捷徑（iPhone、Mac）', 'Power Automate for desktop（Windows）'], rows: [
+          ['怎麼取得', '系統內建', 'Windows 11 內建；也可從 Microsoft Store 安裝'],
+          ['自動觸發', 'iPhone：時間、鬧鐘、抵達離開、Wi-Fi、藍牙、NFC、開啟 App、電量等；Mac（macOS 26 起）：時間、資料夾與檔案變動、外接磁碟、Wi-Fi、顯示器、App 等', 'Microsoft 帳戶免費版沒有雲端觸發與排程；要從雲端觸發需要組織的進階授權'],
+          ['擅長', '手機與 Mac 上的 App 動作、檔案、提醒、訊息', '點畫面、填表、在舊系統與 Excel 之間搬資料'],
+          ['限制', '部分觸發會先問你；可在設定裡讓它不詢問就執行', 'Windows Home 不能從雲端觸發；ARM 處理器的電腦不支援；無人值守需另購'],
+        ] },
+        { type: 'heading', id: 'mac', text: '範例一：Mac 下載資料夾有新 PDF，就搬到文件' },
+        '在 macOS 26 的「捷徑」App 開啟「自動化」，新增一個資料夾類型的自動化，選擇「下載項目」資料夾、事件選「新增」。動作裡用資料夾變更摘要取得新加入的檔案，篩選副檔名是 pdf 的，再用「移動檔案」搬到「文件／PDF」。介面上的文字可能因版本略有不同，查證時以 Apple 的說明為準。',
+        '捷徑也能從終端機執行，這讓它可以接上第 2 模組的排程，或被腳本呼叫：',
+        { type: 'code', lang: 'bash', title: 'macOS 終端機（zsh）', code: `shortcuts list                                                     # 列出所有捷徑
+shortcuts run "整理 PDF" --input-path ~/Downloads/report.pdf       # 把檔案交給捷徑處理
+echo $?                                                            # 0 成功、1 失敗` },
+        '如果捷徑執行到一半跳出需要你回答的問題，命令列會停住等你；放進排程的捷徑，裡面不要有「詢問」類的動作。',
+        { type: 'heading', id: 'iphone', text: '範例二：iPhone 連上公司 Wi-Fi，就開啟工作專注模式' },
+        '生活裡最常用到的自動化，往往不在電腦上。在 iPhone 的「捷徑」App 選「自動化」，新增個人自動化，觸發選「Wi-Fi」並指定公司的網路名稱；動作加入「設定專注模式」選「工作」，再加一個「顯示提醒事項」列出今天的待辦。',
+        '最後決定它要不要先問你。Apple 說明頁寫到，部分個人自動化可以設定成觸發時不詢問就執行，另有「鎖定時也允許執行」的開關。只改設定、不刪資料的動作，可以放心讓它直接跑；會傳訊息給別人、會刪檔案的，先保留詢問。',
+        { type: 'table', caption: '同一件事，該放在哪一層？', head: ['任務', '建議的層', '理由'], rows: [
+          ['每天把 Gmail 附件存到雲端硬碟', 'API（無程式碼平台，5-1）', '兩邊都有正式 API，最穩'],
+          ['Mac 下載資料夾的 PDF 自動歸檔', '捷徑或腳本（3-1）', '本機檔案操作，捷徑的動作就夠'],
+          ['到公司自動切換專注模式', '捷徑', '手機的系統設定只有捷徑碰得到'],
+          ['每週從公司舊 ERP 匯出報表貼進 Excel', 'RPA', '舊系統沒有 API、也不能匯出檔案'],
+          ['把網站上的公告整理成週報', 'API 或抓取（4-3）', '先找 RSS 或 API；RPA 點網頁最容易壞'],
+        ] },
+        { type: 'heading', id: 'win', text: '範例三：先確認你的 Windows 能做到哪一步' },
+        'Power Automate for desktop 在 Home 版可以建立流程、在本機執行與看紀錄，但不能從雲端觸發；ARM 處理器的電腦不支援。動手前先看自己的版本與架構：',
+        { type: 'code', lang: 'powershell', title: 'PowerShell', code: `(Get-CimInstance Win32_OperatingSystem).Caption    # 例如 Microsoft Windows 11 Pro
+$env:PROCESSOR_ARCHITECTURE                        # AMD64 可以；ARM64 不支援` },
+        '接著打開 Power Automate，用 Microsoft 帳戶登入，新增桌面流程，用「錄製」把你在畫面上的操作錄下來，再逐一檢查每個步驟抓到的是「元素」還是「座標」。抓到元素的步驟比較耐得住視窗大小改變；抓到座標的，螢幕解析度一換就會點錯。',
+        { type: 'widget', name: 'knobs', props: { title: 'RPA 一年到底省多少？（實際計算）', sliders: [
+          { id: 'runs', label: '每月執行次數', min: 1, max: 200, step: 1, value: 20, unit: '次' },
+          { id: 'saved', label: '每次省下的時間', min: 1, max: 120, step: 1, value: 15, unit: '分鐘' },
+          { id: 'changes', label: '一年內畫面改版次數', min: 0, max: 24, step: 1, value: 4, unit: '次' },
+          { id: 'fix', label: '每次改版要修多久', min: 0.5, max: 16, step: 0.5, value: 2, unit: '小時' },
+        ], compute: (v) => {
+          const savedHours = (v.runs * 12 * v.saved) / 60;
+          const fixHours = v.changes * v.fix;
+          const net = savedHours - fixHours;
+          const breakEven = savedHours / v.fix;
+          return { rows: [
+            { label: '一年省下', value: `${savedHours.toFixed(1)} 小時`, ratio: Math.min(1, savedHours / 200) },
+            { label: '一年修復', value: `${fixHours.toFixed(1)} 小時`, ratio: Math.min(1, fixHours / 200) },
+            { label: '淨省', value: `${net.toFixed(1)} 小時`, ratio: Math.max(0, Math.min(1, net / 200)) },
+            { label: '打平點：一年改版幾次就白做', value: `${breakEven.toFixed(1)} 次`, ratio: Math.min(1, breakEven / 50) },
+          ], note: '預設每月 20 次、每次省 15 分鐘：一年省下 60 小時；畫面一年改版 4 次、每次修 2 小時，花掉 8 小時，淨省 52 小時。改版次數要到一年 30 次才會打平。但這還沒算「改版後沒發現、默默跑錯」的代價，那通常比修復時間更貴。' };
+        } } },
+        { type: 'svg', svg: `<svg viewBox="0 0 560 245" role="img" aria-label="RPA 常見的四種壞法：按鈕換位置會點到別的地方，跳出對話框會讓流程卡住，網頁載入太慢會找不到元素，解析度或縮放改變會讓座標全部偏掉">
+          ${[['按鈕換位置', '點到別的地方', 10, 20], ['跳出對話框', '流程卡住', 285, 20], ['網頁載入太慢', '找不到元素', 10, 135], ['解析度或縮放變了', '座標全部偏掉', 285, 135]].map(([a, b, x, y]) => `
+            <rect x="${x}" y="${y}" width="265" height="100" class="fill-surface stroke-ink" stroke-width="3"/>
+            <rect x="${x}" y="${y}" width="14" height="100" style="fill:var(--danger)" class="stroke-ink" stroke-width="3"/>
+            <text x="${x + 32}" y="${y + 44}" font-size="18" font-weight="900">${a}</text>
+            <text x="${x + 32}" y="${y + 74}" font-size="16">${b}</text>`).join('')}
+        </svg>`, caption: '對策：步驟之間加「等待元素出現」、處理意外的對話框、固定執行時的螢幕解析度，並在流程最後檢查結果是否合理。' },
+        { type: 'heading', id: 'deep', text: '深入：RPA 是最後一層，不是第一選擇' },
+        'RPA 的價值在於「不需要對方配合」：老舊的內部系統、沒有 API 的政府網站表單、只能用滑鼠操作的桌面軟體，它都能接。代價是它依賴畫面，而畫面是給人看的，不是給程式用的介面，沒有人會為了你的流程維持按鈕位置。所以每次想用 RPA 前，先問一次：這個系統有沒有 API、匯出功能、或能直接讀的檔案？',
+        '捷徑在 iOS 26 與 macOS 26 加入「Use Model」動作，可以把文字交給 Apple Intelligence 的模型或 ChatGPT 處理，再接到後面的動作。Apple 說明頁列出的 Apple Intelligence 支援語言包含簡體中文，未列繁體中文（查證於 2026-11-26），用繁體中文內容前先實測。LLM 放進流程的原則見第 6 模組。',
+        'Power Automate for desktop 的免費 Microsoft 帳戶版本，能錄製、編輯、在本機手動執行，但沒有雲端觸發、分享與集中管理；桌面流程執行本身不消耗 Power Platform 請求額度。要讓它在沒人坐在電腦前時自己跑（無人值守），需要組織的進階授權與 Windows Pro 或 Enterprise。',
+      ],
+    },
+    mistakes: [
+      { wrong: '服務明明有 API，卻用 RPA 錄下「登入網頁、點匯出、下載檔案」。', why: '網頁每次改版都可能讓流程壞掉，而且你很可能沒發現，報表默默缺了一天。', right: '先查 API 或資料匯出功能（4-1）；只有真的沒有時才用 RPA。' },
+      { wrong: '讓 RPA 在你上班使用電腦時執行。', why: 'RPA 會搶走滑鼠與鍵盤；你一碰滑鼠，它就點到錯的地方。', right: '排在沒人用電腦的時段手動啟動，或改用無人值守方案；執行前關掉會跳通知的程式。' },
+      { wrong: '捷徑自動化設成「不詢問就執行」，動作裡包含刪除檔案。', why: '觸發條件比你想的寬，例如任何新檔案都會觸發，誤刪時連提示都沒有。', right: '先改成「移到待刪資料夾」並保留詢問，跑一週確認行為正確，再考慮關掉詢問（見 [[dry-run]]）。' },
+    ],
+    practice: [
+      { level: '深入思考', type: 'reveal', q: ['會計同事每週一早上要從公司的舊進銷存系統（只能用滑鼠操作）匯出上週銷售，貼進 Excel 樣板，再寄給主管。她請你用 Power Automate for desktop 自動化。你會怎麼規劃，才能避免「哪天默默跑錯」？'], answer: [
+        '先確認環境：她的電腦是 Windows Pro 還是 Home、是不是 ARM，決定能不能從雲端排程；免費帳戶只能在她電腦前手動啟動。再問一次系統廠商有沒有匯出排程或報表 API，有的話就不用 RPA。',
+        '真的用 RPA 時，把風險放在驗證上：錄製時盡量抓元素而不是座標；每一步加「等待元素出現」；流程最後檢查匯出的筆數與總金額是否落在合理範圍，不合理就不寄信、改通知她人工確認（6-3 的[[人工確認點]]）。寄給主管這一步先保留人工按送出，跑幾週穩定再自動化。',
+      ] },
+    ],
+    keypoints: [
+      '捷徑用 App 開放的動作，比 RPA 穩；Mac 從 macOS 26 起也有個人自動化。',
+      'Power Automate for desktop 免費版能錄能跑，雲端觸發與無人值守要付費。',
+      'RPA 是最後一層：先找 API、匯出或檔案，真的沒有才點畫面。',
+    ],
+    sources: ['m5-apple-whatsnew', 'm5-apple-auto-ios', 'm5-apple-cli', 'm5-pad-intro', 'm5-pad-req', 'm5-pp-limits'],
+  },
+});
+</script>

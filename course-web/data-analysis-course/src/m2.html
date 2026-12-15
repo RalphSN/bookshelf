@@ -1,0 +1,374 @@
+<script>
+/* ==========================================================================
+   模組 2：清理資料
+   ========================================================================== */
+defineTerms({
+  '缺值': { en: 'missing value', def: '應該有值、但這一格沒有資料。pandas 用 NaN、NaT 或 <NA> 表示，`isna()` 一次認得全部。', example: '問卷沒填的年齡、沒抄到的電錶度數。', lesson: '2-1' },
+  'NaN': { en: 'Not a Number', def: '浮點數裡代表「不是數字」的特殊值，pandas 拿它當缺值的記號。它和任何值比較都是 False，連和自己比也一樣。', example: '`np.nan == np.nan` 是 `False`，要用 `isna()` 判斷。', lesson: '2-1' },
+  '型別轉換': { en: 'type conversion', def: '把一欄資料從一種型別改成另一種，例如文字變數字、文字變日期。轉不過去的值要決定是報錯還是變成缺值。', example: '`pd.to_numeric(df["kwh"], errors="coerce")`', lesson: '2-1' },
+  'str 存取器': { en: 'str accessor', def: 'Series 的 `.str`，讓整欄文字一起做同一個字串操作，例如去空白、取代、切開；遇到缺值會跳過，結果仍是缺值。', example: '`df["store"].str.strip()`', lesson: '2-2' },
+  'dt 存取器': { en: 'dt accessor', def: '日期時間欄的 `.dt`，從每一格取出年、月、星期、小時等部件，或做時區轉換。', example: '`df["date"].dt.day_of_week`（0 是星期一）', lesson: '2-2' },
+  '去重': { en: 'deduplication', def: '找出並移除重複的列。要先決定「怎樣算重複」：整列一模一樣，或是某幾個鍵相同。', example: '`df.drop_duplicates(subset=["station", "time"], keep="last")`', lesson: '2-3' },
+  '異常值': { en: 'outlier', def: '和其他資料差很多的值。可能是錯誤（感測器故障），也可能是真實但少見的事件（颱風天），要先查原因再決定怎麼處理。', example: '氣溫一欄出現 61.5℃。', lesson: '2-3' },
+});
+
+defineSources({
+  'm2-pd30': { title: 'pandas 3.0.0 版本說明（預設 str 型別、Copy-on-Write、日期解析解析度）', url: 'https://pandas.pydata.org/docs/whatsnew/v3.0.0.html' },
+  'm2-pd31': { title: 'pandas 3.1.0 版本說明（inplace 棄用、to_datetime 數字預設微秒、dayofweek 改名）', url: 'https://pandas.pydata.org/docs/whatsnew/v3.1.0.html' },
+  'm2-pd-releases': { title: 'pandas 版本說明索引（3.1.2 發布於 2026-11-30）', url: 'https://pandas.pydata.org/docs/whatsnew/index.html' },
+  'm2-pd-missing': { title: 'pandas 使用者指南：Working with missing data', url: 'https://pandas.pydata.org/docs/user_guide/missing_data.html' },
+  'm2-pd-readcsv': { title: 'pandas API：read_csv（na_values、thousands、dtype）', url: 'https://pandas.pydata.org/docs/reference/api/pandas.read_csv.html' },
+  'm2-pd-cow': { title: 'pandas 使用者指南：Copy-on-Write', url: 'https://pandas.pydata.org/docs/user_guide/copy_on_write.html' },
+  'm2-pd-text': { title: 'pandas 使用者指南：Working with text data', url: 'https://pandas.pydata.org/docs/user_guide/text.html' },
+  'm2-pd-todt': { title: 'pandas API：to_datetime（format、errors）', url: 'https://pandas.pydata.org/docs/reference/api/pandas.to_datetime.html' },
+  'm2-pd-dup': { title: 'pandas API：DataFrame.drop_duplicates（subset、keep）', url: 'https://pandas.pydata.org/docs/reference/api/pandas.DataFrame.drop_duplicates.html' },
+  'm2-nist-outlier': { title: 'NIST/SEMATECH e-Handbook：What are outliers in the data?（內外圍欄 1.5 與 3 倍 IQR）', url: 'https://www.itl.nist.gov/div898/handbook/prc/section1/prc16.htm' },
+});
+
+/* 圖用的小工具：方框、箭頭 */
+function m2Box(x, y, w, h, color, title, sub) {
+  const look = color ? `style="fill:var(--${color})" class="stroke-ink"` : 'class="fill-surface stroke-ink"';
+  const ink = color ? ' class="on-color"' : '';
+  const ty = sub ? y + h / 2 - 4 : y + h / 2 + 7;
+  return `<rect x="${x}" y="${y}" width="${w}" height="${h}" ${look} stroke-width="3"/>`
+    + `<text x="${x + w / 2}" y="${ty}" text-anchor="middle" font-size="19" font-weight="900"${ink}>${title}</text>`
+    + (sub ? `<text x="${x + w / 2}" y="${y + h / 2 + 20}" text-anchor="middle" font-size="18"${ink}>${sub}</text>` : '');
+}
+function m2Marker(id) {
+  return `<defs><marker id="${id}" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" class="fill-ink"/></marker></defs>`;
+}
+function m2Line(d, id) { return `<path d="${d}" class="stroke-ink" stroke-width="3" fill="none" marker-end="url(#${id})"/>`; }
+
+/* 範例資料 */
+const M2_POWER_CSV = `household,month,kwh,bill
+A01,2026-07,320,"1,152"
+A02,2026-07,,980
+A03,2026-07,415,"1,612"
+A04,2026-07,-,
+A05,2026-07,280,"1,004"
+A06,2026-07,NA,"1,210"
+A07,2026-07,512,"2,105"
+A08,2026-07,298,"1,073"
+A09,2026-07,361,"1,330"
+A10,2026-07,,
+A11,2026-07,447,"1,764"
+A12,2026-07,305,"1,098"
+`;
+const M2_ORDERS_CSV = `order_id,store,date,amount
+1001, 台北信義,2026/07/01,350
+1002,台北信義 ,2026/07/01,420
+1003,臺中逢甲,2026/07/02,180
+1004,台中逢甲,2026/07/03,260
+1005,高雄夢時代,2026/07/03,510
+1006,台北信義,2026/07/04,390
+1007,臺北信義,2026/07/05,275
+1008,高雄夢時代,2026/7/6,330
+1009,台中逢甲,2026/07/32,240
+1010,高雄 夢時代,2026/07/07,445
+`;
+const M2_TEMPS_CSV = `station,time,temp
+Taipei,2026-07-01 10:00,31.2
+Taipei,2026-07-01 11:00,32.0
+Taipei,2026-07-01 11:00,32.0
+Taipei,2026-07-01 12:00,33.1
+Taipei,2026-07-01 13:00,-99
+Taipei,2026-07-01 14:00,33.8
+Taipei,2026-07-01 15:00,33.0
+Taichung,2026-07-01 10:00,30.4
+Taichung,2026-07-01 11:00,31.1
+Taichung,2026-07-01 12:00,32.5
+Taichung,2026-07-01 12:00,32.7
+Taichung,2026-07-01 13:00,33.0
+Taichung,2026-07-01 14:00,61.5
+Taichung,2026-07-01 15:00,32.2
+Kaohsiung,2026-07-01 10:00,30.9
+Kaohsiung,2026-07-01 11:00,31.6
+Kaohsiung,2026-07-01 12:00,32.4
+Kaohsiung,2026-07-01 13:00,32.9
+Kaohsiung,2026-07-01 14:00,33.2
+Kaohsiung,2026-07-01 15:00,32.8
+`;
+/* 2-3 拉桿：某捷運站 2026 年 10 月每日進站人次（千人，虛構） */
+const M2_MRT = [56.2, 57.8, 44.3, 42.9, 55.4, 57.1, 58.0, 12.4, 56.6, 45.1, 43.8, 55.9, 57.3, 58.6, 56.8, 59.1, 44.7, 43.2, 56.1, 57.9, 58.3, 57.0, 81.6, 46.0, 44.1, 55.7, 56.9, 57.6, 58.8, 59.4, 45.5];
+const M2_MRT_LABELS = M2_MRT.map((_, i) => `10/${i + 1}${i === 7 ? ' 颱風假' : i === 22 ? ' 演唱會' : ''}`);
+
+defineLessons({
+  '2-1': {
+    goals: [
+      '找出一份資料有哪些缺值，以及哪些「假裝不是缺值」的寫法',
+      '讀檔時就把型別讀對，讀錯了再用 to_numeric 轉',
+      '依缺值的原因選擇刪掉、補值或保留',
+    ],
+    analogy: {
+      text: ['里長收回一疊用電問卷。有人空白、有人寫「不知道」、有人畫一槓、有人寫 0。你要算全里平均用電，得先決定：哪些是真的 0 度，哪些只是沒填？', '[[缺值]]就是「沒填」的那幾格。麻煩的是每個人「沒填」的寫法不一樣，電腦只認得其中幾種。'],
+      limit: ['里長看到一槓會猜是「沒填」；pandas 不會猜。清單外的寫法，它一律當成真的資料，還可能因此把整欄數字當成文字。'],
+    },
+    model: {
+      svg: `<svg viewBox="0 0 560 316" role="img" aria-label="CSV 的 kwh 欄有四種寫法：320、空白、NA、一槓。read_csv 把空白和 NA 讀成缺值 NaN，把 320 和一槓讀成字串；只要有一格不是數字，整欄就變成 str 型別">
+        ${m2Marker('m2a1')}
+        <text x="10" y="30" font-size="19" font-weight="900">CSV 裡寫的</text>
+        <text x="300" y="30" font-size="19" font-weight="900">read_csv 讀成</text>
+        ${[['320', "'320' 字串", 'm4'], ['（空白）', 'NaN 缺值', 'm2'], ['NA', 'NaN 缺值', 'm2'], ['-', "'-' 字串", 'm4']].map(([raw, got, c], i) => `${m2Box(10, 50 + i * 52, 170, 42, '', raw, '')}${m2Box(300, 50 + i * 52, 250, 42, c, got, '')}${m2Line(`M180 ${71 + i * 52} H298`, 'm2a1')}`).join('')}
+        ${m2Box(10, 262, 540, 44, 'm7', '只要有一格不是數字，整欄就是 str', '')}
+      </svg>`,
+      caption: 'read_csv 有一份預設的缺值清單（空白、NA、N/A、null 等）。清單外的「-」被當成文字，連帶讓 320 也變成字串 \'320\'。',
+    },
+    define: [
+      { term: '缺值', en: 'missing value', def: '應該有值、但沒有資料的格子。', example: '沒抄到的電錶度數。' },
+      { term: 'NaN', en: 'Not a Number', def: 'pandas 數字欄與 str 欄的缺值記號，和誰比較都不相等。', example: '`np.nan == np.nan` 是 `False`。' },
+      { term: '型別轉換', en: 'type conversion', def: '把一欄改成另一種型別，例如文字變數字。', example: '`pd.to_numeric(..., errors="coerce")`' },
+    ],
+    examples: {
+      blocks: [
+        { type: 'heading', id: 'look', text: '完整範例：12 戶的 7 月電費' },
+        '情境：社區管委會收集 12 戶的 7 月用電度數（kwh）與電費（bill），想算平均用電。資料是從表單匯出的 CSV，帳單金額有千分位逗號。先別急著算平均，第一步一定是看型別和缺值。',
+        { type: 'widget', name: 'pyrun', props: {
+          title: '先看型別與缺值',
+          packages: ['pandas'],
+          files: { 'power.csv': M2_POWER_CSV },
+          code: "import pandas as pd\ndf = pd.read_csv('power.csv')\nprint(df.dtypes)\nprint(df.isna().sum())",
+          note: '預期：四欄的型別都是 `str`；缺值 kwh 3 個、bill 2 個。A04 的「-」沒被算進去。',
+        } },
+        '兩個警訊：kwh 和 bill 明明是數字，型別卻是 `str`（pandas 3.0 起，文字欄預設是 str 型別，2.x 顯示為 `object`）；kwh 看起來有 4 格沒資料，`isna()` 卻只數到 3 格。原因都在讀檔：「-」不在預設缺值清單裡，「1,152」的逗號讓它不像數字。',
+        '修法是在讀檔時說清楚：`na_values` 補上這份資料自己的缺值寫法，`thousands` 告訴它逗號是千分位。',
+        { type: 'widget', name: 'pyrun', props: {
+          title: '讀檔時就把型別讀對',
+          packages: ['pandas'],
+          files: { 'power.csv': M2_POWER_CSV },
+          code: "import pandas as pd\ndf = pd.read_csv('power.csv', na_values=['-'], thousands=',')\nprint(df.dtypes)\nprint(df.isna().sum())\nprint('平均用電：', df['kwh'].mean())\nprint('有效筆數：', df['kwh'].count(), '/', len(df))",
+          note: '預期：kwh、bill 變成 `float64`；kwh 缺值 4 個；平均 367.25 度，是 8 戶有效資料的平均。把 `mean()` 改成 `median()` 再跑一次，中位數是 340.5。',
+        } },
+        '為什麼是 `float64` 而不是整數？傳統的整數型別裝不下 [[NaN]]，有缺值的整數欄會自動變成浮點數。`mean()` 預設跳過缺值（`skipna=True`），所以分母是 8 不是 12。',
+        { type: 'heading', id: 'convert', text: '已經讀進來了：事後轉型別' },
+        '資料不一定來自你能控制的 `read_csv`，例如別人給的 [[DataFrame]]。這時用 `pd.to_numeric` 做[[型別轉換]]：`errors="coerce"` 會把轉不過去的值變成 NaN，而不是整個報錯。',
+        { type: 'code', lang: 'python', title: '三種轉型別的寫法', code: "raw = pd.read_csv('power.csv')\n\n# 轉不過去就報錯：ValueError: could not convert string to float: '-'\n# raw['kwh'].astype(float)\n\n# 轉不過去的變成 NaN（先確認被轉掉的是哪些值）\nkwh = pd.to_numeric(raw['kwh'], errors='coerce')\nprint(raw.loc[kwh.isna() & raw['kwh'].notna(), 'kwh'].unique())  # ['-']\n\n# 想保留整數又允許缺值：可為空的整數型別 Int64（大寫 I）\nprint(kwh.astype('Int64').head(3).tolist())  # [320, <NA>, 415]" },
+        { type: 'table', head: ['寫法', '遇到「-」', '適合'], rows: [
+          ['`astype(float)`', '報錯，整欄不轉', '確定資料乾淨，出錯就該停下來'],
+          ['`pd.to_numeric(errors="coerce")`', '變成 NaN', '髒資料；轉完要檢查被轉掉的值'],
+          ['`read_csv(na_values=[...])`', '讀檔時就當缺值', '知道這份資料的缺值寫法'],
+          ['`astype("Int64")`', '（要先是數字）', '整數欄有缺值，又不想變成小數'],
+        ], caption: '`errors="coerce"` 很方便，也很危險：打錯字的「3l5」也會安靜地變成 NaN。轉完一定要看被轉掉的是哪些原始值。' },
+        { type: 'heading', id: 'handle', text: '找到缺值以後：刪、補、還是留' },
+        { type: 'svg', svg: `<svg viewBox="0 0 560 290" role="img" aria-label="處理缺值的決策：先問資料為什麼缺。少量隨機缺，例如抄表漏了幾戶，用 dropna 刪列；有規律地缺，例如某區整月沒回報，補中位數並加旗標欄；缺本身有意思，例如沒填就是沒有，補成明確的值">
+          ${m2Marker('m2a2')}
+          <text x="10" y="30" font-size="19" font-weight="900">先問：資料為什麼缺？</text>
+          ${[['少量、隨機缺', '抄表漏了幾戶', 'm3', 'dropna()', '刪掉那幾列'], ['有規律地缺', '某區整月沒回報', 'm4', '補值＋旗標欄', '補中位數，另記一欄'], ['缺本身有意思', '沒填就是沒有', 'm5', '補成明確的值', 'fillna(0)、「未填」']].map(([c, cs, col, a, as], i) => `${m2Box(10, 50 + i * 80, 250, 66, '', c, cs)}${m2Box(300, 50 + i * 80, 250, 66, col, a, as)}${m2Line(`M260 ${83 + i * 80} H298`, 'm2a2')}`).join('')}
+        </svg>`, caption: '刪和補都會改變結果；不知道原因時，至少加一欄記下「這格原本是缺的」，之後還能回頭檢查。' },
+        { type: 'code', lang: 'python', title: '三種處理的寫法', code: "# 刪：只刪 bill 缺的列（不要整表 dropna，會連 kwh 缺的也刪掉）\npaid = df.dropna(subset=['bill'])          # 12 → 10 列\n\n# 補：先記下哪些是補的，再用中位數補\ndf['kwh_missing'] = df['kwh'].isna()\ndf['kwh_filled'] = df['kwh'].fillna(df['kwh'].median())   # 補 340.5\n\n# 留：缺本身有意義時，補成明確的值\n# df['note'] = df['note'].fillna('未填')" },
+        '補完以後平均會變：用中位數補 4 戶，`kwh_filled` 的平均是 358.3，比只算 8 戶的 367.25 低。補值不是「找回」資料，是「假設」資料，報告裡要寫出補了幾格、怎麼補。',
+        { type: 'heading', id: 'deep', text: '深入：NaN 的三個怪脾氣' },
+        '一、NaN 不等於任何東西，包括自己。所以 `df[df["kwh"] == np.nan]` 永遠是空的，一定要用 `isna()`。',
+        '二、加總與平均預設跳過 NaN：`sum()` 得到 2938；`sum(skipna=False)` 得到 NaN。前者方便，但也會讓「12 戶只有 8 戶有資料」這件事消失在數字背後，報告時把有效筆數一起寫出來。',
+        '三、型別會跟著缺值改變：整數欄出現缺值變 `float64`；pandas 3 的 str 欄只能放字串或缺值，缺值記號固定是 NaN，想把數字 5 塞進 str 欄會直接報 `TypeError`。想讓整數、布林也有正式的缺值，用可為空的型別（`Int64`、`boolean`），它們的缺值顯示為 `<NA>`。',
+        { type: 'heading', id: 'deep-cow', text: '深入：pandas 3 的 Copy-on-Write' },
+        'pandas 3.0 起全面採用 Copy-on-Write：任何取出來的子集合都「像複本」。`df["kwh"][df["kwh"] < 0] = np.nan` 這種連續兩次索引再賦值的寫法（chained assignment）不會改到原表，只會出現 `ChainedAssignmentError` 警告；`df["kwh"].fillna(0, inplace=True)` 也一樣沒效。要改原表，用 [[loc]] 一次寫完，或把結果指派回去。',
+        { type: 'code', lang: 'python', title: 'pandas 3 改值的正確寫法', code: "# 不會生效（只會出現 ChainedAssignmentError 警告）\ndf['kwh'][df['kwh'] < 0] = np.nan\n\n# 正確：用 loc 一次指定列與欄\ndf.loc[df['kwh'] < 0, 'kwh'] = np.nan\n\n# 正確：把結果指派回去\ndf['kwh'] = df['kwh'].fillna(0)" },
+      ],
+    },
+    mistakes: [
+      { wrong: '`df[df["kwh"] == np.nan]` 想找出缺值的列。', why: 'NaN 和任何值比較都是 False，包括 NaN 自己，所以結果永遠是空表。', right: '`df[df["kwh"].isna()]`；數量用 `df.isna().sum()`。' },
+      { wrong: '`df["kwh"][df["kwh"] < 0] = np.nan` 把負數改成缺值。', why: 'pandas 3 的 Copy-on-Write 下，第一次取出的 `df["kwh"]` 像複本，改它不會影響 df，只得到 `ChainedAssignmentError` 警告。', right: '`df.loc[df["kwh"] < 0, "kwh"] = np.nan`。' },
+      { wrong: '一律 `df.fillna(0)` 再算平均。', why: '沒抄到不等於用了 0 度，平均會被拉低；而且看不出哪些是補的。', right: '先問為什麼缺：隨機少量就刪，有規律就補中位數並加旗標欄，只有「沒填就是 0」才補 0。' },
+    ],
+    practice: [
+      { level: '深入思考', type: 'reveal', q: ['連鎖咖啡店 20 家門市的 11 月營業額表裡，有 3 家是缺值，原因是那 3 家 11 月整修停業。你用全體中位數補值，再算「全公司 11 月營收比 10 月成長幾 %」。這個數字會怎樣偏？該怎麼做？'], answer: ['先看缺的原因：停業代表那 3 家 11 月真的沒有營收，缺值的正確意思是 0，不是「不知道」。', '用中位數補，等於假設那 3 家照常營業，全公司 11 月營收被高估，成長率偏高；10 月它們有營收，11 月卻被補成「一般門市的水準」，整修的影響完全消失。', '做法：算全公司總營收時補 0；但如果要比「同店成長」，應該把這 3 家從 10、11 月兩邊都排除，只比兩個月都有營業的 17 家。兩個數字回答不同問題，報告裡要寫清楚用的是哪一個。'] },
+    ],
+    keypoints: [
+      '先看 `dtypes` 和 `isna().sum()`：數字欄變成 str，通常是有一格寫了清單外的缺值或逗號。',
+      '讀檔時用 `na_values`、`thousands` 讀對；事後用 `to_numeric(errors="coerce")`，並檢查被轉掉的值。',
+      '刪、補、留取決於缺的原因；補值要留旗標欄，pandas 3 改值用 `loc` 或指派回去。',
+    ],
+    sources: ['m2-pd-missing', 'm2-pd-readcsv', 'm2-pd30', 'm2-pd-cow'],
+  },
+
+  '2-2': {
+    goals: [
+      '用 .str 一次清整欄文字：去空白、統一用字、切出部件',
+      '用 to_datetime 指定格式把文字變成日期，處理轉不過去的值',
+      '從日期取出星期、月份，並處理民國年與時區',
+    ],
+    analogy: {
+      text: ['郵局分信，同一個地址會寫成「臺北市」「台北市」「台北市 」。分信員一眼就知道是同一個地方；電腦看到的是三個不同的字串，分組統計會變成三組。', '[[str 存取器]]像一台蓋章機：把整疊信封放進去，每一張都蓋上同一個修正。[[dt 存取器]]則是把日期拆成年、月、星期的工具。'],
+      limit: ['蓋章機只做你指定的修正。「台北信義」和「信義店」是不是同一家，要你先決定規則，電腦不會替你判斷。'],
+    },
+    model: {
+      svg: `<svg viewBox="0 0 560 300" role="img" aria-label="一欄文字經過兩個步驟：前後有空白的臺中逢甲，經過 str.strip 去掉空白，再經過 str.replace 把臺換成台，變成台中逢甲；整欄每一格都做同樣的處理">
+        ${m2Marker('m2a3')}
+        ${[[20, '␣臺中逢甲␣', ''], [122, '臺中逢甲', ''], [224, '台中逢甲', 'm3']].map(([y, t, c]) => `<rect x="156" y="${y + 6}" width="260" height="56" class="fill-surface stroke-ink" stroke-width="2"/>${m2Box(150, y, 260, 56, c, t, '')}`).join('')}
+        ${m2Line('M280 76 V120', 'm2a3')}${m2Line('M280 178 V222', 'm2a3')}
+        <text x="296" y="104" font-size="18" class="mono">.str.strip()</text>
+        <text x="296" y="206" font-size="18" class="mono">.str.replace('臺', '台')</text>
+        <text x="10" y="54" font-size="18">整欄</text>
+        <text x="10" y="78" font-size="18">每一格</text>
+      </svg>`,
+      caption: '`.str` 的每個方法都回傳一整欄新的結果，可以一個接一個串起來；缺值會原樣留著。',
+    },
+    define: [
+      { term: 'str 存取器', en: 'str accessor', def: '對整欄文字做同一個字串操作。', example: '`df["store"].str.strip()`' },
+      { term: 'dt 存取器', en: 'dt accessor', def: '從日期時間欄取出部件或轉時區。', example: '`df["date"].dt.month`' },
+    ],
+    examples: {
+      blocks: [
+        { type: 'heading', id: 'worked', text: '完整範例：門市名稱不一致、日期是文字' },
+        '情境：三家門市一週的訂單，店員手打門市名稱，有人多打空白、有人用「臺」。日期是 `2026/07/01` 這樣的文字，其中一筆打錯成 7 月 32 日。目標：每家門市的營業額，以及每筆訂單是星期幾。',
+        { type: 'widget', name: 'pyrun', props: {
+          title: '清門市名稱、轉日期',
+          packages: ['pandas'],
+          files: { 'orders.csv': M2_ORDERS_CSV },
+          code: "import pandas as pd\ndf = pd.read_csv('orders.csv')\nprint('清理前：', df['store'].nunique(), '種寫法')\n\ndf['store'] = (df['store'].str.strip()\n               .str.replace('臺', '台')\n               .str.replace(' ', ''))\nprint(df['store'].value_counts())\n\ndf['date'] = pd.to_datetime(df['date'], format='%Y/%m/%d', errors='coerce')\ndf['weekday'] = df['date'].dt.day_of_week   # 0 是星期一\nprint(df['date'].dtype)\nprint(df[['order_id', 'date', 'weekday']])",
+          note: '預期：清理前 8 種寫法，清理後 3 家（台北信義 4 筆、台中逢甲 3 筆、高雄夢時代 3 筆）；日期型別 `datetime64[us]`；1009 的 7 月 32 日變成 `NaT`，它的 weekday 是 NaN。',
+        } },
+        '讀法：`str.strip()` 去頭尾空白，`str.replace` 預設是一般字串取代（不是正規表示式）。`2026/7/6` 少了補零，`%m`、`%d` 照樣接受。7 月 32 日轉不過去，`errors="coerce"` 讓它變成 `NaT`（日期版的缺值），其他列照常轉換。',
+        { type: 'table', head: ['想做的事', '寫法', '例子的結果'], rows: [
+          ['去頭尾空白', '`.str.strip()`', '「 台北信義」→「台北信義」'],
+          ['取代', '`.str.replace("臺", "台")`', '「臺北信義」→「台北信義」'],
+          ['取前幾個字', '`.str[:2]`', '「高雄夢時代」→「高雄」'],
+          ['是否包含', '`.str.contains("台北")`', '布林值，可當[[布林遮罩]]'],
+          ['切成多欄', '`.str.split("/", expand=True)`', '「115/07/01」→ 三欄'],
+          ['長度', '`.str.len()`', '缺值的長度也是缺值'],
+        ], caption: '這些方法都不會改原欄，要把結果指派回去：`df["store"] = df["store"].str.strip()`。' },
+        { type: 'heading', id: 'dates', text: '日期變成真的日期以後' },
+        { type: 'svg', svg: `<svg viewBox="0 0 560 360" role="img" aria-label="文字 2026/07/03 經過 pd.to_datetime 變成 Timestamp 2026-07-03，之後可以用 dt 取出年 2026、月 7、星期幾 4 代表週五、星期名稱 Friday">
+          ${m2Marker('m2a4')}
+          ${m2Box(130, 10, 300, 56, '', "'2026/07/03'", '')}
+          ${m2Line('M280 66 V108', 'm2a4')}
+          <text x="292" y="94" font-size="18" class="mono">pd.to_datetime(…)</text>
+          ${m2Box(130, 110, 300, 56, 'm2', 'Timestamp', '2026-07-03')}
+          <path d="M280 166 V192 H142 M280 192 H417" class="stroke-ink" stroke-width="3" fill="none" data-free-ends="分岔點"/>
+          ${m2Line('M142 192 V218', 'm2a4')}${m2Line('M417 192 V218', 'm2a4')}
+          ${[[10, 220, '.dt.year', '2026'], [285, 220, '.dt.month', '7'], [10, 292, '.dt.day_of_week', '4（週五）'], [285, 292, '.dt.day_name()', "'Friday'"]].map(([x, y, t, s]) => m2Box(x, y, 265, 60, 'm3', t, s)).join('')}
+        </svg>`, caption: '文字型的日期不能比大小、不能取星期；轉成 `datetime64` 以後才能排序、相減、依月份分組（6-1 會用它做時間序列）。' },
+        'pandas 3 解析文字日期的預設精度是微秒，型別顯示為 `datetime64[us]`；2.x 一律是奈秒 `datetime64[ns]`。平常用不到差別，但把日期轉成整數（`astype("int64")`）時，數字會差 1000 倍，跨版本比對資料要小心。',
+        { type: 'heading', id: 'roc', text: '台灣情境：民國年' },
+        '政府開放資料常用「115/07/01」這種民國年。`to_datetime` 不認得，要先切開、年份加 1911，再組回西元日期。下面的 114/02/29 不存在（2025 年不是閏年），會變成 NaT。',
+        { type: 'widget', name: 'pyrun', props: {
+          title: '民國年轉西元',
+          packages: ['pandas'],
+          code: "import pandas as pd\nroc = pd.Series(['115/07/01', '115/12/31', '114/02/29'])\nparts = roc.str.split('/', expand=True)\nyear = parts[0].astype(int) + 1911\niso = year.astype(str) + '-' + parts[1] + '-' + parts[2]\nprint(pd.to_datetime(iso, format='%Y-%m-%d', errors='coerce'))",
+          note: '預期：2026-07-01、2026-12-31、NaT。',
+        } },
+        { type: 'heading', id: 'extract', text: '從一段文字裡抽出數字' },
+        '電商爬下來的價格常常是「NT$1,280」「售價 980 元」這種混著文字的字串。`str.extract` 用正規表示式（regular expression）抓出第一段符合的部分：`\\d` 是一個數字，`[\\d,]*` 是後面接著任意個數字或逗號，括號圈起來的就是要取出的內容。',
+        { type: 'code', lang: 'python', title: '抽出價格再轉數字', code: "price = pd.Series(['NT$1,280', '售價 980 元', '$12,500', '洽詢'])\nnum = price.str.extract(r'(\\d[\\d,]*)', expand=False).str.replace(',', '')\nprint(pd.to_numeric(num).tolist())\n# [1280.0, 980.0, 12500.0, nan]  「洽詢」抓不到數字，變成缺值" },
+        '抓不到的「洽詢」變成缺值，而不是 0，這正是 2-1 想要的行為：之後算平均時它會被跳過，並在 `isna()` 裡被數到。正規表示式寫錯時不會報錯，只會抓到奇怪的東西，所以抽完一定要印出 `unique()` 看一眼。',
+        { type: 'table', head: ['格式碼', '意思', '例子'], rows: [
+          ['`%Y`', '四位數年份', '2026'],
+          ['`%m`、`%d`', '月、日（補不補零都接受）', '07、7'],
+          ['`%H`、`%M`、`%S`', '時（24 小時制）、分、秒', '14:05:09'],
+          ['`%b`', '英文月份縮寫', 'Jul'],
+          ['`format="ISO8601"`', '各種 ISO 8601 寫法', '2026-07-03T14:05:00+08:00'],
+        ], caption: '`format` 要和資料逐字對應，連分隔符號 `/`、`-`、空白都要一樣。ISO8601 模式下，有時區（+08:00）和沒時區的值混在同一欄會報錯，要先統一。' },
+        { type: 'heading', id: 'deep', text: '深入：pandas 3 的 str 型別、時區與格式猜測' },
+        'pandas 3.0 起，文字欄預設是專用的 `str` 型別：裝了 PyArrow 就用它當底層（字串操作較快、較省記憶體），沒裝就退回 Python 物件。它只接受字串與缺值，缺值記號是 NaN。舊程式用 `dtype == object` 判斷文字欄會失效，改用 `pd.api.types.is_string_dtype()`。',
+        '時區：沒有時區的時間叫 naive。台灣的店務系統記的通常是台灣時間，和 UTC 的 API 資料合併前，先 `tz_localize("Asia/Taipei")` 標上時區，再 `tz_convert("UTC")` 統一；例如台北 09:00 是 UTC 01:00。',
+        '不給 `format` 時，pandas 用第一個值猜格式，後面不符合就報錯；`03/07/2026` 是 3 月 7 日還是 7 月 3 日，猜錯也不會告訴你。實務上一律寫 `format`，混雜多種格式時先用 `.str.contains` 分組，各自轉換再合併。另外 pandas 3.1 把 `.dt.dayofweek` 標為棄用，改用 `.dt.day_of_week`。',
+      ],
+    },
+    mistakes: [
+      { wrong: '`pd.to_datetime(df["date"])` 不給格式。', why: '用第一筆猜格式，遇到不一致的值會報錯；日、月順序有歧義時可能悄悄轉錯。', right: '`pd.to_datetime(df["date"], format="%Y/%m/%d", errors="coerce")`，再檢查 `NaT` 的列。' },
+      { wrong: '郵遞區號、員工編號讀進來變成數字，0800 變成 800。', why: 'read_csv 把看起來像數字的欄自動轉成數字，開頭的 0 就掉了。', right: '讀檔時指定 `dtype={"zip": "str"}`，代碼類的欄位一律當文字。' },
+      { wrong: '以為 `day_of_week` 的 1 是星期一。', why: 'pandas 的 0 是星期一、6 是星期日，和很多人的直覺差一天。', right: '要顯示給人看就用 `.dt.day_name()`；要算週末用 `day_of_week >= 5`。' },
+    ],
+    practice: [
+      { level: '深入思考', type: 'reveal', q: ['你要合併兩份資料：POS 系統的交易時間是台灣時間的文字「2026-07-01 23:30」，線上金流平台的 CSV 是 UTC 的「2026-07-01T15:30:00Z」。老闆要「7 月 1 日的總營收」。直接把兩欄 `to_datetime` 後取 `.dt.date == 7/1`，會錯在哪？'], answer: ['金流平台的 15:30Z 就是台灣 23:30，兩者是同一刻；但 UTC 的 16:00 之後，在台灣已經是 7 月 2 日。', '直接取日期，POS 用的是台灣日期、金流用的是 UTC 日期：台灣 7/2 凌晨 00:00–08:00 的線上訂單，在 UTC 仍是 7/1，會被算進「7 月 1 日」；台灣 7/1 凌晨 00:00–08:00 的線上訂單則被算到 6/30。', '做法：POS 時間 `tz_localize("Asia/Taipei")`，金流時間轉成帶時區後 `tz_convert("Asia/Taipei")`，兩邊都換成台灣時間再取日期。「一天」要用誰的時區定義，是商業規則，先和老闆確認。'] },
+    ],
+    keypoints: [
+      '`.str` 對整欄做同一個字串操作，串起來清理，結果要指派回去。',
+      '`to_datetime` 一律給 `format`，用 `errors="coerce"` 找出轉不過去的值（NaT）。',
+      '日期轉好才能取星期、排序、分組；民國年先加 1911，跨系統先統一時區。',
+    ],
+    sources: ['m2-pd-text', 'm2-pd-todt', 'm2-pd30', 'm2-pd31'],
+  },
+
+  '2-3': {
+    goals: [
+      '分辨「整列重複」與「鍵重複」，選對 drop_duplicates 的 subset 與 keep',
+      '用四分位距（IQR）的圍欄找出可疑的異常值',
+      '先查原因再處理：錯誤就改成缺值，真實的極端值要留下',
+    ],
+    analogy: {
+      text: ['點名簿上同一個學生出現兩次，可能是抄了兩遍（一模一樣），也可能是轉班時登記了兩筆、資料還不一樣。[[去重]]前要先分清楚是哪一種。', '[[異常值]]像是班上有人身高登記成 350 公分：多半是寫錯。但如果是籃球隊的 210 公分，那是真的，只是少見。'],
+      limit: ['身高 350 一看就知道是錯；資料裡的異常值常常沒那麼明顯。圍欄只能告訴你「這個值很不一樣」，不能告訴你它是錯的。'],
+    },
+    model: {
+      svg: `<svg viewBox="0 0 560 340" role="img" aria-label="三種情況：完全重複，台北 11 點 32.0 出現兩次，duplicated 抓得到；鍵重複，台中 12 點出現兩次但溫度 32.5 和 32.7 不同，要指定 subset 才抓得到；不是重複，高雄 10 點和 11 點時間不同">
+        ${[[24, '完全重複', ['Taipei｜11:00｜32.0', 'Taipei｜11:00｜32.0'], 'm4', 'duplicated()', '抓得到'],
+          [136, '鍵重複：同站同時間、值不同', ['Taichung｜12:00｜32.5', 'Taichung｜12:00｜32.7'], 'm7', '要給 subset', '才抓得到'],
+          [248, '不是重複', ['Kaohsiung｜10:00｜30.9', 'Kaohsiung｜11:00｜31.6'], '', '時間不同', '兩列都留']].map(([y, title, rows, c, t1, t2]) => `<text x="10" y="${y}" font-size="19" font-weight="900">${title}</text>${rows.map((r, i) => `<rect x="10" y="${y + 10 + i * 40}" width="330" height="36" ${c ? `style="fill:var(--${c})" class="stroke-ink"` : 'class="fill-surface stroke-ink"'} stroke-width="2"/><text x="22" y="${y + 34 + i * 40}" font-size="18" class="mono${c ? ' on-color' : ''}">${r}</text>`).join('')}${m2Box(360, y + 10, 190, 76, '', t1, t2)}`).join('')}
+      </svg>`,
+      caption: '「重複」要依問題定義：同一個測站、同一個時間只該有一筆，所以鍵是 station＋time，不是整列。',
+    },
+    define: [
+      { term: '去重', en: 'deduplication', def: '依定義好的鍵移除重複的列。', example: '`drop_duplicates(subset=[...])`' },
+      { term: '異常值', en: 'outlier', def: '和其他資料差很多的值，可能是錯誤，也可能是真實的極端事件。', example: '氣溫 61.5℃。' },
+    ],
+    examples: {
+      blocks: [
+        { type: 'heading', id: 'worked', text: '完整範例：三個測站的逐時氣溫' },
+        '情境：三個測站 7 月 1 日 10 點到 15 點的氣溫。上傳程式偶爾會重送（同一筆出現兩次），也會補送更正值（同站同時間第二筆才是對的）。資料說明寫著 -99 代表缺測。',
+        { type: 'widget', name: 'pyrun', props: {
+          title: '去重，再用 IQR 找異常值',
+          packages: ['pandas'],
+          files: { 'temps.csv': M2_TEMPS_CSV },
+          code: "import pandas as pd\ndf = pd.read_csv('temps.csv', na_values=[-99])\nprint('完全重複：', df.duplicated().sum())\nprint('同站同時間：', df.duplicated(subset=['station', 'time']).sum())\n\ndf = df.drop_duplicates(subset=['station', 'time'], keep='last')\nprint('去重後：', len(df), '列')\n\nq1, q3 = df['temp'].quantile([0.25, 0.75])\niqr = q3 - q1\nlow, high = q1 - 1.5 * iqr, q3 + 1.5 * iqr\nprint(f'正常範圍：{low:.1f} ~ {high:.1f}')\nprint(df[(df['temp'] < low) | (df['temp'] > high)])",
+          note: '預期：完全重複 1 筆、同站同時間 2 筆；去重後 18 列；正常範圍 29.5 ~ 35.1；台中 14:00 的 61.5 被標出。',
+        } },
+        '重點在 `subset` 和 `keep`。不給 `subset` 只抓整列一模一樣的；台中 12 點的 32.5 和 32.7 不一樣，要給 `subset=["station", "time"]` 才會被當成重複。`keep="last"` 留下後送的更正值。',
+        { type: 'table', head: ['keep=', '留下哪一筆', '什麼時候用'], rows: [
+          ['`"first"`（預設）', '第一次出現的', '重送的資料，第一筆就是對的'],
+          ['`"last"`', '最後出現的', '後面的是更正或更新'],
+          ['`False`', '一筆都不留（搭配 `duplicated` 時是全部標出來）', '先把所有重複列拿出來人工檢查'],
+        ], caption: '動手刪之前，先用 `df[df.duplicated(subset=[...], keep=False)]` 把重複的列全部印出來看。pandas 3.1 起 `drop_duplicates(inplace=True)` 已棄用，寫成 `df = df.drop_duplicates(...)`。' },
+        { type: 'heading', id: 'near', text: '看起來不一樣的重複：先正規化再比' },
+        '會員資料裡，「王小明」和「王小明 」、「0912-345-678」和「0912345678」是同一個人，但字串不同，`duplicated()` 一筆都抓不到。做法是另外做一組「比對用的鍵」：去空白、統一大小寫、拿掉電話的連字號（2-2 的 `.str`），用這組鍵判斷重複，原始欄位保持不動。',
+        { type: 'code', lang: 'python', title: '用正規化後的鍵去重', code: "c = pd.DataFrame({\n    'name': ['王小明', '王小明 ', 'Amy Lin', 'amy lin', '陳美玲'],\n    'phone': ['0912-345-678', '0912345678', '0922000111', '0922-000-111', '0933111222'],\n})\nc['name_key'] = c['name'].str.strip().str.lower()\nc['phone_key'] = c['phone'].str.replace('-', '')\n\nprint(c.duplicated(subset=['name']).sum())                     # 0\nprint(c.duplicated(subset=['name_key', 'phone_key']).sum())   # 2\nc = c.drop_duplicates(subset=['name_key', 'phone_key'])         # 5 → 3 列" },
+        '鍵要選得夠嚴：只用姓名比對，同名同姓的兩個人會被合成一個。姓名加電話一起當鍵，誤合的機會就小很多。每次去重都把前後的列數寫進紀錄，例如「會員 5 → 3」，之後有人問數字怎麼來的，答得出來。',
+        { type: 'heading', id: 'iqr', text: 'IQR 圍欄怎麼畫' },
+        { type: 'svg', svg: `<svg viewBox="0 0 560 215" role="img" aria-label="箱形圖的構造：箱子從第一四分位數 31.6 到第三四分位數 33.0，中間線是中位數 32.7；四分位距 IQR 是 1.4；下界 29.5 等於 Q1 減 1.5 倍 IQR，上界 35.1 等於 Q3 加 1.5 倍 IQR；61.5 在上界之外，標成異常值">
+          <text x="113" y="40" text-anchor="middle" font-size="18" font-weight="900">下界 29.5</text>
+          <text x="425" y="40" text-anchor="middle" font-size="18" font-weight="900">上界 35.1</text>
+          <path d="M113 52 V170 M425 52 V170" class="stroke-ink" stroke-width="3" stroke-dasharray="6 5" data-free-ends="圍欄線"/>
+          <path d="M163 115 H230 M308 115 H341 M163 102 V128 M341 102 V128" class="stroke-ink" stroke-width="3" data-free-ends="鬚線"/>
+          <rect x="230" y="90" width="78" height="50" style="fill:var(--m2)" class="stroke-ink" stroke-width="3"/>
+          <path d="M291 90 V140" class="stroke-ink" stroke-width="4"/>
+          <text x="226" y="80" text-anchor="end" font-size="18">Q1 31.6</text>
+          <text x="312" y="80" font-size="18">Q3 33.0</text>
+          <text x="291" y="166" text-anchor="middle" font-size="18">中位數 32.7</text>
+          <path d="M494 104 L516 126 M516 104 L494 126" class="stroke-ink" stroke-width="4"/>
+          <text x="505" y="160" text-anchor="middle" font-size="18" font-weight="900">61.5</text>
+          <text x="280" y="202" text-anchor="middle" font-size="18">IQR = Q3 − Q1 = 1.4</text>
+        </svg>`, caption: '圍欄 = Q1 − 1.5×IQR 與 Q3 + 1.5×IQR。只用中間一半的資料決定寬度，所以極端值本身不會把圍欄撐開。61.5 實際上遠在畫面右邊。' },
+        '四分位數把排好序的資料切成四等份：Q1 以下有四分之一，Q3 以上有四分之一。中間那一半的寬度就是 IQR。1.5 倍是箱形圖沿用的慣例，不是定律；下面用一個月的捷運進站人次試試看不同的倍數。',
+        { type: 'widget', name: 'm2fence', props: { title: '某捷運站 2026 年 10 月每日進站人次（千人，虛構資料）', values: M2_MRT, labels: M2_MRT_LABELS, unit: ' 千人', max: 100, k: 1.5 } },
+        '預設 k = 1.5 時，正常範圍約 26.5～76.7 千人，標出兩天：10/8 颱風假（12.4）與 10/23 演唱會散場（81.6）。兩天都是真的發生的事，不是資料錯誤。拉到 k = 2 只剩颱風假；k = 3 一天都不標。',
+        { type: 'table', head: ['查到的原因', '處理', '例子'], rows: [
+          ['記錄錯誤、儀器故障', '改成缺值（NaN），寫下原因', '氣溫 61.5℃、年齡 250 歲'],
+          ['代表缺測的特殊碼', '讀檔時用 `na_values` 變成缺值', '-99、9999'],
+          ['真實但罕見的事件', '保留；分析時另外標記或分開討論', '颱風假、跨年夜'],
+          ['查不到原因', '保留並標記，報告時分別給「含」與「不含」的結果', '某天營業額是平常的 5 倍'],
+        ], caption: '刪掉真實的極端值，等於假裝颱風不會來。' },
+        { type: 'heading', id: 'deep', text: '深入：為什麼不用平均加減三個標準差' },
+        '另一種常見規則是 z 分數：離平均超過 3 個[[標準差]]就算異常。問題是平均與標準差都會被異常值拉動：氣溫例子裡，61.5 一個值就把平均拉到 34.0、標準差撐到 7.2。',
+        '再多一個 60.8，標準差變成 9.4，兩個異常值的 z 分數都只剩約 2.8，「超過 3」的規則一個都抓不到，IQR 圍欄卻仍然兩個都標出。這叫遮蔽效應（masking）；IQR 用的是排序位置，對少數極端值不敏感。',
+        { type: 'heading', id: 'deep-group', text: '深入：群體混在一起時，圍欄會失靈' },
+        '圍欄也會被「混在一起的群體」騙：捷運資料有平日（約 56 千）和週末（約 44 千）兩群，合在一起算，IQR 很寬，週末自然不會被標出來。反過來，如果平日某天只有 44 千，它也躲在週末的範圍裡逃過檢查。解法是分組算圍欄：平日、週末各算一次（3-1 的 `groupby` 加 `transform` 可以做到）。',
+        'NIST 的工程統計手冊把 1.5 倍 IQR 稱為內圍欄、3 倍為外圍欄：超過內圍欄是輕度異常值（mild outlier），超過外圍欄才是極端異常值（extreme outlier）。這比單一門檻更貼近實務：先標出來看，再依原因決定。',
+      ],
+    },
+    mistakes: [
+      { wrong: '`df.drop_duplicates()` 不給 subset 就當作去重完成。', why: '只會刪整列完全一樣的；同一個鍵、值不同的更正資料兩筆都還在，後面加總會重複算。', right: '先想清楚「一筆資料的鍵」是哪幾欄，`drop_duplicates(subset=[鍵], keep="last")`。' },
+      { wrong: '圍欄標出的值一律刪掉。', why: '颱風假、跨年夜是真的；刪了以後平均好看，但模型與報告都在描述一個不存在的世界。', right: '逐一查原因：錯誤改成缺值，真實的保留並標記。' },
+      { wrong: '把平日和週末混在一起算一次 IQR。', why: '兩群混在一起時圍欄很寬，某個平日異常地低也會落在週末的範圍裡，漏掉真正的問題。', right: '依有意義的分組（平日／週末、各門市）分別算圍欄。' },
+    ],
+    practice: [
+      { level: '深入思考', type: 'reveal', q: ['電商的訂單表有 order_id 與 status 欄。同一張訂單會隨狀態變化新增一列：「已下單」→「已付款」→「已出貨」，偶爾會有「已取消」。要算「每天實際成交的訂單數」，你會怎麼去重？只用 `drop_duplicates(subset=["order_id"], keep="last")` 夠嗎？'], answer: ['先確認順序：keep="last" 的「最後」是指表裡的列順序，不是時間順序。如果資料不是依時間排好的，要先 `sort_values("updated_at")` 再去重。', '去重後每張訂單只剩最新狀態。接著要排除「已取消」，因為取消的訂單最後一列是「已取消」，不算成交。', '再想「哪一天」：成交日是下單日、付款日還是出貨日？取最後一列只拿到最新狀態的時間。若成交日以付款為準，應該另外篩出 status == "已付款" 的列取它的時間，再和「最後狀態不是已取消」的訂單交集。去重是在定義「一筆資料是什麼」，不是單純刪列。'] },
+    ],
+    keypoints: [
+      '去重前先定義鍵：整列重複用 `duplicated()`，鍵重複要給 `subset`，並用 `keep` 選留哪一筆。',
+      'IQR 圍欄 = Q1 − 1.5×IQR、Q3 + 1.5×IQR，用排序位置算，不怕少數極端值。',
+      '異常值先查原因：錯誤改成缺值，真實事件保留並標記，群體不同就分組算。',
+    ],
+    sources: ['m2-pd-dup', 'm2-pd31', 'm2-nist-outlier'],
+  },
+});
+</script>

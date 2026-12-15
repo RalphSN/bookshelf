@@ -1,0 +1,520 @@
+<script>
+/* ==========================================================================
+   模組 4：設計資料表
+   ========================================================================== */
+defineTerms({
+  '正規化': { en: 'normalization', def: '把資料拆成幾張表，讓每一件事實只存在一個地方，再用鍵連起來。目的是避免同一件事存很多份、改的時候漏改。', example: '顧客電話只存在 customers 表，訂單只記顧客 id。', lesson: '4-1' },
+  '反正規化': { en: 'denormalization', def: '為了查詢速度或保留歷史，刻意讓某些資料重複存放。要清楚知道是哪幾份、由誰負責同步。', example: '訂單明細存「下單當時的單價」，不跟著商品價格變動。', lesson: '4-1' },
+  'schema': { en: 'schema', def: '資料庫的結構定義：有哪些表、每張表有哪些欄位、型別與約束、索引。不包含資料本身。', example: '`CREATE TABLE members(id INTEGER PRIMARY KEY, name TEXT NOT NULL);`', lesson: '4-1' },
+  '約束': { en: 'constraint', def: '寫在 schema 裡的規則，資料庫在每次寫入時檢查，不符合就拒絕整句。常見的有 NOT NULL、UNIQUE、CHECK、主鍵、外鍵。', example: '`price INTEGER NOT NULL CHECK (price > 0)`', lesson: '4-2' },
+  '唯一約束': { en: 'UNIQUE constraint', def: '規定某個欄位（或幾個欄位的組合）在整張表裡不能重複。NULL 不算重複，可以有很多個。', example: '`email TEXT NOT NULL UNIQUE`', lesson: '4-2' },
+  'CHECK 約束': { en: 'CHECK constraint', def: '寫一個條件，每一列都必須讓它成立（或結果是 NULL）才能寫入。', example: "`CHECK (status IN ('pending', 'paid'))`", lesson: '4-2' },
+  'migration': { en: 'migration', def: '一個有編號的 schema 變更檔，記錄「從版本 N 變到 N+1 要執行哪些 SQL」。依序套用，就能把任何一台資料庫帶到同一個版本。', example: '`002_add_phone.sql`：`ALTER TABLE members ADD COLUMN phone TEXT;`', lesson: '4-3' },
+});
+
+defineSources({
+  'm4-sqlite-createtable': { title: 'SQLite：CREATE TABLE（NOT NULL、UNIQUE、CHECK、DEFAULT）', url: 'https://www.sqlite.org/lang_createtable.html' },
+  'm4-sqlite-fk': { title: 'SQLite：Foreign Key Support（預設關閉、每個連線要開）', url: 'https://www.sqlite.org/foreignkeys.html' },
+  'm4-sqlite-strict': { title: 'SQLite：STRICT Tables（3.37.0 起）', url: 'https://www.sqlite.org/stricttables.html' },
+  'm4-pg-constraints': { title: 'PostgreSQL 文件：Constraints', url: 'https://www.postgresql.org/docs/current/ddl-constraints.html' },
+  'm4-sqlite-alter': { title: 'SQLite：ALTER TABLE（支援的變更與 12 步驟重建法）', url: 'https://www.sqlite.org/lang_altertable.html' },
+  'm4-sqlite-pragma': { title: 'SQLite：PRAGMA user_version', url: 'https://www.sqlite.org/pragma.html#pragma_user_version' },
+  'm4-py-sqlite3': { title: 'Python 文件：sqlite3（executescript 與交易控制）', url: 'https://docs.python.org/3/library/sqlite3.html' },
+  'm4-codd-1970': { title: 'E. F. Codd, A Relational Model of Data for Large Shared Data Banks（1970）', url: 'https://dl.acm.org/doi/10.1145/362384.362685' },
+});
+
+/* 圖用的小工具：方框、箭頭 */
+function m4Box(x, y, w, h, color, title, sub) {
+  const look = color ? `style="fill:var(--${color})" class="stroke-ink"` : 'class="fill-surface stroke-ink"';
+  const ink = color ? ' class="on-color"' : '';
+  const ty = sub ? y + h / 2 - 5 : y + h / 2 + 7;
+  return `<rect x="${x}" y="${y}" width="${w}" height="${h}" ${look} stroke-width="3"/>`
+    + `<text x="${x + w / 2}" y="${ty}" text-anchor="middle" font-size="18" font-weight="900"${ink}>${title}</text>`
+    + (sub ? `<text x="${x + w / 2}" y="${y + h / 2 + 19}" text-anchor="middle" font-size="18"${ink}>${sub}</text>` : '');
+}
+function m4Marker(id) {
+  return `<defs><marker id="${id}" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" class="fill-ink"/></marker></defs>`;
+}
+function m4Line(d, id) { return `<path d="${d}" class="stroke-ink" stroke-width="3" fill="none" marker-end="url(#${id})"/>`; }
+
+const M4_FLAT_SETUP = `CREATE TABLE orders_flat(
+  order_id INTEGER, order_date TEXT,
+  customer TEXT, phone TEXT,
+  product TEXT, price INTEGER, qty INTEGER
+);
+INSERT INTO orders_flat VALUES
+  (1001, '2026-11-02', '阿明', '0912-000-111', '烏龍茶', 120, 2),
+  (1001, '2026-11-02', '阿明', '0912-000-111', '綠茶',   100, 1),
+  (1002, '2026-11-05', '小華', '0922-000-222', '紅茶',    90, 3),
+  (1003, '2026-11-09', '阿明', '0912-000-111', '抹茶',   150, 1),
+  (1004, '2026-11-15', '美玲', '0933-000-333', '烏龍茶', 120, 1),
+  (1005, '2026-11-20', '阿明', '0912-000-111', '紅茶',    90, 2);`;
+
+const M4_NORMAL_SETUP = `CREATE TABLE customers(id INTEGER PRIMARY KEY, name TEXT NOT NULL, phone TEXT);
+CREATE TABLE products(id INTEGER PRIMARY KEY, name TEXT NOT NULL, price INTEGER NOT NULL);
+CREATE TABLE orders(id INTEGER PRIMARY KEY, customer_id INTEGER NOT NULL REFERENCES customers(id), order_date TEXT NOT NULL);
+CREATE TABLE order_items(
+  order_id INTEGER NOT NULL REFERENCES orders(id),
+  product_id INTEGER NOT NULL REFERENCES products(id),
+  qty INTEGER NOT NULL,
+  unit_price INTEGER NOT NULL,          -- 下單當時的單價
+  PRIMARY KEY (order_id, product_id)
+);
+INSERT INTO customers VALUES (1, '阿明', '0912-000-111'), (2, '小華', '0922-000-222'), (3, '美玲', '0933-000-333');
+INSERT INTO products VALUES (1, '烏龍茶', 120), (2, '綠茶', 100), (3, '紅茶', 90), (4, '抹茶', 150);
+INSERT INTO orders VALUES (1001, 1, '2026-11-02'), (1002, 2, '2026-11-05'), (1003, 1, '2026-11-09'), (1004, 3, '2026-11-15'), (1005, 1, '2026-11-20');
+INSERT INTO order_items VALUES (1001, 1, 2, 120), (1001, 2, 1, 100), (1002, 3, 3, 90), (1003, 4, 1, 150), (1004, 1, 1, 120), (1005, 3, 2, 90);`;
+
+const M4_SHOP_SETUP = `CREATE TABLE products(
+  id    INTEGER PRIMARY KEY,
+  sku   TEXT    NOT NULL UNIQUE,
+  name  TEXT    NOT NULL,
+  price INTEGER NOT NULL CHECK (price > 0),
+  stock INTEGER NOT NULL DEFAULT 0
+        CONSTRAINT stock_not_negative CHECK (stock >= 0)
+);
+INSERT INTO products(sku, name, price, stock) VALUES ('TEA-01', '烏龍茶', 120, 10);`;
+
+const M4_MIGRATE_PY = `"""依序套用 migrations/ 裡還沒套用的 .sql 檔；目前版本記在 PRAGMA user_version。
+用法：python migrate.py app.db migrations
+"""
+import re
+import sqlite3
+import sys
+from pathlib import Path
+
+NAME = re.compile(r"^(\\d{3})_[a-z0-9_]+\\.sql$")
+
+
+def pending(folder: Path, current: int) -> list[tuple[int, Path]]:
+    files = []
+    for path in sorted(folder.glob("*.sql")):
+        match = NAME.match(path.name)
+        if not match:
+            raise ValueError(f"檔名要像 001_init.sql：{path.name}")
+        files.append((int(match.group(1)), path))
+    numbers = [number for number, _ in files]
+    if numbers != list(range(1, len(files) + 1)):
+        raise ValueError(f"編號要從 001 開始連續：{numbers}")
+    return [(number, path) for number, path in files if number > current]
+
+
+def migrate(db_path: str, folder: str) -> None:
+    conn = sqlite3.connect(db_path, isolation_level=None)  # 交易由腳本自己寫
+    try:
+        current = conn.execute("PRAGMA user_version").fetchone()[0]
+        for number, path in pending(Path(folder), current):
+            script = path.read_text(encoding="utf-8")
+            try:
+                conn.executescript(
+                    f"BEGIN IMMEDIATE;\\n{script}\\nPRAGMA user_version = {number};\\nCOMMIT;")
+            except sqlite3.Error as error:
+                if conn.in_transaction:
+                    conn.execute("ROLLBACK")
+                raise RuntimeError(f"{path.name} 失敗，已回滾，版本停在 {current}：{error}") from error
+            current = number
+            print(f"套用 {path.name} → 版本 {number}")
+        print(f"資料庫已是最新：版本 {current}")
+    finally:
+        conn.close()
+
+
+if __name__ == "__main__":
+    migrate(sys.argv[1], sys.argv[2])
+`;
+
+const M4_REBUILD_SETUP = `CREATE TABLE products(id INTEGER PRIMARY KEY, name TEXT NOT NULL, price INTEGER);
+INSERT INTO products(name, price) VALUES ('烏龍茶', 120), ('紅茶', 90), ('抹茶', 150);
+PRAGMA user_version = 3;`;
+
+defineLessons({
+  '4-1': {
+    goals: [
+      '從一張大表裡找出「同一件事存了很多份」的欄位',
+      '把它拆成幾張用鍵連起來的表，並說出拆完解決了哪三種異常',
+      '判斷什麼時候重複是對的：歷史快照與刻意的反正規化',
+    ],
+    analogy: {
+      text: ['班上的通訊錄如果是每次聚餐各寫一張「誰來了、電話幾號」，阿明換電話時，你得翻遍每一張聚餐紀錄去改，漏一張就有兩個號碼。', '比較好的做法：通訊錄只有一本，每個人的電話只寫一次；聚餐紀錄只寫「誰來了」。這就是[[正規化]]：一件事只存一次，其他地方用名字（鍵）去查。'],
+      limit: ['人看紀錄時會自己判斷「這兩個阿明是同一個人」；資料庫不會。拆表的前提是每個人有一個穩定、不重複的鍵（主鍵，見 2-1），光用姓名當鍵，同名同姓就會出錯。'],
+    },
+    model: {
+      svg: `<svg viewBox="0 0 560 310" role="img" aria-label="正規化：一張什麼都放的大表，包含訂單編號、日期、顧客姓名、顧客電話、商品名稱、商品單價、數量；拆成四張表：customers 放姓名與電話，products 放名稱與單價，orders 放日期與顧客 id，order_items 放商品與數量">
+        ${m4Marker('m4a1')}
+        <rect x="10" y="20" width="190" height="280" class="fill-surface stroke-ink" stroke-width="3"/>
+        <rect x="10" y="20" width="190" height="44" style="fill:var(--m7)" class="stroke-ink" stroke-width="3"/>
+        <text x="105" y="49" text-anchor="middle" font-size="18" font-weight="900" class="on-color">一張大表</text>
+        ${['訂單編號', '日期', '顧客姓名', '顧客電話', '商品名稱', '商品單價', '數量'].map((t, i) => `<text x="30" y="${94 + i * 30}" font-size="18">${t}</text>`).join('')}
+        ${m4Box(300, 20, 250, 56, 'm1', 'customers', '姓名、電話')}
+        ${m4Box(300, 92, 250, 56, 'm2', 'products', '名稱、單價')}
+        ${m4Box(300, 164, 250, 56, 'm3', 'orders', '日期、顧客 id')}
+        ${m4Box(300, 236, 250, 56, 'm6', 'order_items', '訂單、商品、數量')}
+        ${m4Line('M200 160 L298 48', 'm4a1')}${m4Line('M200 160 L298 120', 'm4a1')}
+        ${m4Line('M200 160 L298 192', 'm4a1')}${m4Line('M200 160 L298 264', 'm4a1')}
+      </svg>`,
+      caption: '左邊每列都重複顧客與商品的資料；右邊每件事只出現在一張表，用 id 連起來。',
+    },
+    define: [
+      { term: '正規化', en: 'normalization', def: '把資料拆成幾張表，讓每件事實只存一次。', example: '電話只存在 customers。' },
+      { term: 'schema', en: 'schema', def: '資料庫的結構定義：表、欄位、型別、約束。', example: '`CREATE TABLE …`' },
+    ],
+    examples: {
+      blocks: [
+        { type: 'heading', id: 'flat', text: '完整範例：一張大表會出什麼事' },
+        '情境：茶飲店一開始用一張表記所有訂單，跟 Excel 一樣直覺。每一列是一張訂單裡的一項商品，所以同一張訂單有兩項商品，就有兩列，顧客姓名電話也跟著寫兩次。阿明買了三次，電話就出現四次。',
+        '這種表在一開始完全沒問題：資料少、只有一個人在填、看一眼就懂。很多小店、社團、公司部門的資料都是從這樣一張試算表開始的，等到要匯進資料庫時，第一件事就是決定怎麼拆。問題出在資料變多、開始有人「修改」的時候。',
+        '下面模擬一個很常見的場景：阿明打電話來說換了手機號碼，客服打開他最近一張訂單，把電話改掉，就以為處理完了。',
+        { type: 'widget', name: 'sqlrun', props: {
+          title: '只改了最新一張訂單的電話',
+          setup: M4_FLAT_SETUP,
+          query: `UPDATE orders_flat SET phone = '0955-000-999'
+WHERE order_id = 1005;   -- 客服只改了眼前這張
+
+SELECT DISTINCT customer, phone
+FROM orders_flat WHERE customer = '阿明';`,
+          note: '預期：阿明出現兩個電話，0912-000-111 與 0955-000-999。哪個才是對的？資料庫已經回答不了。',
+        } },
+        '下個月寄會員通知時，程式用 `SELECT DISTINCT` 抓電話，阿明會收到兩封簡訊，其中一封寄到已經停用的舊號碼。沒有人做錯什麼，是表的結構允許同一件事有兩個答案。',
+        '這叫「更新異常」。大表還有兩種異常：想先登記一位還沒下單的新顧客，卻沒有地方放（新增異常）；美玲唯一的那張訂單被取消刪除，她的電話也跟著消失（刪除異常）。',
+        { type: 'svg', svg: `<svg viewBox="0 0 560 200" role="img" aria-label="一張大表的三種異常：更新異常，改電話要改很多列，漏改就不一致；新增異常，沒下單的顧客放不進去；刪除異常，刪掉唯一的訂單，顧客資料也跟著消失">
+          ${m4Box(10, 10, 170, 180, 'm7', '更新異常', '')}
+          <text x="95" y="120" text-anchor="middle" font-size="18" class="on-color">改一個電話</text>
+          <text x="95" y="148" text-anchor="middle" font-size="18" class="on-color">要改很多列</text>
+          ${m4Box(195, 10, 170, 180, 'm1', '新增異常', '')}
+          <text x="280" y="120" text-anchor="middle" font-size="18" class="on-color">沒下單的顧客</text>
+          <text x="280" y="148" text-anchor="middle" font-size="18" class="on-color">放不進去</text>
+          ${m4Box(380, 10, 170, 180, 'm0', '刪除異常', '')}
+          <text x="465" y="120" text-anchor="middle" font-size="18" class="on-color">刪掉訂單</text>
+          <text x="465" y="148" text-anchor="middle" font-size="18" class="on-color">顧客也不見</text>
+        </svg>`, caption: '三種異常的原因都一樣：兩件不同的事（顧客、訂單）被綁在同一列。' },
+        { type: 'heading', id: 'split', text: '拆表：每件事一張表' },
+        '拆的方法是問：「這個欄位描述的是什麼東西？」電話描述顧客，放 customers；單價描述商品，放 products；日期描述訂單，放 orders；數量描述「某張訂單裡的某個商品」，放 order_items。各表用[[主鍵]]識別，用[[外鍵]]互相指向。',
+        { type: 'widget', name: 'sqlrun', props: {
+          title: '拆表之後：電話只改一個地方',
+          setup: M4_NORMAL_SETUP,
+          query: `UPDATE customers SET phone = '0955-000-999' WHERE id = 1;
+
+SELECT o.id AS 訂單, o.order_date AS 日期, c.name AS 顧客, c.phone AS 電話
+FROM orders AS o
+JOIN customers AS c ON c.id = o.customer_id
+ORDER BY o.id;`,
+          note: '預期：5 張訂單；1001、1003、1005 三張都顯示阿明的新電話 0955-000-999。查詢時用 JOIN 接回來（2-2），寫入時只動一列。',
+        } },
+        { type: 'table', head: ['規則（簡化版）', '白話', '違反的例子'], rows: [
+          ['第一正規化（1NF）', '一格只放一個值', '「商品」欄寫成「烏龍茶, 綠茶」'],
+          ['第二正規化（2NF）', '每個欄位都要靠「整個」主鍵決定', 'order_items 的主鍵是（訂單, 商品），卻放了只跟訂單有關的「日期」'],
+          ['第三正規化（3NF）', '欄位不能靠「另一個非鍵欄位」決定', 'orders 放了「顧客電話」：它由顧客 id 決定，不是由訂單決定'],
+        ], caption: '實務上做到第三正規化就夠用；口訣是「每個欄位描述的是這張表的鍵，整個鍵，只有這個鍵」。' },
+        { type: 'heading', id: 'steps', text: '拆表的四個步驟' },
+        { type: 'list', ordered: true, items: [
+          '列出畫面或報表上出現的所有欄位，先不管放哪。',
+          '圈出「東西」：會被單獨新增、修改、查詢的名詞，例如顧客、商品、訂單。',
+          '每個欄位問一次「它描述哪個東西」，放進那張表；描述「兩個東西之間關係」的欄位（數量、報名日期），另開一張關聯表。',
+          '每張表選一個主鍵，用外鍵把表連起來，再用上面的三條規則檢查一遍。',
+        ] },
+        { type: 'table', head: ['情境', '東西（各一張表）', '關聯表'], rows: [
+          ['門市訂單', '顧客、商品、訂單', '訂單明細（訂單 × 商品，帶數量與當時單價）'],
+          ['公司請假', '員工、部門、假別', '請假紀錄（員工 × 假別，帶日期與時數）'],
+          ['讀書會', '成員、書、場次', '出席（成員 × 場次）'],
+        ], caption: '關聯表的主鍵通常是兩個外鍵的組合，或另外給一個 id。' },
+        '判斷是不是「東西」有個簡單的測試：它能不能在沒有其他資料的情況下單獨存在。還沒下單的顧客可以存在，所以顧客是東西；沒有訂單的「數量」沒有意義，所以數量屬於關聯表。',
+        { type: 'heading', id: 'view', text: '拆完之後，報表怎麼辦' },
+        '習慣看大表的同事會抱怨：「現在要 JOIN 四張表才看得到一張訂單。」解法是建一個檢視（view）：把 JOIN 寫成一個有名字的查詢，用起來就像一張表，但資料仍然只存一份。',
+        { type: 'widget', name: 'sqlrun', props: {
+          title: '用 view 把大表的樣子接回來',
+          setup: M4_NORMAL_SETUP,
+          query: `CREATE VIEW order_lines AS
+SELECT o.id AS order_id, o.order_date, c.name AS customer, c.phone,
+       p.name AS product, oi.unit_price, oi.qty
+FROM order_items AS oi
+JOIN orders    AS o ON o.id = oi.order_id
+JOIN customers AS c ON c.id = o.customer_id
+JOIN products  AS p ON p.id = oi.product_id;
+
+SELECT customer, SUM(unit_price * qty) AS 消費總額
+FROM order_lines GROUP BY customer ORDER BY 消費總額 DESC;`,
+          rows: 12,
+          note: '預期：阿明 670、小華 270、美玲 120。改成 `SELECT * FROM order_lines;` 就是原本那張大表的樣子，但電話只存在 customers 一個地方。',
+        } },
+        { type: 'heading', id: 'keys', text: '用什麼當鍵：姓名、電話，還是 id' },
+        '拆表之後，每張表都需要一個鍵讓別的表指向它。直覺會想用「本來就有的資料」當鍵，例如顧客的手機號碼，這叫自然鍵；另一種是資料庫自己編的流水號 id，叫代理鍵。',
+        { type: 'table', head: ['', '自然鍵（手機、email、身分證號）', '代理鍵（自動編號 id）'], rows: [
+          ['會不會變', '會：換手機、改 email', '不會：一輩子同一個號碼'],
+          ['會不會重複或缺少', '可能：家人共用電話、沒填 email', '不會'],
+          ['被別的表引用時', '值一變，所有引用都要跟著改', '引用永遠有效'],
+          ['適合', '當成「唯一約束」防止重複註冊（4-2）', '當成主鍵，給外鍵指向'],
+        ], caption: '常見做法：主鍵用代理鍵 id，自然鍵另外加唯一約束；兩種用途分開。' },
+        '寫入一律寫進正規化的表，讀取可以透過 view。這樣兼顧兩邊：資料只有一份，報表的人也不用每次重寫 JOIN（GROUP BY 見 1-2、JOIN 見 2-2）。',
+        { type: 'heading', id: 'deep', text: '深入：什麼時候重複是對的' },
+        '`order_items` 裡有一欄 `unit_price`，看起來和 products 的 `price` 重複。其實不是：它記的是「下單那一刻的價格」，是一個歷史事實。紅茶明天漲價，上個月的訂單金額不應該跟著變。判斷方法：兩個值「應該永遠相同」才是重複；「當時相同、之後可以不同」是快照。',
+        '[[反正規化]]是刻意的重複，例如在 orders 存一個 `total` 欄位，省得每次都加總明細。代價是要確保它和明細同步：修改明細和更新 total 必須在同一個交易裡（3-2）。資料量小時先不要做，等 5-3 那種「真的慢了」再考慮。',
+        '正規化的理論來自 E. F. Codd 在 1970 年提出的關聯式模型。規則有更高的階段（BCNF、4NF、5NF），日常設計很少需要；比較常見的實務問題是反過來：一開始拆得太細，查一個畫面要 JOIN 八張表。拆到「每件事一個地方」就停。',
+        '還有一種情況不適合硬拆：每一列的欄位都不一樣的資料，例如不同商品類別各有各的規格（茶葉有產地、杯子有容量）。為每種規格開一欄會出現大量 NULL，為每種類別開一張表又太多；這時可以把規格放進一個 JSON 欄位，常用來篩選的少數欄位才獨立出來（JSON 欄位見 7-2）。',
+      ],
+    },
+    mistakes: [
+      { wrong: '照 Excel 的習慣，一張表放所有欄位，顧客與商品資料在每一列重複。', why: '改資料要改很多列，漏改就出現兩個版本；也會遇到新增、刪除異常。', right: '問「這個欄位描述什麼東西」，每種東西一張表，用主鍵外鍵連起來。' },
+      { wrong: '把多個值塞進一格，例如「標籤：甜, 冰, 大杯」。', why: '查「有冰的訂單」只能用 LIKE 比對字串，容易誤判，也不能加約束。', right: '另開一張表，一個值一列：`order_tags(order_id, tag)`。' },
+      { wrong: '為了「正規化」，把訂單明細的單價改成每次從 products 查。', why: '商品漲價後，舊訂單的金額也跟著變，帳就對不起來。', right: '下單當時的價格是歷史事實，存在明細裡是正確的快照，不是重複。' },
+    ],
+    practice: [
+      { level: '深入思考', type: 'reveal', q: ['課程報名系統有一張表：`報名(學員姓名, 學員 email, 課程名稱, 講師, 上課教室, 報名日期)`。同一門課每學期可能由不同講師開在不同教室。請拆表，並說明每張表的主鍵。'], answer: ['先找「東西」：學員、課程、開課（某學期的某門課）、報名。講師與教室描述的是「開課」，不是「課程」，因為每學期可能不同。', '拆成：students(id, name, email UNIQUE)、courses(id, name)、sessions(id, course_id, term, instructor, room)、enrollments(student_id, session_id, enrolled_at，主鍵是 student_id 加 session_id)。', '常見的錯誤是把講師放進 courses：第二學期換講師時，要嘛改掉舊學期的紀錄，要嘛複製出第二門同名課程，兩種都會讓報表錯。講師如果還有電話等資料，再拆一張 instructors 表。'] },
+    ],
+    keypoints: [
+      '正規化：每件事實只存一次，其他地方用鍵指向它。',
+      '一張大表會有更新、新增、刪除三種異常，原因是不同的東西綁在同一列。',
+      '歷史快照（下單時的價格）不是重複；反正規化要刻意、要負責同步。',
+    ],
+    sources: ['m4-codd-1970', 'm4-sqlite-createtable'],
+  },
+
+  '4-2': {
+    goals: [
+      '用 NOT NULL、UNIQUE、CHECK、DEFAULT 把規則寫進 schema',
+      '在 SQLite 裡打開外鍵檢查，並用 STRICT 表擋掉型別錯誤',
+      '說出為什麼程式裡驗證過，資料庫還要有約束',
+    ],
+    analogy: {
+      text: ['大樓門口的警衛不管你是誰帶進來的、走哪個入口，每個人都要刷卡。各樓層櫃台也會檢查，但總有人走樓梯、走貨梯。', '[[約束]]就是資料庫門口的警衛：網頁表單、匯入腳本、手動下的 SQL，每一筆寫入都要通過它。'],
+      limit: ['警衛可以通融、可以問清楚再放行；約束不會。條件不成立就整句拒絕，連錯誤訊息都只寫違反了哪一條，不會告訴使用者該怎麼改，友善的提示還是要在表單和程式裡做。'],
+    },
+    model: {
+      svg: `<svg viewBox="0 0 560 230" role="img" aria-label="一筆資料寫進表之前要通過的關卡：型別（STRICT 表）、NOT NULL、CHECK、UNIQUE、外鍵，全部通過才寫入；任何一關不通過，整句被拒絕">
+        ${m4Marker('m4a2')}
+        ${m4Box(10, 20, 120, 76, 'm2', '新資料', '')}
+        ${m4Box(150, 20, 120, 76, '', '型別', 'STRICT 表')}
+        ${m4Box(290, 20, 120, 76, '', 'NOT NULL', '不能空')}
+        ${m4Box(430, 20, 120, 76, '', 'CHECK', '條件成立')}
+        ${m4Box(430, 140, 120, 76, '', 'UNIQUE', '不能重複')}
+        ${m4Box(290, 140, 120, 76, '', '外鍵', '指向存在')}
+        ${m4Box(150, 140, 120, 76, 'm3', '寫進表', '✓')}
+        ${m4Line('M130 58 H148', 'm4a2')}${m4Line('M270 58 H288', 'm4a2')}${m4Line('M410 58 H428', 'm4a2')}
+        ${m4Line('M490 96 V138', 'm4a2')}${m4Line('M430 178 H412', 'm4a2')}${m4Line('M290 178 H272', 'm4a2')}
+      </svg>`,
+      caption: '任何一關失敗，整句 SQL 被拒絕；在交易裡的話，程式可以接著回滾（3-2）。',
+    },
+    define: [
+      { term: '約束', en: 'constraint', def: '寫在 schema 裡、每次寫入都檢查的規則。', example: '`NOT NULL`' },
+      { term: '唯一約束', en: 'UNIQUE constraint', def: '欄位值在整張表不能重複。', example: '`email TEXT UNIQUE`' },
+      { term: 'CHECK 約束', en: 'CHECK constraint', def: '每一列都必須滿足的條件。', example: '`CHECK (price > 0)`' },
+    ],
+    examples: {
+      blocks: [
+        { type: 'heading', id: 'kinds', text: '五種約束，一張表寫完' },
+        { type: 'code', lang: 'sql', title: '把規則寫進 schema', code: M4_SHOP_SETUP.split('\nINSERT')[0] },
+        { type: 'table', head: ['約束', '擋下什麼', '錯誤訊息（SQLite）'], rows: [
+          ['`NOT NULL`', '沒給值或給 NULL', '`NOT NULL constraint failed: products.name`'],
+          ['`UNIQUE`', '和現有的列重複', '`UNIQUE constraint failed: products.sku`'],
+          ['`CHECK (price > 0)`', '條件不成立', '`CHECK constraint failed: price > 0`'],
+          ['`CONSTRAINT 名稱 CHECK (…)`', '同上，訊息顯示名稱', '`CHECK constraint failed: stock_not_negative`'],
+          ['`DEFAULT 0`', '不擋，沒給值時自動補上', '—'],
+        ], caption: '替 CHECK 取名字，錯誤訊息一看就知道是哪條規則，日誌也好搜尋。' },
+        { type: 'widget', name: 'sqlrun', props: {
+          title: '試著寫入壞資料',
+          setup: M4_SHOP_SETUP,
+          query: `INSERT INTO products(sku, name, price)
+VALUES ('TEA-02', '紅茶', 0);`,
+          note: '預期錯誤：`CHECK constraint failed: price > 0`。把 0 改成 90 再執行就會成功；再把 sku 改回 `TEA-01`、或把 stock 設成 -1、或拿掉 name 試試看，對照上面的表。',
+        } },
+        { type: 'heading', id: 'fk', text: 'SQLite 的兩個預設要記得改' },
+        '第一個：SQLite 為了相容舊程式，[[外鍵]]檢查預設是關的，而且每個連線都要自己打開。沒打開時，`REFERENCES` 只是裝飾，指向不存在的顧客也照樣寫得進去。',
+        { type: 'widget', name: 'sqlrun', props: {
+          title: '外鍵沒開：訂單指向不存在的顧客',
+          setup: `CREATE TABLE customers(id INTEGER PRIMARY KEY, name TEXT NOT NULL);
+CREATE TABLE orders(
+  id INTEGER PRIMARY KEY,
+  customer_id INTEGER NOT NULL REFERENCES customers(id)
+);
+INSERT INTO customers VALUES (1, '阿明'), (2, '小華');`,
+          query: `INSERT INTO orders(customer_id) VALUES (99);
+SELECT * FROM orders;`,
+          note: '預期：成功寫入，查到 customer_id 是 99 的訂單。在第一行前面加上 `PRAGMA foreign_keys = ON;` 再執行，會變成 `FOREIGN KEY constraint failed`。',
+        } },
+        '第二個：一般的表只有「型別親和性」（見 1-4），INTEGER 欄位塞進文字 `\'一百\'` 也會照收。SQLite 3.37.0 起可以在表定義最後加 `STRICT`，型別不符就拒絕；能無損轉換的值（例如文字 `\'100\'`）會轉成整數存進去。',
+        { type: 'code', lang: 'sql', title: 'STRICT 表', code: `CREATE TABLE prices(sku TEXT NOT NULL, price INTEGER NOT NULL) STRICT;
+INSERT INTO prices VALUES ('TEA-01', '一百');
+-- Error: cannot store TEXT value in INTEGER column prices.price
+INSERT INTO prices VALUES ('TEA-01', '100');   -- 成功，存成整數 100` },
+        { type: 'heading', id: 'layers', text: '程式驗證過了，為什麼還要約束' },
+        { type: 'svg', svg: `<svg viewBox="0 0 560 300" role="img" aria-label="三種寫入資料的路徑：網頁使用者經過表單檢查與程式檢查再到資料庫；匯入腳本只經過程式檢查；手動 SQL 直接到資料庫。三條路都會經過資料庫約束">
+          ${m4Marker('m4a3')}
+          ${m4Box(10, 30, 110, 66, 'm2', '網頁使用者', '')}
+          ${m4Box(150, 30, 110, 66, '', '表單檢查', '')}
+          ${m4Box(290, 30, 110, 66, '', '程式檢查', '')}
+          ${m4Box(10, 120, 110, 66, 'm2', '匯入腳本', '')}
+          ${m4Box(290, 120, 110, 66, '', '程式檢查', '')}
+          ${m4Box(10, 210, 110, 66, 'm2', '手動 SQL', '')}
+          ${m4Box(430, 30, 120, 246, 'm3', '資料庫約束', '每筆都要過')}
+          ${m4Line('M120 63 H148', 'm4a3')}${m4Line('M260 63 H288', 'm4a3')}${m4Line('M400 63 H428', 'm4a3')}
+          ${m4Line('M120 153 H288', 'm4a3')}${m4Line('M400 153 H428', 'm4a3')}
+          ${m4Line('M120 243 H428', 'm4a3')}
+        </svg>`, caption: '表單和程式的檢查只保護走那條路的資料；約束保護整張表。' },
+        '這張圖也是職場上常見的情況：資料庫交給你維護時，前一個人寫的程式驗證規則你不一定看得到，但 schema 上的約束一眼就能讀出「這張表承諾了什麼」。約束本身就是文件。',
+        '除了「有人繞路」，還有一個時間差的問題。程式先查「這個 email 有沒有人用」，沒有才新增；兩個人在同一秒註冊同一個 email，兩邊都查到「沒有」，就會寫進兩筆。[[唯一約束]]在寫入的那一刻檢查，第二筆一定被擋下，程式只要接住錯誤、回應「這個 email 已註冊」。',
+        { type: 'code', lang: 'python', title: 'signup.py：把約束錯誤翻成給人看的訊息', code: `import sqlite3
+
+conn = sqlite3.connect(":memory:")
+conn.execute("CREATE TABLE members(id INTEGER PRIMARY KEY, email TEXT NOT NULL UNIQUE, name TEXT NOT NULL)")
+
+
+def sign_up(email: str, name: str) -> str:
+    try:
+        with conn:
+            conn.execute("INSERT INTO members(email, name) VALUES (?, ?)", (email, name))
+    except sqlite3.IntegrityError as error:
+        if "UNIQUE constraint failed: members.email" in str(error):
+            return f"{email} 已經註冊過，請直接登入"
+        raise  # 其他違反約束的情況是程式的錯，往上拋
+    return f"歡迎，{name}"
+
+
+print(sign_up("ming@example.com", "阿明"))      # 歡迎，阿明
+print(sign_up("ming@example.com", "王阿明"))    # ming@example.com 已經註冊過，請直接登入` },
+        '只接住「預期會發生」的那一種違反（email 重複），其他的照樣丟出去。NOT NULL 或 CHECK 失敗通常代表程式本身有錯，應該讓它在日誌裡被看到，而不是默默吞掉。',
+        '`DEFAULT` 也可以用來記錄時間：`created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP` 會在新增時自動填入 UTC 時間，格式是 `2026-12-04 08:48:40`。程式不用記得填，也不會因為各台電腦時區不同而亂掉。',
+        { type: 'heading', id: 'deep', text: '深入：約束的邊界' },
+        '[[CHECK 約束]]的條件結果是 NULL 時算通過。`CHECK (price > 0)` 擋不住 NULL，要擋就再加 `NOT NULL`。同樣地，UNIQUE 欄位可以有很多個 NULL，因為 NULL 不等於任何值（1-3 的三值邏輯）。',
+        'CHECK 只能看同一列的欄位，不能查別的表；「庫存不能小於所有未出貨訂單的數量」這類跨表規則，要靠交易裡的程式邏輯或觸發器（trigger）。另外，SQLite 不能用 ALTER TABLE 替現有的表加上 CHECK 或 UNIQUE，要用下一課的重建表做法，所以一開始就把約束寫好最省事。',
+        { type: 'table', head: ['', 'SQLite', 'PostgreSQL'], rows: [
+          ['外鍵檢查', '預設關，每個連線 `PRAGMA foreign_keys = ON`', '永遠開啟'],
+          ['型別檢查', '預設寬鬆；`STRICT` 表才嚴格', '嚴格'],
+          ['事後加約束', '要重建表', '`ALTER TABLE … ADD CONSTRAINT`'],
+        ] },
+      ],
+    },
+    mistakes: [
+      { wrong: '以為寫了 `REFERENCES` 就有外鍵保護。', why: 'SQLite 的外鍵檢查預設關閉，而且只對下了 PRAGMA 的那個連線有效。', right: '程式每次開連線後先執行 `PRAGMA foreign_keys = ON;`，並用 `PRAGMA foreign_keys;` 確認回傳 1。' },
+      { wrong: '只寫 `CHECK (price > 0)`，以為價格一定有值。', why: 'CHECK 的結果是 NULL 時算通過，所以 NULL 價格寫得進去。', right: '寫成 `price INTEGER NOT NULL CHECK (price > 0)`。' },
+      { wrong: '「先查有沒有重複，沒有才新增」當作唯一性的保證。', why: '兩個請求同時查，都看到「沒有」，就會各新增一筆。', right: '在欄位上加 `UNIQUE`，讓資料庫在寫入時檢查；程式接住錯誤後回應使用者。' },
+    ],
+    practice: [
+      { level: '深入思考', type: 'reveal', q: ['訂單表有 `status`（pending、paid、shipped、cancelled）與 `paid_at`（付款時間）。請寫出 CHECK 約束，讓「已付款或已出貨的訂單一定有 paid_at，待付款的一定沒有」。cancelled 要怎麼處理？'], answer: ["先限制狀態值：`CHECK (status IN ('pending', 'paid', 'shipped', 'cancelled'))`。", "再寫狀態和欄位的關係：`CHECK ((status IN ('paid', 'shipped')) = (paid_at IS NOT NULL) OR status = 'cancelled')`。左右兩邊都是真假值，相等代表「已付款類」和「有付款時間」同時成立或同時不成立。", 'cancelled 要看業務：付款後取消（要退款）會有 paid_at，未付款取消則沒有，所以讓它兩種都允許。更精確的做法是多一個 `refunded_at` 欄位，再寫一條規則描述退款。注意 paid_at 是 NULL 時 `paid_at IS NOT NULL` 的結果是 0 而不是 NULL，這條 CHECK 才能正確擋下。'] },
+    ],
+    keypoints: [
+      '約束把規則寫進 schema：NOT NULL、UNIQUE、CHECK、外鍵，每筆寫入都檢查。',
+      'SQLite 要自己開外鍵（每個連線），要嚴格型別就用 STRICT 表。',
+      '程式驗證給使用者友善的提示；約束是所有寫入路徑最後一道、不會有時間差的保證。',
+    ],
+    sources: ['m4-sqlite-createtable', 'm4-sqlite-fk', 'm4-sqlite-strict', 'm4-pg-constraints'],
+  },
+
+  '4-3': {
+    goals: [
+      '把每次 schema 變更寫成有編號的 migration 檔，用 user_version 記錄版本',
+      '寫出在交易裡依序套用 migration 的腳本，並處理失敗',
+      '照「migration 跟程式碼一起 commit、部署先備份再 migrate」的流程上線',
+    ],
+    analogy: {
+      text: ['裝修房子時，工班不會只說「把房子改成新的樣子」，而是一張張施工單：第 1 張拆牆、第 2 張拉電線、第 3 張貼磁磚。照順序做，任何一間同樣格局的房子都能改成一樣的結果。', '[[migration]] 就是資料庫的施工單。資料庫自己記得「做到第幾張」，下次只做還沒做的。'],
+      limit: ['施工單做錯了可以重做一面牆；資料庫的 migration 一旦在正式機執行過，就要當成歷史，不能回頭改內容。要修正，只能再開一張新的施工單。'],
+    },
+    model: {
+      svg: `<svg viewBox="0 0 560 230" role="img" aria-label="migration 的版本階梯：空資料庫版本 0，套用 001 變版本 1，套用 002 變版本 2，套用 003 變版本 3。開發機已在版本 3，正式機停在版本 1，部署時只需要補跑 002 和 003">
+        ${m4Marker('m4a4')}
+        ${m4Box(10, 40, 95, 70, '', 'v0', '空的')}
+        ${m4Box(155, 40, 95, 70, 'm2', 'v1', '')}
+        ${m4Box(300, 40, 95, 70, 'm2', 'v2', '')}
+        ${m4Box(445, 40, 105, 70, 'm3', 'v3', '')}
+        ${m4Line('M105 75 H153', 'm4a4')}${m4Line('M250 75 H298', 'm4a4')}${m4Line('M395 75 H443', 'm4a4')}
+        <text x="130" y="30" text-anchor="middle" font-size="18" class="mono">001</text>
+        <text x="275" y="30" text-anchor="middle" font-size="18" class="mono">002</text>
+        <text x="420" y="30" text-anchor="middle" font-size="18" class="mono">003</text>
+        ${m4Box(400, 150, 150, 66, 'm6', '開發機', '在 v3')}
+        ${m4Box(110, 150, 150, 66, 'm7', '正式機', '在 v1')}
+        ${m4Line('M475 150 V112', 'm4a4')}${m4Line('M202 150 V112', 'm4a4')}
+        <text x="330" y="190" text-anchor="middle" font-size="18">補跑 002、003</text>
+      </svg>`,
+      caption: '每台資料庫只記一個數字：做到第幾號。migrate 就是「從下一號開始，一路做到最新」。',
+    },
+    define: [
+      { term: 'migration', en: 'migration', def: '有編號的 schema 變更檔，依序套用。', example: '`002_add_phone.sql`' },
+    ],
+    examples: {
+      blocks: [
+        { type: 'heading', id: 'why', text: '為什麼不直接在資料庫裡改' },
+        '在自己電腦上用 DB Browser 加一個欄位很快，但正式機、同事的電腦、測試環境都不知道你改了什麼。三個月後沒有人說得出「正式機的表為什麼長這樣」。migration 把每次變更變成檔案，放進 Git，和程式碼一起被審查、一起部署。',
+        { type: 'code', lang: 'text', title: '專案裡的 migrations 資料夾', code: `migrations/
+├── 001_init.sql            CREATE TABLE members(id, name, email UNIQUE)
+├── 002_add_phone.sql       ALTER TABLE members ADD COLUMN phone TEXT;
+└── 003_create_orders.sql   CREATE TABLE orders(…, status … CHECK …)` },
+        '版本記在哪裡？SQLite 的檔案開頭有一個給應用程式用的整數 `PRAGMA user_version`，新資料庫是 0。每套用一個 migration，就把它設成那個編號。其他資料庫或工具通常改用一張 `schema_migrations` 表，記錄套用過哪些檔案。',
+        { type: 'heading', id: 'runner', text: '完整範例：自己寫一支 migrate' },
+        { type: 'code', lang: 'python', title: 'migrate.py', code: M4_MIGRATE_PY },
+        { type: 'code', lang: 'text', title: '執行結果：新資料庫、再跑一次、第 4 號寫錯', code: `$ python3 migrate.py app.db migrations
+套用 001_init.sql → 版本 1
+套用 002_add_phone.sql → 版本 2
+套用 003_create_orders.sql → 版本 3
+資料庫已是最新：版本 3
+$ python3 migrate.py app.db migrations
+資料庫已是最新：版本 3
+$ python3 migrate.py app.db migrations     # 新增了有錯的 004
+RuntimeError: 004_bad.sql 失敗，已回滾，版本停在 3：no such table: memberz` },
+        '三個重點。每個 migration 和版本號的更新包在同一個交易裡，所以不會出現「欄位加了、版本沒記」。失敗就回滾並停下，不會跳過繼續做。檔名編號要連續，少一號或重複就拒絕執行，這通常代表兩個分支撞號了（下一節）。',
+        { type: 'heading', id: 'rebuild', text: 'SQLite 的 ALTER TABLE 做不到時：重建表' },
+        'SQLite 的 `ALTER TABLE` 只能改表名、改欄名、加欄位、刪欄位，以及 3.53.0（2026-04）起新增的設定或取消 NOT NULL。替現有的表加 CHECK、改型別，要用官方的重建做法：建新表、搬資料、刪舊表、改名，全部在一個交易裡。',
+        { type: 'widget', name: 'sqlrun', props: {
+          title: '替 products.price 補上 NOT NULL 與 CHECK（重建表）',
+          setup: M4_REBUILD_SETUP,
+          query: `BEGIN;
+CREATE TABLE products_new(
+  id INTEGER PRIMARY KEY,
+  name TEXT NOT NULL,
+  price INTEGER NOT NULL CHECK (price > 0)
+);
+INSERT INTO products_new(id, name, price)
+  SELECT id, name, price FROM products;
+DROP TABLE products;
+ALTER TABLE products_new RENAME TO products;
+PRAGMA user_version = 4;
+COMMIT;
+
+PRAGMA user_version;
+SELECT * FROM products;`,
+          rows: 16,
+          note: '預期：版本 4，三個商品都在。在 `BEGIN;` 下一行加上 `INSERT INTO products(name, price) VALUES (\'壞資料\', 0);` 再執行，搬資料那一步會出現 `CHECK constraint failed`：舊資料不符合新規則，要先清理，再做 migration。',
+        } },
+        { type: 'svg', svg: `<svg viewBox="0 0 560 230" role="img" aria-label="不停機改欄位名稱的三次部署：第一次擴充，加新欄位並讓程式同時寫新舊兩欄；第二次搬資料，把舊欄的值補進新欄，程式改成讀新欄；第三次收縮，確認沒有人用舊欄後刪掉它">
+          ${m4Marker('m4a5')}
+          ${m4Box(10, 20, 160, 110, 'm2', '① 擴充', '加新欄')}
+          ${m4Box(200, 20, 160, 110, 'm6', '② 搬資料', '補進新欄')}
+          ${m4Box(390, 20, 160, 110, 'm3', '③ 收縮', '刪舊欄')}
+          ${m4Line('M170 75 H198', 'm4a5')}${m4Line('M360 75 H388', 'm4a5')}
+          <text x="90" y="166" text-anchor="middle" font-size="18">程式寫兩欄</text>
+          <text x="280" y="166" text-anchor="middle" font-size="18">程式讀新欄</text>
+          <text x="470" y="166" text-anchor="middle" font-size="18">只剩新欄</text>
+          <text x="280" y="210" text-anchor="middle" font-size="18" font-weight="900">每一步都是一次部署，隨時可以停</text>
+        </svg>`, caption: '擴充再收縮（expand and contract）：每一步新舊程式都能正常運作，不需要「同一秒換掉程式和 schema」。' },
+        { type: 'heading', id: 'git', text: '和 Git 與部署接起來' },
+        'migration 的價值在「每台機器都照同一份檔案走」，所以它必須進版本控制。下面的動畫走一次完整流程：在開發機寫好、commit、部署到正式機。',
+        { type: 'widget', name: 'm4mig', props: {} },
+        { type: 'table', head: ['規則', '為什麼'], rows: [
+          ['migration 和用到新欄位的程式碼放在同一個 commit', '任何人拉下這個 commit，程式和 schema 都對得上；要回退也是一起回退'],
+          ['已經在正式機執行過的 migration 不再修改', '正式機不會重跑它；改了內容，開發機和正式機就從此不一樣'],
+          ['部署順序：備份 → migrate → 啟動新程式', 'migrate 失敗時，舊程式仍在跑、備份也在，可以安全停下來處理'],
+          ['schema 只透過 migration 改，不在正式機手動改', '手動改的東西沒有檔案，下一台機器重建時就消失'],
+          ['在空資料庫從 001 跑到最新，當成自動測試', '確保新同事或新環境能從零建出一樣的資料庫'],
+        ] },
+        '兩個人在不同分支各寫了一個 `004_…`，合併後就撞號，上面的 migrate 腳本會直接拒絕執行。處理方式是把還沒部署的那個改成 005；這也是有些工具改用時間戳記當編號的原因。分支、合併與衝突怎麼處理，之後的《Git 與 GitHub》一書會完整介紹。',
+        { type: 'heading', id: 'deep', text: '深入：回退、工具與鎖' },
+        '很多工具讓每個 migration 附一個「down」（反向操作），出事時往回退。實務上 down 很少被真的測試過，而且刪欄位的反向操作救不回資料。比較可靠的做法是「往前修」：寫一個新的 migration 修正問題，加上部署前的備份當最後手段。',
+        '自己寫的 migrate 腳本適合小專案。用 ORM 的專案通常直接用框架附帶的工具，例如 Python 的 Alembic（SQLAlchemy）、Django migrations、Node.js 的 Prisma Migrate；觀念相同，都是有序的檔案加版本紀錄（ORM 見 6-2）。',
+        '大表上的 migration 要注意時間。重建表會複製所有資料，期間持有寫入鎖，其他人的寫入都要等。百萬列以上的表，先在正式資料的複本上量一次時間；太久就改用分批搬移，或安排在離峰時段。另外，`PRAGMA foreign_keys` 在交易裡改不了，重建有外鍵關聯的表時，要在 BEGIN 之前關、COMMIT 之後開，並用 `PRAGMA foreign_key_check` 檢查。',
+      ],
+    },
+    mistakes: [
+      { wrong: '在正式機用圖形工具直接加欄位，「之後再補 migration」。', why: '補的檔案常常和實際做的不一樣；新環境照檔案重建時，schema 就和正式機不同。', right: '一律先寫 migration 檔，在開發機跑過、commit，再用同一份檔案部署。' },
+      { wrong: '發現已部署的 `002_add_phone.sql` 寫錯，直接改檔案內容。', why: '正式機的 user_version 已經是 2，不會再跑 002；改過的內容只會在新環境生效。', right: '新增 `004_fix_phone.sql` 修正，讓每台機器都照順序走一遍。' },
+      { wrong: '先部署新程式，再跑 migration。', why: '新程式啟動時欄位還不存在，第一個請求就報錯；migration 若失敗，連回退都很難。', right: '備份 → migrate → 啟動新程式；需要不停機時用擴充再收縮，分成幾次部署。' },
+    ],
+    practice: [
+      { level: '深入思考', type: 'reveal', q: ['會員表要把 `name` 拆成 `last_name` 與 `first_name`，網站不能停機，正式機有 50 萬位會員。請規劃 migration 與部署的順序。'], answer: ['第一次部署（擴充）：migration 加 `last_name`、`first_name` 兩個可為 NULL 的欄位。程式寫入時同時寫舊的 `name` 和新的兩欄，讀取仍用 `name`。', '搬資料：另寫一支腳本或 migration，分批（例如每批 5,000 列、每批一個交易）把舊的 name 拆開補進新欄，避免一次鎖住整張表太久。拆不出來的名字（複姓、外國名）記下來人工處理。', '第二次部署：程式改成讀新欄、仍寫兩邊；觀察幾天沒問題。第三次部署（收縮）：程式不再碰 name，最後一個 migration 刪掉 name 欄。任何一步出問題，都可以停在那一步，因為新舊程式都能運作。'] },
+    ],
+    keypoints: [
+      'migration：有編號的 schema 變更檔，依序套用，版本記在 user_version 或紀錄表。',
+      '每個 migration 在交易裡執行，失敗就回滾停下；已部署的不改，要修就新增。',
+      'migration 跟程式碼一起 commit；部署時備份 → migrate → 啟動新程式。',
+    ],
+    sources: ['m4-sqlite-alter', 'm4-sqlite-pragma', 'm4-py-sqlite3'],
+  },
+});
+</script>

@@ -1,0 +1,422 @@
+<script>
+/* ==========================================================================
+   模組 0：起點：「我電腦上可以跑」
+   ========================================================================== */
+defineTerms({
+  '容器': { en: 'container', def: '把程式和它需要的執行環境（語言執行環境、函式庫、設定檔）一起打包，在主機上用隔離的方式執行。多個容器共用主機的作業系統核心。', example: '同一台主機上跑 3 個容器：Node.js 網站、PostgreSQL、Redis，彼此看不到對方的檔案。', lesson: '0-1' },
+  'Docker': { en: 'Docker', def: '最常用的容器工具：用 Dockerfile 描述怎麼打包，建出 image，再把 image 跑成容器。也指背後的公司 Docker, Inc.。', example: '`docker run hello-world`', lesson: '0-1' },
+  '虛擬機': { en: 'virtual machine, VM', def: '用軟體模擬出一台完整的電腦，裡面裝自己的作業系統（含核心）。比容器重，但隔離也更徹底。', example: '在 Mac 上用虛擬機跑一台 Ubuntu。', lesson: '0-2' },
+  '核心': { en: 'kernel', def: '作業系統最底層的部分，負責管理 CPU、記憶體、檔案系統和硬體。容器共用主機的核心，虛擬機各自帶一份。', example: 'Linux 核心、Windows 的 NT 核心。', lesson: '0-2' },
+  'Docker Desktop': { en: 'Docker Desktop', def: 'Docker 官方給 Windows、macOS 的桌面程式：在背後開一台小型 Linux 虛擬機跑 Docker Engine，並附上 docker 指令、Compose 與圖形介面。大公司商業使用要付費。', example: '安裝後在終端機打 `docker version`。', lesson: '0-3' },
+  'WSL 2': { en: 'Windows Subsystem for Linux 2', def: 'Windows 內建的 Linux 子系統第 2 版：用輕量虛擬機跑真正的 Linux 核心。Docker Desktop 在 Windows 上靠它執行 Linux 容器。', example: '`wsl --version`', lesson: '0-3' },
+});
+
+defineSources({
+  'm0-overview': { title: 'Docker Docs：What is Docker?（Docker 架構、image、container）', url: 'https://docs.docker.com/get-started/docker-overview/' },
+  'm0-what-container': { title: 'Docker Docs：What is a container?', url: 'https://docs.docker.com/get-started/docker-concepts/the-basics/what-is-a-container/' },
+  'm0-node-tosorted': { title: 'MDN：Array.prototype.toSorted()（瀏覽器與 Node.js 支援版本）', url: 'https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Array/toSorted' },
+  'm0-multiplatform': { title: 'Docker Docs：Multi-platform builds（amd64、arm64）', url: 'https://docs.docker.com/build/building/multi-platform/' },
+  'm0-wsl-compare': { title: 'Microsoft Learn：Comparing WSL 1 and WSL 2（WSL 2 用真正的 Linux 核心）', url: 'https://learn.microsoft.com/en-us/windows/wsl/compare-versions' },
+  'm0-vmm': { title: 'Docker Docs：Virtual Machine Manager for Docker Desktop on Mac', url: 'https://docs.docker.com/desktop/features/vmm/' },
+  'm0-win-install': { title: 'Docker Docs：Install Docker Desktop on Windows（系統需求、WSL 2）', url: 'https://docs.docker.com/desktop/setup/install/windows-install/' },
+  'm0-mac-install': { title: 'Docker Docs：Install Docker Desktop on Mac（系統需求、Rosetta 2）', url: 'https://docs.docker.com/desktop/setup/install/mac-install/' },
+  'm0-license': { title: 'Docker Docs：Docker Desktop license agreement（250 人、1,000 萬美元門檻）', url: 'https://docs.docker.com/subscription/desktop-license/' },
+  'm0-pricing': { title: 'Docker：Pricing（Personal、Pro、Team、Business）', url: 'https://www.docker.com/pricing/' },
+  'm0-release': { title: 'Docker Desktop release notes（4.101.0，2026-11-30）', url: 'https://docs.docker.com/desktop/release-notes/' },
+  'm0-wsl-install': { title: 'Microsoft Learn：Install WSL（wsl --install）', url: 'https://learn.microsoft.com/en-us/windows/wsl/install' },
+  'm0-hello': { title: 'Docker Hub：hello-world 官方 image', url: 'https://hub.docker.com/_/hello-world' },
+  'm0-orbstack': { title: 'OrbStack：Pricing（Free 非商業、Pro 每人每月 8 美元）', url: 'https://orbstack.dev/pricing' },
+  'm0-colima': { title: 'GitHub：abiosoft/colima（MIT 授權）', url: 'https://github.com/abiosoft/colima' },
+  'm0-podman': { title: 'Podman Desktop 官方網站', url: 'https://podman-desktop.io/' },
+  'm0-rancher': { title: 'Rancher Desktop 官方網站', url: 'https://rancherdesktop.io/' },
+  'm0-brew-cask': { title: 'Homebrew：docker-desktop cask', url: 'https://formulae.brew.sh/cask/docker-desktop' },
+  'm0-winget': { title: 'winget-pkgs：Docker.DockerDesktop 套件清單', url: 'https://github.com/microsoft/winget-pkgs/tree/master/manifests/d/Docker/DockerDesktop' },
+});
+
+/* 圖用的小工具：方框、箭頭（模組 1 也會用） */
+function m0Box(x, y, w, h, color, title, sub) {
+  const look = color ? `style="fill:var(--${color})" class="stroke-ink"` : 'class="fill-surface stroke-ink"';
+  const ink = color ? ' class="on-color"' : '';
+  const ty = sub ? y + h / 2 - 4 : y + h / 2 + 7;
+  return `<rect x="${x}" y="${y}" width="${w}" height="${h}" ${look} stroke-width="3"/>`
+    + `<text x="${x + w / 2}" y="${ty}" text-anchor="middle" font-size="18" font-weight="900"${ink}>${title}</text>`
+    + (sub ? `<text x="${x + w / 2}" y="${y + h / 2 + 20}" text-anchor="middle" font-size="18"${ink}>${sub}</text>` : '');
+}
+function m0Marker(id) {
+  return `<defs><marker id="${id}" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" class="fill-ink"/></marker></defs>`;
+}
+function m0Line(d, id) { return `<path d="${d}" class="stroke-ink" stroke-width="3" fill="none" marker-end="url(#${id})"/>`; }
+
+const M0_SORT_JS = `// report.js：把分數由高到低排好，原陣列保持不變
+const scores = [72, 95, 88];
+const ranked = scores.toSorted((a, b) => b - a);
+console.log("原始：", scores);
+console.log("排名：", ranked);
+`;
+
+const M0_DOCKERFILE = `# 預覽：第 2 模組會一行一行講
+FROM node:22-alpine
+WORKDIR /app
+COPY report.js .
+CMD ["node", "report.js"]
+`;
+
+defineLessons({
+  '0-1': {
+    goals: [
+      '說出程式換一台電腦就壞掉的 5 種常見原因',
+      '分辨哪些差異容器能消除、哪些要從外面傳進去、哪些容器也管不到',
+      '說出整本書的主軸：Dockerfile 建出 image，image 跑成容器',
+    ],
+    analogy: {
+      text: [
+        '1950 年代以前，碼頭工人要一袋一袋、一桶一桶地搬貨，每換一種船或卡車就重新裝一次。標準貨櫃出現後，吊車、貨輪、卡車都只認「一個 40 呎的鐵箱」，不必知道裡面裝什麼。',
+        '軟體的[[容器]]是同一個想法：把程式和它需要的語言版本、函式庫、設定一起裝箱。筆電、測試機、雲端伺服器都只負責「跑這個箱子」，不用各自準備環境。',
+      ],
+      limit: ['真的貨櫃從裡到外完全獨立；軟體容器共用主機的作業系統[[核心]]，而且刻意把設定、密碼、資料留在箱子外面，由每台機器各自提供。'],
+    },
+    model: {
+      svg: `<svg viewBox="0 0 560 330" role="img" aria-label="沒有容器時，筆電和伺服器各自安裝語言版本與函式庫，版本不同；用了容器以後，程式、語言版本、函式庫打包成同一個箱子，兩台機器只差在核心與硬體，設定從外面傳入">
+        <text x="10" y="26" font-size="18" font-weight="900">沒有容器：兩台各裝各的</text>
+        ${m0Box(10, 40, 260, 44, 'm3', '你的程式', '')}
+        ${m0Box(10, 88, 260, 44, 'm7', 'Node 22、函式庫 A 2.1', '')}
+        ${m0Box(10, 136, 260, 44, '', 'macOS', '')}
+        ${m0Box(290, 40, 260, 44, 'm3', '你的程式', '')}
+        ${m0Box(290, 88, 260, 44, 'm7', 'Node 18、函式庫 A 1.9', '')}
+        ${m0Box(290, 136, 260, 44, '', 'Ubuntu 伺服器', '')}
+        <text x="10" y="216" font-size="18" font-weight="900">用容器：同一個箱子，兩台都跑</text>
+        <rect x="10" y="230" width="260" height="56" style="fill:var(--m0)" class="stroke-ink" stroke-width="3"/>
+        <text x="140" y="265" text-anchor="middle" font-size="18" font-weight="900" class="on-color">程式＋Node 22＋函式庫</text>
+        <rect x="290" y="230" width="260" height="56" style="fill:var(--m0)" class="stroke-ink" stroke-width="3"/>
+        <text x="420" y="265" text-anchor="middle" font-size="18" font-weight="900" class="on-color">程式＋Node 22＋函式庫</text>
+        <text x="140" y="315" text-anchor="middle" font-size="18">筆電：Docker Desktop</text>
+        <text x="420" y="315" text-anchor="middle" font-size="18">伺服器：Docker Engine</text>
+      </svg>`,
+      caption: '上半部紅色那層就是「我電腦上可以跑」的來源；下半部把它裝進箱子，兩台機器跑的是同一份。',
+    },
+    define: [
+      { term: '容器', en: 'container', def: '程式連同執行環境一起打包、在主機上隔離執行的單位；共用主機的核心。', example: '一個跑 Node.js 網站的容器。' },
+      { term: 'Docker', en: 'Docker', def: '最常用的容器工具，負責建 image、跑容器、推送與拉取 image。', example: '`docker run hello-world`' },
+    ],
+    examples: {
+      blocks: [
+        { type: 'heading', id: 'worked', text: '完整範例：同一支程式，換一台就壞' },
+        '情境：你在 Mac 上寫了一支產生排名報表的小程式，用 Node.js 22 測過沒問題，推到公司的舊伺服器上跑，排程每天早上寄出報表。隔天主管說報表沒來。',
+        { type: 'code', lang: 'javascript', title: 'report.js', code: M0_SORT_JS },
+        { type: 'code', lang: 'text', title: '筆電（Node.js 22）的輸出', code: '$ node report.js\n原始： [ 72, 95, 88 ]\n排名： [ 95, 88, 72 ]' },
+        { type: 'code', lang: 'text', title: '伺服器（Node.js 18）的輸出', code: '$ node report.js\nTypeError: scores.toSorted is not a function' },
+        '程式一個字都沒改。差別在 `toSorted` 是 Node.js 20 才加入的方法，伺服器裝的是 18。你的電腦上「可以跑」，是因為你的電腦剛好有它需要的東西，而這件事沒有寫在任何地方。',
+        '傳統解法是寫一份「安裝說明」：先裝 Node 22、再裝這些套件。問題是說明會過期、會漏寫、每台機器照做的結果也不一定一樣。容器的解法是把「需要的東西」直接裝進箱子，箱子本身就是說明。',
+        { type: 'heading', id: 'sources', text: '環境不一樣的 5 種來源' },
+        { type: 'table', head: ['來源', '例子', '容器怎麼處理'], rows: [
+          ['語言與執行環境版本', 'Node 18 vs 22、Python 3.10 vs 3.13', '寫進 image，所有機器一致'],
+          ['系統函式庫與工具', '圖片處理要的 libvips、資料庫驅動、`ffmpeg`', '寫進 image，所有機器一致'],
+          ['作業系統行為', 'macOS 檔名不分大小寫，Linux 分；換行字元', '容器裡永遠是 Linux，和伺服器相同'],
+          ['設定與秘密', '資料庫網址、API 金鑰、時區', '**不**放進 image，執行時從外面傳入（4-1）'],
+          ['資料', '上傳的檔案、資料庫內容', '放在 volume，不跟著容器走（3-1）'],
+        ], caption: '前三種是「環境」，裝箱就解決；後兩種每台機器本來就該不同，刻意留在箱子外面。' },
+        '下面的檢查器列出常見的差異。點你遇過的，看它屬於哪一種處理方式。',
+        { type: 'widget', name: 'm0drift', props: { items: [
+          { label: '語言版本', laptop: 'Node 22', server: 'Node 18', fix: 'image', why: '在 Dockerfile 的第一行指定 `FROM node:22-alpine`，image 裡就固定是 22。' },
+          { label: '系統函式庫', laptop: 'libvips 8.16', server: '沒裝', fix: 'image', why: '在 Dockerfile 裡安裝，跟著 image 走。' },
+          { label: '檔名大小寫', laptop: '不分（macOS）', server: '分（Linux）', fix: 'image', why: '容器裡一律是 Linux 檔案系統；在筆電上用容器開發，大小寫打錯當場就會壞，不用等上線。' },
+          { label: '資料庫網址', laptop: 'localhost', server: 'db.internal', fix: 'outside', why: '每台本來就不同，用環境變數在 `docker run -e` 時傳入（1-2、4-1）。' },
+          { label: 'API 金鑰', laptop: '測試金鑰', server: '正式金鑰', fix: 'outside', why: '秘密絕不放進 image，任何拿到 image 的人都看得到（4-1）。' },
+          { label: '上傳的檔案', laptop: '幾張測試圖', server: '十萬張', fix: 'outside', why: '資料放在 volume，容器刪掉重建也不會不見（3-1）。' },
+          { label: 'CPU 架構', laptop: 'Apple M 系列（arm64）', server: 'Intel（amd64）', fix: 'host', why: 'image 是針對某種 CPU 建的。可以建「多平台 image」同時支援兩種，但這要特別處理（見下方深入段落）。' },
+          { label: '核心版本', laptop: 'Docker Desktop 的 Linux VM', server: 'Ubuntu 的核心', fix: 'host', why: '容器共用主機核心，核心功能的差異（少見）容器管不到。' },
+        ] } },
+        { type: 'heading', id: 'scenes', text: '同一個問題，三種場合' },
+        { type: 'table', head: ['場合', '沒有容器時', '有容器時'], rows: [
+          ['新同事報到', '照 README 裝 Node、資料庫、各種工具，常常卡半天；每個人裝出來的版本還不一樣', '裝好 Docker，一行指令把整組服務跑起來（3-3）'],
+          ['接手舊專案', '三年前的專案要 Node 14，和你現在裝的版本衝突，只好來回切換', '舊專案的 image 自帶 Node 14，和你電腦上的版本互不干擾'],
+          ['自架小工具', '在家用電腦裝了一堆服務，重灌後忘了當初怎麼裝的', '每個服務一份設定檔，重灌後照檔案重建（4-3 自架 n8n）'],
+        ], caption: '共同點：環境的知識原本只存在某個人的腦袋或某台電腦裡，容器把它變成檔案。' },
+        '這也是容器對個人開發者最直接的好處：你可以同時保有好幾套互相衝突的環境，而不用在自己的電腦上裝來裝去。實驗完不要了，刪掉容器和 image，電腦就回到原樣，不會留下一堆找不到來源的設定。',
+        { type: 'heading', id: 'pipeline', text: '整本書的主軸：三個名詞、一條路' },
+        { type: 'svg', svg: `<svg viewBox="0 0 560 250" role="img" aria-label="Docker 的主軸：Dockerfile 經過 docker build 建出 image，image 經過 docker run 變成容器；同一個 image 可以在筆電、CI、伺服器各自跑成容器">
+          ${m0Marker('m0a1')}
+          ${m0Box(10, 30, 150, 80, 'm2', 'Dockerfile', '食譜')}
+          ${m0Box(205, 30, 150, 80, 'm5', 'image', '打包好的成品')}
+          ${m0Box(400, 30, 150, 80, 'm3', '容器', '跑起來的 image')}
+          ${m0Line('M160 70 H203', 'm0a1')}${m0Line('M355 70 H398', 'm0a1')}
+          <text x="182" y="135" text-anchor="middle" font-size="18" class="mono">build</text>
+          <text x="377" y="135" text-anchor="middle" font-size="18" class="mono">run</text>
+          ${m0Box(10, 170, 160, 60, '', '筆電', '')}
+          ${m0Box(200, 170, 160, 60, '', 'CI', '')}
+          ${m0Box(390, 170, 160, 60, '', '伺服器', '')}
+        </svg>`, caption: 'image 只建一次，到哪裡都跑成一樣的容器；這三個名詞在第 1 模組細講，Dockerfile 在第 2 模組。' },
+        '把上面那支報表程式裝箱，只要一個 4 行的 Dockerfile。現在先看長相就好，[[docker run]] 等指令在 1-2 講解。',
+        { type: 'code', lang: 'dockerfile', title: 'Dockerfile（預覽）', code: M0_DOCKERFILE },
+        { type: 'code', lang: 'bash', title: '建 image、跑容器（Windows、macOS 指令相同）', code: 'docker build -t report:1.0 .\ndocker run --rm report:1.0' },
+        { type: 'unverified', body: ['本書撰寫時的電腦沒有安裝 Docker，這兩行依 Docker 官方文件撰寫，未實跑。預期輸出和上面 Node 22 的結果相同，因為 image 裡固定是 Node 22。'] },
+        { type: 'heading', id: 'deep', text: '深入：容器統一不了的東西' },
+        '容器共用主機的[[核心]]，所以它統一的是「核心以上」的一切：檔案、函式庫、語言版本。核心本身、CPU 架構、硬體（GPU、記憶體大小）、系統時鐘，仍然來自那台主機。',
+        'CPU 架構最常踩到：Apple Silicon 的 Mac 是 arm64，多數雲端伺服器是 amd64。在 Mac 上直接 build 出來的 image 預設是 arm64，丟到 amd64 伺服器會出現 `exec format error`。解法是建多平台 image（`docker buildx build --platform linux/amd64,linux/arm64`），第 6 模組在 CI 裡一起處理。',
+        '另一個陷阱是「看起來固定、其實會變」：`FROM node:22` 今天和三個月後抓到的不是同一份（22 系列會一直出小版本）。要完全一樣，得用更精確的 tag 或 digest，1-1 會解釋差別。',
+      ],
+    },
+    mistakes: [
+      { wrong: '遇到「我電腦上可以跑」，就在伺服器上手動把版本裝成跟自己一樣。', why: '這次修好了，但沒有留下紀錄；下一台機器、下一個同事會再踩一次。', right: '把環境寫進 Dockerfile，讓 image 本身就是環境的紀錄。' },
+      { wrong: '把資料庫密碼、API 金鑰寫進 image，覺得這樣「每台都一樣」。', why: '設定和秘密本來就該每台不同；寫進 image 的秘密，任何拿到 image 的人都看得到。', right: '設定從外面傳入（`-e`、`--env-file`，見 1-2、4-1）。' },
+      { wrong: '以為用了容器，Mac 上 build 的 image 一定能在任何伺服器跑。', why: 'image 綁定 CPU 架構；arm64 的 image 在 amd64 主機上會出現 `exec format error`。', right: '確認伺服器架構，必要時建多平台 image。' },
+    ],
+    practice: [
+      { level: '深入思考', type: 'reveal', q: ['同事說：「我們用了 Docker，所以筆電和正式環境一定一模一樣，正式環境出錯一定是程式的問題。」根據這課，列出至少三個這句話不成立的情況，並說明各自該怎麼查。'], answer: [
+        '一、設定不同：容器刻意從外面接收環境變數，正式環境的資料庫網址、功能開關可能和筆電不同。查法：比對兩邊 `docker run` 的 `-e` 或 `--env-file`（1-2）。',
+        '二、資料不同：正式環境的資料量和內容（例如有空值、有 emoji 的名字）筆電上沒有。查法：用遮蔽過的正式資料在本機重現。',
+        '三、image 其實不同：兩邊用 `node:22` 這種會變動的 tag，各自在不同時間拉下來（1-1）。查法：比對兩邊 image 的 digest。',
+        '四、架構或核心不同：Mac 是 arm64、伺服器是 amd64，原生套件的行為可能不同。結論：容器讓「環境」一致，但設定、資料、硬體仍可能不同，排錯時要一層一層排除。',
+      ] },
+    ],
+    keypoints: [
+      '「我電腦上可以跑」來自沒寫下來的環境差異：版本、函式庫、作業系統行為。',
+      '容器把環境裝進 image；設定、秘密、資料刻意留在外面，由每台機器提供。',
+      '主軸只有一條：Dockerfile 建出 image，image 跑成容器，到哪裡都一樣。',
+    ],
+    sources: ['m0-overview', 'm0-what-container', 'm0-node-tosorted', 'm0-multiplatform'],
+  },
+
+  '0-2': {
+    goals: [
+      '畫出容器和虛擬機的分層，指出差在哪一層',
+      '說出兩者在啟動速度、大小、隔離程度上的取捨',
+      '解釋為什麼 Mac、Windows 上跑 Linux 容器，背後還是需要一台虛擬機',
+    ],
+    analogy: {
+      text: [
+        '[[虛擬機]]像透天厝：每一棟有自己的地基、水電管線、大門，蓋一棟要很久，但鄰居怎麼裝潢都影響不到你。',
+        '[[容器]]像同一棟大樓裡的套房：共用地基和主管線（[[核心]]），每戶只有自己的隔間和門鎖。入住很快、占地很小，一棟大樓可以住很多戶。',
+      ],
+      limit: ['套房的隔間牆是實體的磚牆；容器的「牆」是核心提供的隔離功能，比虛擬機那種「整台電腦分開」薄。核心有漏洞時，容器之間可能互相影響，虛擬機則還隔著一層。'],
+    },
+    model: {
+      svg: `<svg viewBox="0 0 560 360" role="img" aria-label="分層對照：左邊虛擬機，由下往上是硬體、主機作業系統、Hypervisor，上面每個應用各有客體作業系統、函式庫、App；右邊容器，由下往上是硬體、主機作業系統與核心、Docker Engine，上面每個應用只有函式庫和 App">
+        <text x="135" y="24" text-anchor="middle" font-size="18" font-weight="900">虛擬機</text>
+        <text x="425" y="24" text-anchor="middle" font-size="18" font-weight="900">容器</text>
+        ${m0Box(10, 40, 120, 44, 'm3', 'App A', '')}${m0Box(140, 40, 120, 44, 'm3', 'App B', '')}
+        ${m0Box(10, 90, 120, 44, 'm4', '函式庫', '')}${m0Box(140, 90, 120, 44, 'm4', '函式庫', '')}
+        ${m0Box(10, 140, 120, 44, 'm6', '客體 OS', '')}${m0Box(140, 140, 120, 44, 'm6', '客體 OS', '')}
+        ${m0Box(10, 190, 250, 44, 'm5', 'Hypervisor', '')}
+        ${m0Box(10, 240, 250, 44, 'm2', '主機作業系統', '')}
+        ${m0Box(10, 290, 250, 44, 'neutral', '硬體', '')}
+        ${m0Box(300, 90, 120, 44, 'm3', 'App A', '')}${m0Box(430, 90, 120, 44, 'm3', 'App B', '')}
+        ${m0Box(300, 140, 120, 44, 'm4', '函式庫', '')}${m0Box(430, 140, 120, 44, 'm4', '函式庫', '')}
+        ${m0Box(300, 190, 250, 44, 'm0', 'Docker Engine', '')}
+        ${m0Box(300, 240, 250, 44, 'm2', '主機 OS（含核心）', '')}
+        ${m0Box(300, 290, 250, 44, 'neutral', '硬體', '')}
+      </svg>`,
+      caption: '差別在藍綠色那層：虛擬機每個應用都帶一份完整作業系統（含核心），容器沒有這層，全部共用主機的核心。',
+    },
+    define: [
+      { term: '虛擬機', en: 'virtual machine, VM', def: '用軟體模擬出的一整台電腦，有自己的作業系統與核心。', example: 'VirtualBox、Hyper-V、UTM 裡的一台 Ubuntu。' },
+      { term: '核心', en: 'kernel', def: '作業系統最底層，管理 CPU、記憶體、檔案與硬體；容器共用它，虛擬機各帶一份。', example: 'Linux 核心。' },
+    ],
+    examples: {
+      blocks: [
+        { type: 'heading', id: 'worked', text: '完整範例：同一台主機跑 3 個服務' },
+        '情境：一台 8 GB 記憶體的小型雲端主機，要跑網站、資料庫、快取三個服務，而且三個要互相隔離，網站被攻破時不能直接讀到資料庫的檔案。',
+        '用虛擬機：開 3 台虛擬機，每台都要裝一份 Linux、開機、各自保留記憶體給作業系統。光是三份作業系統本身就吃掉一部分記憶體，開機要等完整的開機流程，備份時每台都是幾 GB 的磁碟映像檔。',
+        '用容器：主機上裝一次 Docker Engine，跑 3 個容器。容器啟動就是「啟動一個程式」，不用開機；三個容器共用同一個核心，各自只帶自己的程式和函式庫。這是容器在部署上取代很多虛擬機用法的原因。',
+        '下面的對照可以切換三種跑法，拉桿改變應用數，看「完整作業系統」有幾份。',
+        { type: 'widget', name: 'm0stack', props: { apps: 3 } },
+        { type: 'heading', id: 'compare', text: '取捨一覽' },
+        { type: 'table', head: ['比較', '虛擬機', '容器'], rows: [
+          ['隔離的邊界', '整台電腦：各自的核心', '同一個核心上的隔離（namespaces、cgroups）'],
+          ['啟動', '跑完整的開機流程', '啟動一個程式'],
+          ['大小', '含整個作業系統，常是 GB 等級', '只含程式與函式庫，常是幾十到幾百 MB'],
+          ['能跑的系統', '任何作業系統（Linux 主機上可以跑 Windows）', '和主機核心同一類（Linux 容器要 Linux 核心）'],
+          ['適合', '要不同作業系統、強隔離、多租戶', '打包應用、一台主機跑多個服務、CI'],
+        ], caption: '大小與啟動時間是常見量級，實際數字依 image 與硬體而定。' },
+        { type: 'heading', id: 'desktop', text: '在 Mac、Windows 上：容器其實住在一台虛擬機裡' },
+        '絕大多數的 Docker image 是 Linux 程式，需要 Linux 核心。macOS 和 Windows 的核心都不是 Linux，所以 [[Docker Desktop]] 在背後開了一台小型 Linux 虛擬機，Docker Engine 和你所有的容器都在裡面。',
+        { type: 'svg', svg: `<svg viewBox="0 0 560 310" role="img" aria-label="Docker Desktop 的結構：你在 macOS 或 Windows 的終端機打 docker 指令，指令送進一台 Linux 虛擬機裡的 Docker Engine，所有容器都在這台虛擬機裡；Windows 用 WSL 2，Mac 用 Apple 的虛擬化框架或 Docker VMM">
+          ${m0Marker('m0a2')}
+          <rect x="10" y="10" width="540" height="290" class="fill-surface stroke-ink" stroke-width="3"/>
+          <text x="24" y="38" font-size="18" font-weight="900">你的電腦：macOS 或 Windows</text>
+          ${m0Box(30, 60, 170, 80, 'm2', '終端機', 'docker 指令')}
+          <rect x="250" y="56" width="280" height="226" style="fill:var(--m6)" class="stroke-ink" stroke-width="3"/>
+          <text x="390" y="84" text-anchor="middle" font-size="18" font-weight="900" class="on-color">Linux 虛擬機</text>
+          ${m0Box(270, 98, 240, 56, 'm0', 'Docker Engine', '')}
+          ${m0Box(270, 166, 112, 56, 'm3', '容器 A', '')}
+          ${m0Box(398, 166, 112, 56, 'm3', '容器 B', '')}
+          <text x="390" y="262" text-anchor="middle" font-size="18" class="on-color">共用這台 VM 的核心</text>
+          ${m0Line('M200 112 H268', 'm0a2')}
+          ${m0Box(30, 170, 170, 112, 'm5', '虛擬化', 'WSL 2 或 Apple')}
+        </svg>`, caption: 'Windows 用 [[WSL 2]]；Mac 用 Apple 的虛擬化框架或 Docker VMM。你打的 `docker` 指令是送進這台虛擬機執行的。' },
+        '這台虛擬機的記憶體、CPU、硬碟大小，在 Docker Desktop 的設定畫面（Resources）調整。容器跑得慢或記憶體不足時，先看這裡分配了多少，而不是只看你電腦本身有多少記憶體。',
+        '在 Linux 伺服器上就沒有這層：Docker Engine 直接用主機的核心。所以「筆電上的容器」和「伺服器上的容器」看到的核心不是同一個，這正是 0-1 說容器統一不了核心的原因。',
+        { type: 'code', lang: 'bash', title: '親眼看看容器裡的核心（安裝好之後試）', code: 'docker run --rm alpine uname -a' },
+        { type: 'unverified', body: ['依官方文件撰寫，未實跑。在 Mac 或 Windows 上，這行會印出 Linux 核心的版本，而不是 macOS 或 Windows 的版本：容器看到的是那台 Linux 虛擬機的核心。'] },
+        { type: 'heading', id: 'when-vm', text: '什麼時候還是該用虛擬機' },
+        { type: 'table', head: ['情況', '選擇', '為什麼'], rows: [
+          ['要在 Mac 上試 Windows 專用的會計軟體', '虛擬機', '容器跑不了別的作業系統的程式'],
+          ['公司要把一台實體伺服器切給三個部門', '虛擬機', '部門之間要強隔離，各自管理自己的系統'],
+          ['把自己寫的 API 部署到雲端', '容器', '只要打包應用，容器又小又快'],
+          ['CI 每次測試都要一個乾淨環境', '容器', '幾秒就能建一個、用完就丟'],
+          ['跑學生上傳的作業程式碼來批改', '虛擬機，或虛擬機裡跑容器', '程式碼不可信，要比容器更厚的牆'],
+        ], caption: '兩者不是互斥：雲端的 VPS 本身就是一台虛擬機，你再在上面跑容器（第 5 模組）。' },
+        '實務上最常見的組合是「虛擬機裡跑容器」。你租的雲端主機是雲端廠商切出來的虛擬機，負責和其他客戶隔開；你在上面裝 Docker Engine，用容器管理自己的服務。你的筆電也一樣：Docker Desktop 的 Linux 虛擬機裡跑著你的容器。',
+        '[[WSL 2]] 本身也是這個想法的例子。它是 Windows 內建的一台輕量虛擬機，裡面跑真正的 Linux 核心；Docker Desktop 借用它，就不用自己再開一台。所以在 Windows 上，WSL 2 沒裝好，Docker Desktop 也跑不起來（0-3）。',
+        { type: 'heading', id: 'deep', text: '深入：容器的隔離是怎麼做出來的' },
+        '容器不是新發明，而是組合 Linux 核心原有的兩個功能。namespaces 讓每個容器看到自己的一套程序清單、網路、檔案系統、主機名稱，看不到別人；cgroups 限制每個容器能用多少 CPU 和記憶體。Docker 把這些功能包裝成一行指令。',
+        '這也說明了取捨：所有容器的系統呼叫都直接交給同一個核心處理，核心一旦有漏洞，攻擊者可能從容器逃到主機。虛擬機中間多了 Hypervisor 和各自的核心，攻擊面小得多。雲端廠商讓不同客戶共用機器時，常用輕量虛擬機包住容器，取兩者的優點。',
+        '實務上怎麼選：自己的服務、同一個團隊的程式，用容器；要跑別人上傳的不可信程式碼、或需要不同作業系統，用虛擬機或「虛擬機裡跑容器」。第 7 模組的容器安全會再談怎麼把容器的牆加厚。',
+      ],
+    },
+    mistakes: [
+      { wrong: '以為容器就是「比較輕的虛擬機」，裡面有自己的作業系統在開機。', why: '容器沒有自己的核心，也不開機；它是主機上一個被隔離的程式。', right: '把容器想成「被關在隔間裡的程式」，主程式結束容器就停（1-1）。' },
+      { wrong: '想在 Linux 伺服器上用 Docker 跑 Windows 專用的程式。', why: '容器共用主機核心；Linux 核心跑不了 Windows 程式。', right: '需要不同作業系統時用虛擬機，或改用跨平台的執行環境。' },
+      { wrong: '把來源不明的程式丟進容器，就當作和主機完全隔開了。', why: '容器共用核心，隔離比虛擬機薄；權限設太大時（例如以 root 執行、掛載主機目錄）更容易突破。', right: '不可信的程式碼用虛擬機隔離；一般容器也照第 7 模組做：非 root、最小權限。' },
+    ],
+    practice: [
+      { level: '深入思考', type: 'reveal', q: ['你在 M 系列 Mac 上開了 Docker Desktop，跑了 5 個容器。活動監視器裡看不到這 5 個程式，只看到一個很吃記憶體的虛擬化程序。為什麼？如果把同樣 5 個容器搬到一台 Linux 伺服器上，你在伺服器的程序清單裡會看到什麼？'], answer: [
+        '在 Mac 上：容器都在 Docker Desktop 的 Linux 虛擬機裡執行，macOS 只看得到「那台虛擬機」這一個程序；虛擬機預先配置了一塊記憶體，所以看起來很吃記憶體，和容器數量不是一比一的關係。',
+        '在 Linux 伺服器上：沒有中間那台虛擬機，容器的主程式就是主機上的一般程序，用 `ps` 能直接看到 5 個（例如 node、postgres），只是它們被 namespaces 隔離，互相看不到。',
+        '結論：同樣的容器，在桌機上多一層虛擬機，在伺服器上沒有。這也是「Docker Desktop 的記憶體設定」會影響所有容器的原因。',
+      ] },
+    ],
+    keypoints: [
+      '虛擬機每個應用帶一份完整作業系統與核心；容器共用主機核心，只帶程式和函式庫。',
+      '容器輕、快、適合打包應用；虛擬機隔離更強、可以跑不同作業系統。',
+      'Mac、Windows 上的 Linux 容器，其實都住在 Docker Desktop 開的一台 Linux 虛擬機裡。',
+    ],
+    sources: ['m0-overview', 'm0-what-container', 'm0-wsl-compare', 'm0-vmm'],
+  },
+
+  '0-3': {
+    goals: [
+      '在 Windows 11 或 macOS 裝好 Docker Desktop，並用兩行指令確認能用',
+      '說出 Docker Desktop 的授權門檻，判斷自己能不能免費使用',
+      '比較 OrbStack、Colima、Podman Desktop、Rancher Desktop，知道什麼時候改用它們',
+    ],
+    analogy: {
+      text: [
+        '裝 [[Docker Desktop]] 像在家裡裝一台熱水器：熱水器本身（Docker Engine）要放在一個能運作的地方，在 Mac、Windows 上就是一台小型 Linux 虛擬機；你在水龍頭（終端機的 `docker` 指令）操作就好。',
+        '市面上也有其他牌子的熱水器（OrbStack、Colima、Podman Desktop、Rancher Desktop），水龍頭的用法幾乎一樣，差在價格、耗電和保固條款。',
+      ],
+      limit: ['熱水器買了就是你的；Docker Desktop 的授權依「誰在用、用在哪」決定要不要付費，同一個程式個人用免費，大公司上班用就要訂閱。'],
+    },
+    model: {
+      svg: `<svg viewBox="0 0 560 300" role="img" aria-label="安裝後的組成：終端機的 docker 指令與 Docker Desktop 圖形介面，都把命令送到 Linux 虛擬機裡的 Docker Engine；Windows 的虛擬機由 WSL 2 提供，Mac 由 Apple 虛擬化框架或 Docker VMM 提供；Engine 從 Docker Hub 拉 image">
+        ${m0Marker('m0a3')}
+        ${m0Box(10, 20, 170, 70, 'm2', 'docker 指令', '終端機')}
+        ${m0Box(10, 110, 170, 70, 'm2', '圖形介面', 'Docker Desktop')}
+        <rect x="230" y="20" width="320" height="160" style="fill:var(--m6)" class="stroke-ink" stroke-width="3"/>
+        <text x="390" y="48" text-anchor="middle" font-size="18" font-weight="900" class="on-color">Linux 虛擬機</text>
+        ${m0Box(260, 66, 260, 90, 'm0', 'Docker Engine', '建 image、跑容器')}
+        ${m0Line('M180 55 H258', 'm0a3')}${m0Line('M180 145 H258', 'm0a3')}
+        ${m0Box(10, 210, 260, 70, 'm5', 'Windows：WSL 2', '')}
+        ${m0Box(290, 210, 260, 70, 'm5', 'Mac：Apple 虛擬化', '或 Docker VMM')}
+      </svg>`,
+      caption: '你操作的是左邊兩個入口；真正做事的是虛擬機裡的 Docker Engine。下面兩格是虛擬機由誰提供。',
+    },
+    define: [
+      { term: 'Docker Desktop', en: 'Docker Desktop', def: 'Docker 官方的 Windows／macOS 桌面程式，內含 Linux 虛擬機、Docker Engine、docker 指令與 Compose。', example: '大公司商業使用要付費。' },
+      { term: 'WSL 2', en: 'Windows Subsystem for Linux 2', def: 'Windows 內建的 Linux 子系統，用輕量虛擬機跑真正的 Linux 核心；Docker Desktop 在 Windows 上靠它。', example: '`wsl --version`' },
+    ],
+    examples: {
+      blocks: [
+        { type: 'timely', body: [`以下版本、系統需求、價格查證於 ${SITE.verifiedOn}：Docker Desktop 最新版 4.101.0（2026-11-30 發布），內含 Docker Engine 29.10.1。版本更新很快，安裝時以官方頁面為準。`] },
+        { type: 'heading', id: 'worked', text: '完整範例：裝好並跑出第一個容器' },
+        '本機沒有 Docker 時照這一節做，約 15–30 分鐘（含下載與重開機）。兩個系統的步驟不同，選你的那一頁。',
+        { type: 'tabs', label: '作業系統', tabs: [
+          { label: 'Windows 11', blocks: [
+            { type: 'table', head: ['需求', '官方寫法'], rows: [
+              ['Windows 版本', 'Windows 11 64 位元 Pro、Enterprise、Education，23H2（build 22631）以上；Windows 10 22H2 也支援'],
+              ['WSL', 'WSL 2.1.5 以上，且開啟 WSL 2 功能'],
+              ['硬體', '64 位元 CPU、支援 SLAT、BIOS／UEFI 開啟硬體虛擬化；記憶體 8 GB'],
+            ], caption: 'Windows 11 Home：官方系統需求頁只列出 Pro、Enterprise、Education，另一處提到 Home 只能跑 Linux 容器；Home 是否正式支援，安裝前請看官方頁面確認。' },
+            { type: 'list', ordered: true, items: [
+              '用「以系統管理員身分執行」開 PowerShell，裝或更新 WSL：還沒裝過就 `wsl --install`，裝過就 `wsl --update`。裝完重開機。',
+              '從官方安裝頁下載 `Docker Desktop Installer.exe`，或用 winget 安裝（下方指令）。',
+              '安裝精靈的設定頁勾選 **Use WSL 2 instead of Hyper-V**。預設是只裝給目前使用者，不需要系統管理員權限。',
+              '從開始功能表開啟 Docker Desktop，接受訂閱服務合約；左下角顯示 Engine running 就好了。',
+              '開一個新的 PowerShell，執行下面兩行驗證。',
+            ] },
+            { type: 'code', lang: 'pwsh', title: '安裝 WSL 與 Docker Desktop（系統管理員 PowerShell）', code: '# 第一次裝 WSL（裝完要重開機）；已經裝過就改用 wsl --update\nwsl --install\nwsl --version\n\n# 用 winget 安裝 Docker Desktop（也可以從官網下載安裝程式）\nwinget install --id Docker.DockerDesktop -e' },
+          ] },
+          { label: 'macOS', blocks: [
+            { type: 'table', head: ['需求', '官方寫法'], rows: [
+              ['macOS 版本', '目前版本與前兩個主要版本'],
+              ['記憶體', '至少 4 GB'],
+              ['Apple Silicon', '建議安裝 Rosetta 2（不再是必要，但部分選用工具還需要）'],
+            ] },
+            { type: 'list', ordered: true, items: [
+              '從官方安裝頁下載對應晶片的 `Docker.dmg`（Apple Silicon 或 Intel），或用 Homebrew 安裝（下方指令）。',
+              '打開 dmg，把 Docker 拖進「應用程式」資料夾。',
+              '開啟 Docker.app，接受訂閱服務合約；不接受就無法執行。',
+              '選單列出現鯨魚圖示、狀態是 running，就好了。',
+              '開一個新的終端機，執行下面兩行驗證。',
+            ] },
+            { type: 'code', lang: 'zsh', title: '用 Homebrew 安裝（選用）', code: '# Apple Silicon 建議裝 Rosetta 2\nsoftwareupdate --install-rosetta\n\n# Homebrew 的 cask 名稱是 docker-desktop（舊名 docker）\nbrew install --cask docker-desktop' },
+          ] },
+        ] },
+        { type: 'code', lang: 'bash', title: '驗證：兩個系統相同', code: 'docker version\ndocker run hello-world' },
+        { type: 'code', lang: 'text', title: 'docker run hello-world 的輸出開頭（官方範例，節錄）', code: 'Hello from Docker!\nThis message shows that your installation appears to be working correctly.\n…' },
+        '`docker version` 會分成 Client 和 Server 兩段：Client 是你打的指令，Server 是虛擬機裡的 Engine。只看到 Client、Server 那段報錯，代表 Docker Desktop 還沒啟動完成。`hello-world` 的完整輸出會說明剛才發生的四件事：指令連到 Engine、Engine 從 Docker Hub 拉 image、建立容器、把輸出傳回來，正好是 1-1 的內容。',
+        { type: 'unverified', body: ['本書撰寫時的電腦沒有 Docker，也沒有 WSL，以上安裝步驟與指令依 Docker、Microsoft 官方文件撰寫，未實跑。winget 套件 ID `Docker.DockerDesktop` 與 Homebrew cask `docker-desktop` 查證於套件庫，同樣未實際安裝。'] },
+        { type: 'heading', id: 'license', text: '授權：誰要付費' },
+        { type: 'svg', svg: `<svg viewBox="0 0 560 300" role="img" aria-label="Docker Desktop 授權判斷：個人、教育、非商業開源使用免費；公司使用時，員工 250 人以上或年營收 1,000 萬美元以上要付費，兩者都低於門檻才免費；政府機關要付費">
+          ${m0Marker('m0a4')}
+          ${m0Box(10, 20, 220, 70, 'm2', '誰在用？', '')}
+          ${m0Box(330, 20, 220, 70, 'm3', '免費', '個人、教育、開源')}
+          ${m0Box(10, 130, 220, 80, 'm4', '公司或政府', '工作用')}
+          ${m0Box(330, 120, 220, 100, 'm4', '250 人以上？', '或營收 ≥ 1,000 萬美元？')}
+          ${m0Box(330, 240, 220, 50, 'm7', '是：要付費', '')}
+          ${m0Box(10, 240, 220, 50, 'm3', '兩者都否：免費', '')}
+          ${m0Line('M230 55 H328', 'm0a4')}${m0Line('M120 90 V128', 'm0a4')}${m0Line('M230 170 H328', 'm0a4')}
+          ${m0Line('M440 220 V238', 'm0a4')}${m0Line('M330 205 H290 V265 H232', 'm0a4')}
+        </svg>`, caption: '政府機關不論規模都列在付費的使用者裡。只要兩個門檻碰到一個，就不算小公司。' },
+        { type: 'table', head: ['使用情況', 'Docker Desktop'], rows: [
+          ['個人使用、學習', '免費'],
+          ['教育用途、非商業的開源專案', '免費'],
+          ['小公司：員工少於 250 人**而且**年營收少於 1,000 萬美元', '免費'],
+          ['大公司：員工 250 人以上，**或**年營收 1,000 萬美元以上', '要付費訂閱'],
+          ['政府機關', '要付費訂閱'],
+        ], caption: '兩個條件都要符合才算小公司。付費方案（每人每月，年繳）：Pro 9 美元、Team 15 美元、Business 24 美元；查證於 2026-12-05。' },
+        '注意授權只管 Docker Desktop 這個桌面程式。Linux 伺服器上的 Docker Engine 是開源的（Apache 2.0），不受這個門檻影響；第 5 模組部署到 VPS 時用的就是它。',
+        { type: 'heading', id: 'alternatives', text: '替代品：功能相近、條款不同' },
+        { type: 'table', head: ['工具', '平台', '授權與價格', '適合'], rows: [
+          ['Docker Desktop', 'Windows、macOS、Linux', '專有；大公司要付費', '官方、文件最多、功能最齊'],
+          ['OrbStack', 'macOS', '專有；非商業免費，商業 Pro 每人每月 8 美元', '想要更省資源、啟動快的 Mac 使用者'],
+          ['Colima', 'macOS、Linux', 'MIT 開源，免費', '只要命令列、不要圖形介面；搭配 `brew install docker` 裝指令'],
+          ['Podman Desktop', 'Windows、macOS、Linux', 'Apache 2.0 開源，免費', '公司不想付 Docker 授權；底層是 Podman，不是 Docker Engine'],
+          ['Rancher Desktop', 'Windows、macOS、Linux', 'Apache 2.0 開源，免費（SUSE）', '同時要學 Kubernetes；可選 dockerd（moby）或 containerd'],
+        ], caption: '查證於 2026-12-05。最新版：Podman Desktop 1.31.0（2026-11-18）、Rancher Desktop 1.25.0（2026-11-05）、Colima 0.10.3（2026-06-04）。' },
+        '下面依你的電腦和用途，列出可以選的工具與要不要付費。',
+        { type: 'widget', name: 'm0tool', props: { tools: [
+          { name: 'Docker Desktop', os: ['win', 'mac'], paidAt: 'big', license: '專有', note: '官方工具。本書的指令都以它為準。' },
+          { name: 'OrbStack', os: ['mac'], paidAt: 'commercial', license: '專有', note: '只要是工作用（不分公司大小）就屬於商業使用，要買 Pro。' },
+          { name: 'Colima', os: ['mac'], paidAt: null, license: 'MIT', note: '命令列工具：`colima start` 後，`docker` 指令照常使用。' },
+          { name: 'Podman Desktop', os: ['win', 'mac'], paidAt: null, license: 'Apache 2.0', note: '指令是 `podman`，和 `docker` 大多相容；少數功能（例如部分 Compose 行為）有差異。' },
+          { name: 'Rancher Desktop', os: ['win', 'mac'], paidAt: null, license: 'Apache 2.0', note: '選 dockerd（moby）引擎時，`docker` 指令可以直接用。' },
+        ] } },
+        { type: 'heading', id: 'deep', text: '深入：換工具時真正會變的東西' },
+        '這些工具都在你的電腦上開一台 Linux 虛擬機，再提供相容 Docker 的介面，所以 `docker run`、`docker build` 的用法幾乎不變。會變的是三件事：虛擬機怎麼分配記憶體與 CPU、檔案共享（bind mount）的速度、以及 `docker` 指令連到哪一個 Engine。',
+        '最後一點最容易混亂：同時裝兩個工具時，`docker` 指令可能連到你沒預期的那一個，看到的 image 和容器清單完全不同。用 `docker context ls` 可以看目前連到哪個 Engine，`docker context use <名稱>` 切換。',
+        '公司選工具的實務順序：先確認公司規模是否落在付費門檻；落在門檻內，比較「付 Docker 訂閱」和「改用開源替代品要花的支援成本」。開源替代品免費，但出問題時找不到官方客服，網路上的文件也以 Docker Desktop 為主。',
+      ],
+    },
+    mistakes: [
+      { wrong: '在大公司的工作電腦上自己裝 Docker Desktop 個人版來用。', why: '員工 250 人以上或年營收 1,000 萬美元以上的公司，商業使用需要付費訂閱；個人免費版不涵蓋。', right: '先問公司 IT 有沒有訂閱，或改用公司核准的開源替代品（Podman Desktop、Rancher Desktop）。' },
+      { wrong: '裝完 Docker Desktop 馬上在終端機打 `docker run`，看到連不到 daemon 的錯誤就以為裝壞了。', why: 'Docker Desktop 要先開啟、等 Engine 啟動完成，指令才連得到。', right: '先開 Docker Desktop，等狀態顯示 running，再用 `docker version` 確認 Server 那段有出現。' },
+      { wrong: '同時裝了 Docker Desktop 和 OrbStack，發現 image 一下有一下沒有。', why: '兩個工具各自有一個 Engine，`docker` 指令連到哪一個由 context 決定。', right: '用 `docker context ls` 確認目前的 context，只留一個工具常駐。' },
+    ],
+    practice: [
+      { level: '深入思考', type: 'reveal', q: ['你在一間 80 人、年營收約 1,500 萬美元的公司上班，主管要你幫團隊 10 位工程師選容器工具，其中 6 人用 Mac、4 人用 Windows。請依本課的資料提出建議，並寫出你的理由與成本估算。'], answer: [
+        '先判斷授權：員工 80 人少於 250，但年營收 1,500 萬美元超過 1,000 萬美元，兩個條件要同時符合才免費，所以這間公司用 Docker Desktop 要付費。',
+        '估算：若選 Team 方案年繳每人每月 15 美元，10 人一年是 15 × 10 × 12 = 1,800 美元（以查證日的價格計算）。',
+        '替代方案：Mac 和 Windows 都能用的開源工具是 Podman Desktop 或 Rancher Desktop，授權費 0；OrbStack 只支援 Mac，而且工作用也要付費，不適合混合團隊。',
+        '建議寫法：列出兩案。A 案付 Docker Team，好處是官方支援、文件一致；B 案用 Rancher Desktop（dockerd 引擎，`docker` 指令可直接用），省授權費但要自己處理問題。讓主管依預算與支援需求決定，並註明價格的查證日期。',
+      ] },
+    ],
+    keypoints: [
+      'Windows 先裝好 WSL 2 再裝 Docker Desktop；Mac 下載對應晶片的版本；裝完用 `docker version` 和 `docker run hello-world` 驗證。',
+      'Docker Desktop 對個人、教育、小公司免費；員工 250 人以上或營收 1,000 萬美元以上要付費。',
+      '替代品的 `docker` 用法相近，差在授權、平台與支援；同時裝兩個時用 `docker context` 確認連到哪裡。',
+    ],
+    sources: ['m0-release', 'm0-win-install', 'm0-mac-install', 'm0-wsl-install', 'm0-license', 'm0-pricing', 'm0-hello', 'm0-winget', 'm0-brew-cask', 'm0-orbstack', 'm0-colima', 'm0-podman', 'm0-rancher'],
+  },
+});
+</script>

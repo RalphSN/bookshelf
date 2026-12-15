@@ -1,0 +1,308 @@
+
+/* ==========================================================================
+   終端機主題元件（本課專用）
+   ========================================================================== */
+/* 指令各部分的顏色：全站固定，圖、拆解器、速查表都用同一組 */
+:root {
+  --k-prog: var(--m1);
+  --k-sub: var(--m2);
+  --k-opt: var(--m4);
+  --k-arg: var(--m3);
+  --k-op: var(--m0);
+  --k-var: var(--m5);
+  --term-prompt: #7CE577;
+  --term-dim: #A3A3A3;
+  --term-err: #FF8F8F;
+}
+
+/* 品牌的游標 */
+.brand .cursor { display: inline-block; width: .55em; height: 1em; margin-left: 2px; vertical-align: -.12em; background: currentColor; animation: cursor-blink 1.1s steps(1) infinite; }
+@keyframes cursor-blink { 50% { opacity: 0; } }
+
+/* ---------- 終端機播放器 ---------- */
+.tw { display: grid; gap: var(--sp-4); }
+@media (min-width: 900px) { .tw.side { grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr); align-items: start; } }
+.tw-win { border: var(--bw-lg) solid var(--ink); background: var(--code-bg); box-shadow: var(--shadow-off) var(--shadow-off) 0 var(--ink); min-width: 0; }
+.tw-bar { display: flex; align-items: center; gap: var(--sp-2); padding: var(--sp-2) var(--sp-3); border-bottom: var(--bw-sm) solid var(--ink); background: var(--surface); font-family: var(--font-ui); font-size: var(--fs-small); }
+.tw-bar .label { font-size: .75rem; }
+.tw-bar .ttl { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 700; }
+.tw-screen { margin: 0; padding: var(--sp-4); min-height: 11rem; max-height: 22rem; overflow: auto; color: var(--code-ink); font-family: var(--font-mono); font-size: var(--fs-code); line-height: 1.65; white-space: pre-wrap; word-break: break-word; }
+.tw-screen .ln { display: block; }
+.tw-screen .p { color: var(--term-prompt); font-weight: 700; }
+.tw-screen .c { color: #FFFFFF; }
+.tw-screen .o { color: var(--code-ink); }
+.tw-screen .o.dim { color: var(--term-dim); }
+.tw-screen .o.err { color: var(--term-err); }
+.tw-screen .o.enter { animation: tw-out var(--dur-comp) var(--ease-mech) both; }
+@keyframes tw-out { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
+.tw-screen .caret { display: inline-block; width: .6em; height: 1.1em; vertical-align: -.2em; background: var(--term-prompt); animation: cursor-blink 1.1s steps(1) infinite; }
+.tw-panel { display: grid; gap: var(--sp-3); min-width: 0; }
+.tw-controls { display: flex; flex-wrap: wrap; gap: var(--sp-2); }
+.tw-note { padding: var(--sp-3) var(--sp-4); border: var(--bw-sm) solid var(--ink); background: var(--surface); min-height: 5.5em; line-height: 1.7; }
+.tw-note .step { display: block; font-family: var(--font-ui); font-weight: 700; font-size: var(--fs-small); margin-bottom: var(--sp-1); }
+.tw-dots { display: flex; flex-wrap: wrap; gap: 6px; }
+.tw-dots span { width: 14px; height: 14px; border: 2px solid var(--ink); background: var(--surface); transition: background-color var(--dur-comp); }
+.tw-dots span.on { background: var(--primary); }
+
+/* ---------- 指令拆解器 ---------- */
+.anat { display: grid; gap: var(--sp-4); }
+.anat-presets, .chip-row { display: flex; flex-wrap: wrap; gap: var(--sp-2); }
+.anat > *, .fs-side > *, .pf > *, .pathf > *, .ros > * { min-width: 0; }
+.anat-presets .btn, .fs-actions .btn { max-width: 100%; white-space: normal; overflow-wrap: anywhere; text-align: left; }
+.anat-presets .btn { font-family: var(--font-mono); font-size: .8125rem; text-transform: none; letter-spacing: 0; }
+.anat-input { display: flex; gap: var(--sp-2); flex-wrap: wrap; }
+.anat-input input { flex: 1 1 16rem; min-width: 0; min-height: 44px; padding: var(--sp-2) var(--sp-3); border: var(--bw-sm) solid var(--ink); background: var(--surface); color: var(--ink); font-family: var(--font-mono); font-size: .9375rem; }
+.anat-line { display: flex; flex-wrap: wrap; gap: var(--sp-3) var(--sp-2); align-items: flex-start; padding: var(--sp-4); border: var(--bw-lg) solid var(--ink); background: var(--surface); }
+.tok { display: inline-grid; justify-items: center; gap: 6px; animation: tok-in var(--dur-comp) var(--ease-snap) both; animation-delay: calc(var(--i, 0) * 70ms); }
+@keyframes tok-in { from { opacity: 0; transform: translateY(-10px) rotate(-3deg); } to { opacity: 1; transform: none; } }
+.tok code { display: block; padding: 4px 8px; border: var(--bw-sm) solid var(--ink); background: var(--kc, var(--surface)); color: var(--on-color); font-family: var(--font-mono); font-size: 1rem; font-weight: 700; white-space: pre; }
+.tok small { font-family: var(--font-ui); font-size: .75rem; font-weight: 700; line-height: 1.2; text-align: center; }
+.tok[data-k="prog"] { --kc: var(--k-prog); }
+.tok[data-k="sub"] { --kc: var(--k-sub); }
+.tok[data-k="opt"] { --kc: var(--k-opt); }
+.tok[data-k="arg"] { --kc: var(--k-arg); }
+.tok[data-k="op"] { --kc: var(--k-op); }
+.tok[data-k="var"] { --kc: var(--k-var); }
+.anat-list { margin: 0; padding: 0; list-style: none; display: grid; gap: var(--sp-2); }
+.anat-list li { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: var(--sp-3); align-items: start; margin: 0; padding: var(--sp-2) var(--sp-3); border: 2px solid var(--ink); background: var(--bg); }
+.anat-list code.k { padding: 2px 6px; border: 2px solid var(--ink); background: var(--kc, var(--surface)); color: var(--on-color); font-weight: 700; }
+.legend { display: flex; flex-wrap: wrap; gap: var(--sp-2); font-size: var(--fs-small); }
+.legend span { display: inline-flex; align-items: center; gap: 6px; }
+.legend i { width: 16px; height: 16px; border: 2px solid var(--ink); background: var(--kc); }
+
+/* ---------- 資料夾樹 ---------- */
+.fs { display: grid; gap: var(--sp-4); }
+@media (min-width: 900px) { .fs { grid-template-columns: minmax(0, 1fr) minmax(0, 1.1fr); align-items: start; } }
+.fs-tree { margin: 0; padding: var(--sp-3) var(--sp-4); border: var(--bw-lg) solid var(--ink); background: var(--surface); font-family: var(--font-mono); font-size: .9375rem; list-style: none; }
+.fs-tree ul { list-style: none; margin: 0; padding-left: 1.4em; border-left: 2px dashed var(--ink-muted); }
+.fs-tree li { margin: 2px 0; }
+.fs-node { display: inline-flex; align-items: center; gap: 6px; padding: 1px 6px; border: 2px solid transparent; transition: background-color var(--dur-comp), border-color var(--dur-comp), color var(--dur-comp); }
+.fs-node.is-file { color: var(--ink-muted); }
+.fs-node.is-here { background: var(--primary); color: var(--on-color); border-color: var(--ink); font-weight: 700; }
+.fs-node.is-trail { border-color: var(--ink); border-style: dashed; }
+.fs-node .here-tag { font-family: var(--font-ui); font-size: .7rem; padding: 0 4px; background: var(--ink); color: var(--bg); }
+.fs-side { display: grid; gap: var(--sp-3); min-width: 0; }
+.fs-actions { display: flex; flex-wrap: wrap; gap: var(--sp-2); }
+.fs-actions .btn { font-family: var(--font-mono); text-transform: none; letter-spacing: 0; font-size: .8125rem; }
+
+/* ---------- 管線動畫：直向輸送帶，每站左邊是指令、右邊是流出的資料 ---------- */
+.pf { display: grid; gap: var(--sp-4); }
+.pf-stages { display: grid; gap: var(--sp-6); }
+.pf-stage { position: relative; display: grid; gap: var(--sp-2) var(--sp-4); padding: var(--sp-3); border: var(--bw-lg) solid var(--ink); background: var(--surface); transition: background-color var(--dur-comp), opacity var(--dur-comp), transform var(--dur-comp) var(--ease-snap); }
+@media (min-width: 640px) { .pf-stage { grid-template-columns: minmax(10rem, 15rem) minmax(0, 1fr); align-items: start; } }
+.pf-stage.is-active { background: var(--highlight); color: var(--on-color); box-shadow: var(--shadow-off-sm) var(--shadow-off-sm) 0 var(--ink); }
+.pf-stage.is-pending { opacity: .6; }
+.pf-head { display: grid; gap: var(--sp-1); align-content: start; }
+.pf-stage code.cmd { display: block; padding: 4px 8px; background: var(--code-bg); color: var(--code-ink); font-size: .875rem; white-space: pre-wrap; overflow-wrap: anywhere; }
+.pf-stage + .pf-stage::before { content: ""; position: absolute; left: 2rem; top: calc(-1 * var(--sp-6) - var(--bw-lg)); width: var(--bw-lg); height: var(--sp-6); background: var(--ink); }
+.pf-stage + .pf-stage::after { content: ""; position: absolute; left: calc(2rem - 7px); top: -14px; border: 9px solid transparent; border-top-color: var(--ink); border-bottom: 0; }
+.pf-lines { margin: 0; padding: 0; list-style: none; display: flex; flex-wrap: wrap; gap: 6px; align-content: flex-start; min-height: 2rem; font-family: var(--font-mono); font-size: .8125rem; }
+.pf-lines li { margin: 0; padding: 2px 8px; border: 2px solid var(--ink); background: var(--bg); color: var(--ink); animation: pf-in var(--dur-comp) var(--ease-mech) both; animation-delay: calc(var(--i, 0) * 80ms); }
+.pf-stage.is-active .pf-lines li { background: var(--surface); }
+.pf-lines li.err { background: var(--danger-soft); color: var(--on-color); }
+@keyframes pf-in { from { opacity: 0; transform: translateY(-10px); } to { opacity: 1; transform: none; } }
+.pf-label { font-family: var(--font-ui); font-size: .75rem; font-weight: 700; }
+
+/* ---------- PATH 搜尋 ---------- */
+.pathf { display: grid; gap: var(--sp-4); }
+.pathf-dirs { margin: 0; padding: 0; list-style: none; display: grid; gap: var(--sp-2); counter-reset: dir; }
+.pathf-dirs li { counter-increment: dir; display: grid; grid-template-columns: 2.2em minmax(0, 1fr) auto; gap: var(--sp-2); align-items: center; margin: 0; padding: var(--sp-2) var(--sp-3); border: var(--bw-sm) solid var(--ink); background: var(--surface); font-family: var(--font-mono); font-size: .875rem; transition: background-color var(--dur-comp); word-break: break-all; }
+.pathf-dirs li::before { content: counter(dir); font-family: var(--font-display); }
+.pathf-dirs li.is-checking { background: var(--highlight); color: var(--on-color); box-shadow: var(--shadow-off-sm) var(--shadow-off-sm) 0 var(--ink); }
+.pathf-dirs li.is-miss { background: var(--bg); color: var(--ink-muted); }
+.pathf-dirs li.is-hit { background: var(--success); color: var(--on-color); box-shadow: var(--shadow-off-sm) var(--shadow-off-sm) 0 var(--ink); }
+.pathf-dirs .res { font-family: var(--font-ui); font-weight: 700; font-size: .8125rem; white-space: nowrap; }
+
+/* ---------- 方言對照 ---------- */
+.ros { display: grid; gap: var(--sp-4); }
+.ros-grid { display: grid; gap: var(--sp-4); }
+@media (min-width: 900px) { .ros-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+.ros-card { border: var(--bw-lg) solid var(--ink); background: var(--code-bg); min-width: 0; animation: tw-out var(--dur-comp) var(--ease-mech) both; animation-delay: calc(var(--i, 0) * 60ms); }
+.ros-card header { display: flex; align-items: center; gap: var(--sp-2); padding: var(--sp-2) var(--sp-3); border-bottom: var(--bw-sm) solid var(--ink); background: var(--surface); font-family: var(--font-ui); font-weight: 700; font-size: var(--fs-small); }
+.ros-card header small { margin-left: auto; font-weight: 500; color: var(--ink-muted); }
+.ros-card pre { margin: 0; padding: var(--sp-3) var(--sp-4); color: var(--code-ink); font-family: var(--font-mono); font-size: .875rem; line-height: 1.6; white-space: pre-wrap; word-break: break-word; }
+.ros-card.is-legacy header { background: var(--neutral); color: var(--on-color); }
+.ros-card.is-legacy header small { color: var(--on-color); }
+.btn[aria-pressed="true"] { --face: var(--primary); --face-ink: var(--on-color); }
+
+/* ---------- 首頁的拆解動畫 ---------- */
+.hero-grid { display: grid; gap: var(--sp-6); }
+@media (min-width: 1000px) { .hero-grid { grid-template-columns: minmax(0, 1.05fr) minmax(0, 1fr); align-items: center; } }
+.herodemo { border: var(--bw-lg) solid var(--ink); background: var(--code-bg); box-shadow: 10px 10px 0 var(--ink); transform: rotate(1deg); }
+.herodemo .tw-screen { min-height: 7.5rem; font-size: 1.0625rem; }
+.herodemo .hd-parts { display: flex; flex-wrap: wrap; gap: var(--sp-2); padding: var(--sp-3) var(--sp-4) var(--sp-4); min-height: 5.5rem; align-content: flex-start; border-top: var(--bw-sm) dashed #555; }
+.herodemo .tok small { color: var(--code-ink); }
+
+@media (prefers-reduced-motion: reduce) {
+  .brand .cursor, .tw-screen .caret { animation: none; }
+  .tok, .pf-lines li, .ros-card, .tw-screen .o.enter { animation: none !important; }
+  .pf-stage.is-active, .pathf-dirs li.is-checking, .pathf-dirs li.is-hit { transform: none; }
+  .herodemo { transform: none; }
+}
+
+/* SVG 裡的終端機畫面：顏色寫在 class，才不會被 .figure svg text 的預設色蓋掉 */
+.figure svg .fill-term { fill: #111111; }
+.figure svg text.t-prompt { fill: #7CE577; font-family: var(--font-mono); font-weight: 700; }
+.figure svg text.t-cmd { fill: #FFFFFF; font-family: var(--font-mono); }
+.figure svg text.t-out { fill: #F2F0E6; font-family: var(--font-mono); }
+.figure svg text.t-dim { fill: #A3A3A3; }
+.figure svg text.t-err { fill: #FF8F8F; font-family: var(--font-mono); }
+.figure svg .mono, .figure svg text.mono { font-family: var(--font-mono); }
+
+/* 靜態階段圖：不播放、不動，只呈現結構 */
+.pf.is-static .pf-lines li { animation: none; }
+.pf.is-static .pf-stage + .pf-stage::before, .pf.is-static .pf-stage + .pf-stage::after { opacity: .55; }
+.pf-note { margin: var(--sp-2) 0 0; font-size: var(--fs-small); line-height: 1.6; }
+
+/* knobs 拉桿試算 */
+.lv-sliders { display: grid; gap: var(--sp-3); }
+.lv-row { display: grid; gap: var(--sp-1); }
+.lv-row input[type="range"] { width: 100%; accent-color: var(--ink); }
+.lv-ends { display: flex; justify-content: space-between; gap: var(--sp-2); font-size: var(--fs-label); color: var(--ink-muted); font-weight: 500; }
+.lv-meter { height: 28px; border: var(--bw-sm) solid var(--ink); background: var(--bg); overflow: hidden; }
+.lv-fill { display: block; height: 100%; background: var(--m0); transform-origin: left center; transition: transform var(--dur-comp) var(--ease-mech); }
+.lv-out { margin: 0; }
+.kn-rows { display: grid; gap: var(--sp-2); }
+.kn-row { display: grid; grid-template-columns: minmax(6rem, 9rem) minmax(0, 1fr) auto; gap: var(--sp-3); align-items: center; font-size: var(--fs-small); }
+.kn-row strong { font-family: var(--font-ui); min-width: 5em; text-align: right; }
+.hero-fig { margin: 0; } .hero-fig svg { width: 100%; height: auto; display: block; }
+
+/* jw 互動元件外框（從 adhd-planning-course 移植） */
+.jw { display: grid; gap: var(--sp-3); padding: var(--sp-4); border: var(--bw-lg) solid var(--ink); background: var(--surface); box-shadow: var(--shadow-off) var(--shadow-off) 0 var(--ink); min-width: 0; }
+.jw > * { min-width: 0; }
+.jw-head { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2); font-family: var(--font-ui); font-weight: 700; font-size: var(--fs-small); }
+.jw-head .grow { flex: 1; min-width: 0; }
+.jw-note { margin: 0; font-size: var(--fs-small); line-height: 1.7; }
+.jw-note:empty { display: none; }
+.tw-controls { display: flex; flex-wrap: wrap; gap: var(--sp-2); }
+.jw-row { display: flex; flex-wrap: wrap; gap: var(--sp-2); align-items: center; }
+.jw .btn[aria-pressed="true"] { --face: var(--ink); --face-ink: var(--bg); background: var(--ink); color: var(--bg); }
+.jw label { font-weight: 700; font-size: var(--fs-small); }
+.kn-row .lv-meter { min-width: 4rem; }
+@media (max-width: 560px) { .kn-row { grid-template-columns: minmax(0, 1fr); gap: var(--sp-1); padding-bottom: var(--sp-2); border-bottom: var(--bw-sm) dashed var(--ink-muted); } .kn-row strong { text-align: left; min-width: 0; } }
+
+/* 互動元件與首頁主視覺裡的 SVG 也套用主題 class（原本只套在 .figure） */
+:is(.jw, .hero-fig) svg .fill-ink { fill: var(--ink); }
+:is(.jw, .hero-fig) svg .stroke-ink { stroke: var(--ink); }
+:is(.jw, .hero-fig) svg .fill-surface { fill: var(--surface); }
+:is(.jw, .hero-fig) svg .fill-bg { fill: var(--bg); }
+:is(.jw, .hero-fig) svg text { fill: var(--ink); font-family: var(--font-body); }
+:is(.jw, .hero-fig) svg .on-color, :is(.jw, .hero-fig) svg .on-color text, :is(.jw, .hero-fig) svg text.on-color { fill: var(--on-color); }
+:is(.jw, .hero-fig) svg .mono { font-family: var(--font-mono); }
+
+/* pyrun：Python 執行器 */
+.pyrun .run-code { width: 100%; font-family: var(--font-mono); font-size: var(--fs-small); padding: var(--sp-3); border: var(--bw-sm) solid var(--ink); background: var(--bg); color: var(--ink); resize: vertical; }
+.py-out { display: grid; gap: var(--sp-2); min-width: 0; }
+.py-stdout, .py-file { margin: 0; max-height: 22rem; overflow: auto; font-size: var(--fs-label); }
+.py-fig { display: block; max-width: 100%; height: auto; border: var(--bw-sm) solid var(--ink); background: #fff; }
+.pyrun .run-code { white-space: pre; overflow-x: auto; }
+
+/* m5chart：同一份資料切換圖表類型 */
+.m5c-fig, .m6-fig { min-width: 0; }
+.m5c-fig svg, .m6-fig svg { display: block; width: 100%; height: auto; }
+.m5c-fig:focus-visible, .m6-fig:focus-visible { outline: 4px solid var(--focus, var(--ink)); outline-offset: 4px; }
+.m5c-legend { flex-wrap: wrap; }
+.m5c-leg { display: inline-flex; align-items: center; gap: var(--sp-2); font-size: var(--fs-small); }
+.m5c-leg[aria-pressed="false"] { opacity: .5; text-decoration: line-through; }
+.m5c-sw { display: inline-block; width: 14px; height: 14px; border: var(--bw-sm) solid var(--ink); }
+.m5c-tip { margin: 0; min-height: 3em; font-size: var(--fs-label); overflow-wrap: anywhere; }
+
+/* m6resample、m6rolling：時間序列的逐步動畫 */
+.m6-flyer { transition: transform 450ms var(--ease-mech, ease-out); }
+@media (prefers-reduced-motion: reduce) { .m6-flyer { transition: none; } }
+.m6-out { margin: 0; padding: var(--sp-3); font-size: var(--fs-label); background: var(--ink); color: var(--bg); white-space: pre; overflow-x: auto; }
+.m6rs .btn:disabled, .m6rl .btn:disabled { opacity: .45; cursor: not-allowed; }
+
+/* ---------- m1frame、m1select：DataFrame 結構與選取 ---------- */
+.m1-wrap { max-width: 100%; overflow-x: auto; border: var(--bw-sm) solid var(--ink); }
+.m1-table { border-collapse: collapse; width: 100%; font-family: var(--font-mono); font-size: var(--fs-small); }
+.m1-table th, .m1-table td { padding: .35rem .6rem; border: 1px solid var(--ink-muted); text-align: right; white-space: nowrap; transition: background-color .15s, color .15s; }
+.m1-table thead th { background: var(--bg); font-weight: 800; text-align: center; vertical-align: bottom; }
+.m1-table tbody th { background: var(--bg); font-weight: 800; text-align: left; }
+.m1-table .m1-corner { color: var(--ink-muted); font-style: italic; text-align: left; }
+.m1-table .is-on { background: var(--m3); color: var(--on-color); }
+.m1-table th.is-on { background: var(--m0); color: var(--on-color); }
+.m1-pos { display: block; font-weight: 400; font-size: .75em; color: var(--ink-muted); line-height: 1.2; }
+.m1-table th.is-on .m1-pos { color: var(--on-color); }
+.m1-code { margin: 0; padding: var(--sp-3); background: var(--bg); border: var(--bw-sm) solid var(--ink); font-size: var(--fs-label); overflow-x: auto; white-space: pre; }
+.m1s-presets { display: flex; flex-wrap: wrap; gap: var(--sp-2); }
+.m1s-presets .btn { text-transform: none; font-family: var(--font-mono); font-size: var(--fs-label); max-width: 100%; white-space: normal; overflow-wrap: anywhere; text-align: left; }
+.m1s-pos { font-size: var(--fs-label); color: var(--ink-muted); }
+.m1s .m1-mask { display: none; text-align: center; }
+.show-mask .m1s .m1-mask { display: table-cell; }
+.m1-table, .m1-code, .m1s-presets .btn, .m1s-grid select { font-variant-ligatures: none; font-feature-settings: "calt" 0, "liga" 0; }
+.m1s td.m1-mask { color: var(--ink-muted); }
+.m1s td.m1-mask.is-true { background: var(--m1); color: var(--on-color); font-weight: 800; }
+.m1s-build { margin: 0; padding: var(--sp-3); border: var(--bw-sm) dashed var(--ink); display: grid; gap: var(--sp-3); min-width: 0; }
+.m1s-build legend { font-weight: 800; font-size: var(--fs-small); padding: 0 var(--sp-2); }
+.m1s-grid { display: grid; grid-template-columns: auto minmax(0, 1fr) auto minmax(0, 1fr); gap: var(--sp-2); align-items: center; }
+.m1s-grid select { min-width: 0; width: 100%; font-family: var(--font-mono); font-size: var(--fs-small); padding: .3rem; border: var(--bw-sm) solid var(--ink); background: var(--surface); color: var(--ink); }
+@media (max-width: 480px) { .m1s-grid { grid-template-columns: auto minmax(0, 1fr); } }
+@media (prefers-reduced-motion: reduce) { .m1-table th, .m1-table td { transition: none; } }
+
+/* 模組 4：統計元件（m4meanmed、m4corr、m4sampdist、m4ciwalk） */
+.m4-plot svg { display: block; width: 100%; height: auto; }
+.m4co .m4-plot svg { max-width: 26rem; margin: 0 auto; }
+.m4-chips { display: flex; flex-wrap: wrap; gap: var(--sp-2); font-size: var(--fs-small); }
+.m4-chips span { padding: var(--sp-1) var(--sp-2); border: var(--bw-sm) solid var(--ink); background: var(--bg); }
+.m4-chips b { margin-right: .3em; }
+
+/* m7declutter：改圖前後 */
+.m7d-fig { min-width: 0; }
+.m7d-fig svg { display: block; width: 100%; height: auto; background: var(--surface); border: var(--bw-sm) solid var(--ink); }
+.m7d .m7d-grid { stroke: var(--ink-muted); stroke-width: 1; opacity: .55; }
+.m7d .m7d-event { stroke: var(--ink); stroke-width: 2; stroke-dasharray: 6 5; }
+.m7d svg text.m7d-unit { fill: var(--ink-muted); }
+
+/* m7lazy：立刻執行 vs 惰性求值 */
+.m7lz-code { margin: 0; padding: var(--sp-3); font-size: var(--fs-label); background: var(--ink); color: var(--bg); white-space: pre; overflow-x: auto; min-height: 3.2em; }
+.m7lz-cols { display: grid; grid-template-columns: repeat(auto-fit, minmax(14rem, 1fr)); gap: var(--sp-3); }
+.m7lz-col { display: grid; align-content: start; gap: var(--sp-2); padding: var(--sp-3); border: var(--bw-sm) solid var(--ink); background: var(--surface); min-width: 0; }
+.m7lz-plan { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--sp-2); min-height: 6em; }
+.m7lz-node { padding: var(--sp-2) var(--sp-3); border: var(--bw-sm) solid var(--ink); font-size: var(--fs-small); overflow-wrap: anywhere; }
+.m7lz-node.is-done { background: var(--m1); color: var(--on-color); }
+.m7lz-node.is-plan { background: var(--bg); border-style: dashed; }
+.m7lz-node.is-opt { background: var(--m7); color: var(--on-color); }
+.m7lz-node.is-run { background: var(--success); color: var(--on-color); }
+.m7lz-node :is(code) { color: inherit; }
+.m7lz-rows { margin: 0; font-size: var(--fs-small); }
+.m7lz-anim .m7lz-node:last-child { animation: m7lz-in 360ms var(--ease-mech, ease-out); }
+@keyframes m7lz-in { from { opacity: 0; transform: translateY(-6px); } to { opacity: 1; transform: none; } }
+@media (prefers-reduced-motion: reduce) { .m7lz-anim .m7lz-node:last-child { animation: none; } }
+
+/* 模組 2、3：m2fence、m3split、m3merge、m3melt */
+.m2f-stage svg, .m3-stage svg { display: block; width: 100%; height: auto; }
+.m2f-fence { opacity: 0.9; }
+.m3-stage, .m3m-stage { border: var(--bw-sm) solid var(--ink); background: var(--bg); padding: var(--sp-2); min-width: 0; }
+.m3-stage:focus-visible, .m3m-stage:focus-visible { outline: 3px solid var(--focus, var(--info)); outline-offset: 2px; }
+.m3-mv { transition: transform 0.7s ease, opacity 0.5s ease; }
+.m3-still .m3-mv { transition: none; }
+.m3w-lh, .m3w-lt { transition: opacity 0.4s ease; }
+.m3w-hl rect { stroke-width: 5; }
+.m3m-box { display: grid; gap: var(--sp-3); min-width: 0; }
+.m3m-src { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: var(--sp-3); }
+.m3m-cap { margin: 0 0 var(--sp-1); font-family: var(--font-ui); font-weight: 700; font-size: var(--fs-small); }
+.m3m-tw { overflow-x: auto; }
+.m3m-t { border-collapse: collapse; font-family: var(--font-mono); font-size: var(--fs-label); width: 100%; }
+.m3m-t th, .m3m-t td { border: var(--bw-sm) solid var(--ink); padding: 2px 6px; text-align: left; white-space: nowrap; }
+.m3m-t th { background: var(--surface); }
+.m3m-t tr.is-now td { background: var(--m2); color: var(--on-color); font-weight: 700; }
+.m3m-t tr.is-match td { background: var(--m3); color: var(--on-color); font-weight: 700; }
+.m3m-t tr.is-now td:first-child::before { content: '▶ '; }
+.m3m-t tr.is-match td:first-child::before { content: '✓ '; }
+.m3m-t td.is-nan { color: var(--danger-ink, var(--ink)); font-style: italic; }
+.m3m-t tr.is-new td { animation: m3m-in 0.6s ease both; background: var(--m0); color: var(--on-color); }
+@keyframes m3m-in { from { opacity: 0; transform: translateY(-12px); } to { opacity: 1; transform: none; } }
+.m3-still .m3m-t tr.is-new td { animation: none; }
+@media (prefers-reduced-motion: reduce) {
+  .m3-mv, .m3w-lh, .m3w-lt { transition: none; }
+  .m3m-t tr.is-new td { animation: none; }
+}
+@media (max-width: 480px) {
+  .m1-table { font-size: var(--fs-label); }
+  .m1-table th, .m1-table td { padding: .25rem .3rem; }
+  .m1-table tbody th { white-space: normal; overflow-wrap: anywhere; min-width: 3.5em; }
+}
+
+/* 程式碼不用連字：== 、>= 照原樣顯示，初學者照打不會打錯 */
+code, pre, kbd, samp, textarea, .mono, .run-code { font-variant-ligatures: none; font-feature-settings: "liga" 0, "calt" 0; }

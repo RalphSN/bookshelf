@@ -1,0 +1,406 @@
+<script>
+/* ==========================================================================
+   模組 5：效能：索引與查詢計畫
+   ========================================================================== */
+defineTerms({
+  '索引': { en: 'index', def: '依某幾個欄位另外排好序的一份資料結構，每一筆記著「鍵值 → 那一列在哪裡」。有了它，查詢不用從頭讀整張表。代價是佔空間、寫入變慢。', example: '`CREATE INDEX idx_orders_member ON orders(member_id);`', lesson: '5-1' },
+  'B-tree': { en: 'B-tree', def: '資料庫存表與索引最常用的樹狀結構：每個節點是一整頁（SQLite 預設 4096 位元組），一頁可以放幾百個鍵，所以樹很矮，百萬筆資料通常只有 3 層。', example: '找會員 45：根頁 → 中間頁 → 葉頁，讀 3 頁就找到。', lesson: '5-1' },
+  '全表掃描': { en: 'full table scan', def: '沒有可用的索引時，資料庫從第一頁讀到最後一頁，逐列檢查條件。表越大越慢，讀取量和列數成正比。', example: 'SQLite 的查詢計畫寫 `SCAN orders`。', lesson: '5-1' },
+  '查詢計畫': { en: 'query plan', def: '資料庫在真正執行查詢之前，決定「要用哪個索引、表要用什麼順序讀、要不要另外排序」的執行步驟。同一句 SQL 可以有很多種計畫，由規劃器挑成本最低的。', example: '`SEARCH orders USING INDEX idx_orders_customer (customer_id=?)`', lesson: '5-2' },
+  'EXPLAIN': { en: 'EXPLAIN / EXPLAIN QUERY PLAN', def: '放在查詢前面，不執行查詢，只把資料庫打算怎麼執行的計畫印出來。SQLite 給人看的版本是 `EXPLAIN QUERY PLAN`；PostgreSQL 用 `EXPLAIN`（加 `ANALYZE` 會真的執行並量時間）。', example: '`EXPLAIN QUERY PLAN SELECT * FROM orders WHERE customer_id = 3;`', lesson: '5-2' },
+  '覆蓋索引': { en: 'covering index', def: '查詢需要的欄位全部都在索引裡，資料庫只讀索引就能回答，不必再回到表裡拿整列。SQLite 的計畫會寫 `USING COVERING INDEX`。', example: '索引 `(customer_id)` 加上 rowid，剛好能回答 `SELECT id FROM orders WHERE customer_id = 3`。', lesson: '5-2' },
+});
+
+defineSources({
+  'm5-sqlite-fileformat': { title: 'SQLite：Database File Format（table b-tree 與 index b-tree）', url: 'https://www.sqlite.org/fileformat2.html' },
+  'm5-sqlite-pagesize': { title: 'SQLite：PRAGMA page_size（3.12.0 起預設 4096 位元組）', url: 'https://www.sqlite.org/pragma.html#pragma_page_size' },
+  'm5-sqlite-qp': { title: 'SQLite：Query Planning（索引如何加速查詢、覆蓋索引）', url: 'https://www.sqlite.org/queryplanner.html' },
+  'm5-sqlite-eqp': { title: 'SQLite：EXPLAIN QUERY PLAN（輸出格式不保證穩定）', url: 'https://www.sqlite.org/eqp.html' },
+  'm5-sqlite-opt': { title: 'SQLite：The SQLite Query Optimizer Overview（LIKE 最佳化、多欄索引、OR、ANALYZE）', url: 'https://www.sqlite.org/optoverview.html' },
+  'm5-sqlite-expridx': { title: 'SQLite：Indexes On Expressions', url: 'https://www.sqlite.org/expridx.html' },
+  'm5-sqlite-analyze': { title: 'SQLite：ANALYZE 與 PRAGMA optimize', url: 'https://www.sqlite.org/lang_analyze.html' },
+  'm5-pg-explain': { title: 'PostgreSQL 文件：Using EXPLAIN', url: 'https://www.postgresql.org/docs/current/using-explain.html' },
+});
+
+/* 圖用的小工具：方框、箭頭 */
+function m5Box(x, y, w, h, color, title, sub, size = 18) {
+  const look = color ? `style="fill:var(--${color})" class="stroke-ink"` : 'class="fill-surface stroke-ink"';
+  const ink = color ? ' class="on-color"' : '';
+  const ty = sub ? y + h / 2 - 4 : y + h / 2 + 6;
+  return `<rect x="${x}" y="${y}" width="${w}" height="${h}" ${look} stroke-width="3"/>`
+    + `<text x="${x + w / 2}" y="${ty}" text-anchor="middle" font-size="${size}" font-weight="900"${ink}>${title}</text>`
+    + (sub ? `<text x="${x + w / 2}" y="${y + h / 2 + 20}" text-anchor="middle" font-size="${size}"${ink}>${sub}</text>` : '');
+}
+function m5Marker(id) {
+  return `<defs><marker id="${id}" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" class="fill-ink"/></marker></defs>`;
+}
+function m5Line(d, id) { return `<path d="${d}" class="stroke-ink" stroke-width="3" fill="none" marker-end="url(#${id})"/>`; }
+
+/* 5-1：索引項目與表的列（會員編號 → rowid） */
+const M5_INDEX_ROWS = [['7', 2], ['7', 5], ['12', 4], ['45', 1], ['88', 3]];
+const M5_TABLE_ROWS = [[1, '45', 300], [2, '7', 120], [3, '88', 860], [4, '12', 450], [5, '7', 990]];
+
+/* 5-1 範例資料：一頁存 275 列、一頁放 350 個索引鍵，接近實測的 100 萬列表 */
+const M5_BENCH_PY = `"""比較有沒有索引時，用會員編號找訂單要多久。
+用法：python bench_index.py（只會在目前資料夾建立 bench.db，約 27 MB）
+"""
+import random
+import sqlite3
+import time
+
+ROWS = 1_000_000
+
+conn = sqlite3.connect("bench.db")
+conn.execute("DROP TABLE IF EXISTS orders")
+conn.execute("CREATE TABLE orders (id INTEGER PRIMARY KEY, member_id INTEGER, amount INTEGER)")
+random.seed(42)
+with conn:
+    conn.executemany(
+        "INSERT INTO orders (member_id, amount) VALUES (?, ?)",
+        ((random.randint(1, 200_000), random.randint(50, 5_000)) for _ in range(ROWS)),
+    )
+
+
+def timed(label: str) -> None:
+    start = time.perf_counter()
+    for member in range(1, 101):
+        conn.execute("SELECT amount FROM orders WHERE member_id = ?", (member,)).fetchall()
+    ms = (time.perf_counter() - start) * 1000 / 100
+    plan = conn.execute("EXPLAIN QUERY PLAN SELECT amount FROM orders WHERE member_id = ?", (1,)).fetchone()[3]
+    print(f"{label}：平均每次 {ms:.3f} ms　計畫：{plan}")
+
+
+timed("沒有索引")
+conn.execute("CREATE INDEX idx_orders_member ON orders(member_id)")
+timed("有索引")
+conn.close()
+`;
+
+/* 5-2、5-3 共用的範例資料：門市訂單 */
+const M5_SHOP_SETUP = `CREATE TABLE customers (id INTEGER PRIMARY KEY, name TEXT, city TEXT, email TEXT);
+INSERT INTO customers VALUES
+ (1,'阿明','台北','ming@example.com'),(2,'小華','台中','hua@gmail.com'),
+ (3,'美玲','高雄','mei@example.com'),(4,'志豪','台北','hao@gmail.com'),
+ (5,'怡君','台南','yi@example.com'),(6,'家豪','新竹','jia@gmail.com'),
+ (7,'淑芬','台北','fen@example.com'),(8,'冠宇','台中','yu@example.com');
+CREATE TABLE orders (id INTEGER PRIMARY KEY, customer_id INTEGER REFERENCES customers(id),
+  store TEXT, amount INTEGER, created_at TEXT);
+INSERT INTO orders (customer_id, store, amount, created_at) VALUES
+ (1,'信義店',1200,'2026-10-28'),(3,'左營店',860,'2026-11-02'),(3,'左營店',450,'2026-11-05'),
+ (2,'公益店',2450,'2026-11-06'),(4,'信義店',300,'2026-11-10'),(1,'信義店',990,'2026-11-12'),
+ (5,'中西店',1500,'2026-11-15'),(3,'信義店',720,'2026-11-18'),(6,'竹北店',640,'2026-11-20'),
+ (7,'信義店',2100,'2026-11-22'),(8,'公益店',380,'2026-11-25'),(2,'公益店',1750,'2026-11-28'),
+ (4,'信義店',560,'2026-12-01'),(1,'信義店',830,'2026-12-02'),(5,'中西店',270,'2026-12-03');`;
+
+defineLessons({
+  '5-1': {
+    goals: [
+      '說出索引是什麼，以及 B-tree 為什麼讀幾頁就能找到一筆',
+      '估算有索引與全表掃描各要讀多少頁，理解差距為什麼隨資料量變大',
+      '判斷什麼時候該建索引、什麼時候不該',
+    ],
+    analogy: {
+      text: ['一本 600 頁的食譜書，要找「三杯雞」在哪一頁：沒有書末索引，只能從第 1 頁翻到最後一頁；有索引，翻到「三」開頭那一頁，看到「三杯雞……212」，直接翻到 212 頁。', '資料庫的[[索引]]就是書末那幾頁：另外依某個欄位排好序，每一筆記著「這個值在第幾列」。從頭翻到尾的做法叫[[全表掃描]]。'],
+      limit: ['書末索引只有一層、要靠人眼找；資料庫的索引是一棵很多層的樹，每一層都用比大小決定往哪一邊走。另外書只印一次，資料表每天都在新增，每新增一列，索引也要跟著改。'],
+    },
+    model: {
+      svg: `<svg viewBox="0 0 560 320" role="img" aria-label="索引與表的關係：左邊是依會員編號排好序的索引，每一筆記著會員編號和 rowid；右邊是表，依 rowid 存放，會員編號沒有順序。查會員 7 時，在索引找到兩筆，分別指到表的 rowid 2 和 rowid 5">
+        ${m5Marker('m5a1')}
+        <text x="10" y="26" font-size="18" font-weight="900">WHERE 會員 = 7</text>
+        <rect x="10" y="44" width="230" height="260" class="fill-surface stroke-ink" stroke-width="3"/>
+        <rect x="10" y="44" width="230" height="40" style="fill:var(--m5)" class="stroke-ink" stroke-width="3"/>
+        <text x="125" y="70" text-anchor="middle" font-size="18" font-weight="900" class="on-color">索引：排好序</text>
+        ${M5_INDEX_ROWS.map(([k, r], i) => `<text x="30" y="${120 + i * 40}" font-size="18"${k === '7' ? ' font-weight="900"' : ''}>會員 ${k} → rowid ${r}</text>`).join('')}
+        <rect x="320" y="44" width="230" height="260" class="fill-surface stroke-ink" stroke-width="3"/>
+        <rect x="320" y="44" width="230" height="40" style="fill:var(--m2)" class="stroke-ink" stroke-width="3"/>
+        <text x="435" y="70" text-anchor="middle" font-size="18" font-weight="900" class="on-color">表：沒有順序</text>
+        ${M5_TABLE_ROWS.map(([r, k, amt], i) => `<text x="336" y="${120 + i * 40}" font-size="18"${k === '7' ? ' font-weight="900"' : ''}>rowid ${r}：會員 ${k}</text><text x="540" y="${120 + i * 40}" text-anchor="end" font-size="18">${amt}</text>`).join('')}
+        ${m5Line('M242 114 L318 154', 'm5a1')}${m5Line('M242 154 L318 274', 'm5a1')}
+      </svg>`,
+      caption: '索引是另一份依鍵排好序的清單，每一筆記著 rowid；找到鍵，再用 rowid 回表拿整列。真實的索引把這份清單切成一頁一頁，疊成一棵 B-tree。',
+    },
+    define: [
+      { term: '索引', en: 'index', def: '依某些欄位另外排好序的資料結構，記著「鍵值 → 列的位置」，讓查詢不用讀整張表。', example: '`CREATE INDEX idx_orders_member ON orders(member_id);`' },
+      { term: 'B-tree', en: 'B-tree', def: '每個節點是一整頁、一頁放很多鍵的平衡樹。樹很矮，從根走到葉只要讀幾頁。', example: '100 萬列的索引實測 3 層。' },
+      { term: '全表掃描', en: 'full table scan', def: '從頭到尾讀完整張表、逐列檢查條件。讀取量和表的大小成正比。', example: '計畫寫 `SCAN orders`。' },
+    ],
+    examples: {
+      blocks: [
+        { type: 'heading', id: 'pages', text: '資料庫是一頁一頁讀的' },
+        'SQLite 把整個資料庫切成固定大小的「頁」（page），3.12.0 起預設每頁 4096 位元組。不管你只要一列還是一千列，磁碟都是一次讀一整頁，所以衡量查詢快慢的單位是「讀了幾頁」，不是「看了幾列」。',
+        '每張表、每個索引在檔案裡都是一棵獨立的 [[B-tree]]。表的樹依 rowid 排序，資料放在最底層的葉頁；索引的樹依你指定的欄位排序，葉頁裡放「鍵值＋rowid」，不放整列資料。',
+        { type: 'heading', id: 'walk', text: '一層層往下找：B-tree 查找 vs 全表掃描' },
+        '下面這棵索引樹存了會員編號 1 到 90。選一個要找的會員編號，按「下一步」一層一層看：在每一頁裡比大小，決定往哪個子頁走。再切到「全表掃描」，比較要讀幾頁。',
+        { type: 'widget', name: 'm5btree', props: { targets: [7, 45, 88] } },
+        '索引查找只讀了 3 頁索引，再回表拿整列；全表掃描必須讀完全部 9 頁。就算第 2 頁就看到會員 45，掃描也不能停：表不是依會員編號排序，後面可能還有同一位會員的訂單。',
+        { type: 'heading', id: 'scale', text: '差距隨資料量放大' },
+        'B-tree 的層數大約是「log 以每頁鍵數為底的列數」。每頁放 350 個鍵時，350 × 350 = 12 萬、350 × 350 × 350 ≈ 4,300 萬：資料從 1 萬列長到 4,000 萬列，層數只從 2 變 4。全表掃描則是列數多 10 倍、頁數就多 10 倍。拉動看看：',
+        { type: 'widget', name: 'knobs', props: { title: '讀幾頁才找得到（估算）', sliders: [
+          { id: 'exp', label: '表的列數', min: 3, max: 9, step: 1, value: 6, format: (x) => (10 ** x).toLocaleString() },
+          { id: 'rpp', label: '一頁放幾列資料', min: 20, max: 500, step: 5, value: 275, unit: '列' },
+          { id: 'fan', label: '一頁放幾個索引鍵', min: 50, max: 1000, step: 10, value: 350, unit: '個' },
+          { id: 'hits', label: '符合條件的列數', min: 1, max: 100, step: 1, value: 5, unit: '列' },
+        ], compute: (v) => {
+          const rows = 10 ** v.exp;
+          const tablePages = Math.ceil(rows / v.rpp);
+          const idxDepth = Math.max(1, Math.ceil(Math.log(rows) / Math.log(v.fan)));
+          const tableDepth = Math.max(0, Math.ceil(Math.log(tablePages) / Math.log(v.fan))) + 1;
+          const seek = idxDepth + v.hits * tableDepth;
+          return { rows: [
+            { label: '全表掃描', value: `${tablePages.toLocaleString()} 頁`, ratio: 1 },
+            { label: '索引層數', value: `${idxDepth} 層`, ratio: Math.min(1, idxDepth / 6) },
+            { label: '索引查找＋回表', value: `${seek.toLocaleString()} 頁`, ratio: Math.min(1, seek / tablePages) },
+          ], note: '預設 100 萬列、一頁 275 列、一頁 350 個鍵、符合 5 列：全表掃描讀 3,637 頁；索引 3 層，加上 5 次回表（表的 B-tree 也是 3 層），最多約 18 頁。這組預設接近下方實測的表：100 萬列的表佔 3,639 頁，索引與表實際都是 3 層。估算沒有算快取：根頁和中間頁通常已經在記憶體裡，實際讀磁碟的頁數更少。' };
+        } } },
+        { type: 'heading', id: 'measure', text: '實測：100 萬列的訂單表' },
+        '用 Python 內建的 sqlite3 建一張 100 萬列的表，同一個查詢各跑 100 次取平均。只會在目前資料夾建立 `bench.db`，跑完可以自己刪掉。',
+        { type: 'code', lang: 'python', title: 'bench_index.py', code: M5_BENCH_PY },
+        { type: 'code', lang: 'text', title: '輸出（Windows 11、Python 3.14、SQLite 3.50；2026-12-04 實測）', code: '沒有索引：平均每次 44.622 ms　計畫：SCAN orders\n有索引：平均每次 0.100 ms　計畫：SEARCH orders USING INDEX idx_orders_member (member_id=?)' },
+        '同一個查詢快了約 450 倍。數字會隨電腦不同，但「掃描隨列數線性變慢、索引查找幾乎不變」這個趨勢不會變。計畫裡的 `SCAN` 和 `SEARCH` 怎麼讀，下一課（5-2）細說。',
+        { type: 'heading', id: 'cost', text: '索引不是免費的' },
+        { type: 'svg', svg: `<svg viewBox="0 0 560 240" role="img" aria-label="新增一筆訂單時，資料庫要寫入表本身的 B-tree，還要分別更新每一個索引的 B-tree；有兩個索引就要改三棵樹">
+          ${m5Marker('m5a2')}
+          ${m5Box(10, 90, 150, 60, 'm7', 'INSERT', '一筆訂單')}
+          ${m5Box(230, 16, 180, 56, 'm2', '表 orders', '')}
+          ${m5Box(230, 92, 180, 56, 'm5', 'idx_member', '')}
+          ${m5Box(230, 168, 180, 56, 'm5', 'idx_date', '')}
+          ${m5Line('M160 110 L228 50', 'm5a2')}${m5Line('M160 120 H228', 'm5a2')}${m5Line('M160 130 L228 190', 'm5a2')}
+          <text x="430" y="96" font-size="18" font-weight="900">改三棵樹</text>
+          <text x="430" y="126" font-size="18">每多一個</text>
+          <text x="430" y="152" font-size="18">索引就多</text>
+          <text x="430" y="178" font-size="18">改一棵</text>
+        </svg>`, caption: '索引讓讀變快，讓寫變慢，也佔空間：上面實測的表 3,639 頁，建完一個索引後整個檔案變成 6,536 頁。' },
+        { type: 'table', head: ['情況', '建索引？', '為什麼'], rows: [
+          ['常用來篩選的欄位（`WHERE member_id = ?`）', '建', '最典型的用途'],
+          ['[[外鍵]]欄位（`orders.customer_id`）', '建', 'JOIN 與刪除父表時都會用到；SQLite 不會自動幫外鍵建索引'],
+          ['[[主鍵]]、[[唯一約束]]的欄位', '不用另外建', '已經自動有索引'],
+          ['只有幾百列的小表', '通常不用', '整張表只有幾頁，掃描就很快'],
+          ['值只有兩三種的欄位（性別、是否啟用）', '先量再說', '一次要取回一半的列時，索引幫不上忙'],
+          ['大量寫入、很少查詢的記錄表', '少建', '每個索引都會拖慢寫入'],
+        ], caption: '原則：依「實際會跑的查詢」建索引，不要每個欄位都建。' },
+        { type: 'heading', id: 'deep', text: '深入：為什麼是 B-tree，不是二元樹' },
+        '二元樹每個節點只有 2 個分支，100 萬筆要 20 層；每一層都可能是一次磁碟讀取。B-tree 把一整頁當成一個節點，一頁放幾百個鍵、就有幾百個分支，同樣 100 萬筆只要 3 層。設計的出發點是「讀一頁很貴，頁裡比大小很便宜」。',
+        'SQLite 的表樹只在葉頁放資料、中間頁只放鍵和子頁指標（這種變形常被稱為 B+tree）；索引樹的每一筆是「鍵＋rowid」。所以 `WHERE member_id = ?` 是先走索引樹拿到 rowid，再走表樹拿整列：兩次查找。下一課的[[覆蓋索引]]就是想辦法省掉第二次。',
+        '範圍查詢也受惠：葉頁依鍵排序，`WHERE created_at BETWEEN …` 只要找到起點，再往右讀相鄰的葉頁即可。雜湊（hash）索引查單一值很快，但做不到範圍與排序，所以通用資料庫的預設都是 B-tree。',
+      ],
+    },
+    mistakes: [
+      { wrong: '查詢慢就把每個欄位都建一個索引。', why: '每個索引都佔空間、讓每次 INSERT／UPDATE 多改一棵樹；很多索引根本不會被用到。', right: '先找出慢的查詢，用 `EXPLAIN QUERY PLAN` 確認它在 `SCAN`，再針對它的 WHERE 欄位建索引（5-2）。' },
+      { wrong: '以為設了外鍵，資料庫就會自動幫外鍵欄位建索引。', why: 'SQLite 只自動為主鍵與 UNIQUE 建索引，外鍵欄位沒有；JOIN 與刪除父表時會掃描整張子表。', right: '外鍵欄位自己建索引：`CREATE INDEX idx_orders_customer ON orders(customer_id);`' },
+      { wrong: '在只有 200 列的設定表上加索引，期待變快。', why: '整張表只有幾頁，掃描本來就很快；索引反而多一次查找和回表。', right: '小表不用急著建索引；資料長到幾萬列、而且查詢真的慢，再量一次。' },
+    ],
+    practice: [
+      { level: '深入思考', type: 'reveal', q: ['訂單表有 2,000 萬列，每天新增 5 萬列。報表查詢 `WHERE store = ? AND created_at >= ?` 很慢。同事建議「store 和 created_at 各建一個索引」，另一位建議「建一個 (store, created_at) 的雙欄索引」。從讀和寫兩方面比較。'], answer: ['讀：SQLite 每張表通常只挑一個索引來用。兩個單欄索引時，它只能用其中一個（例如 store），再逐列檢查日期；雙欄索引的葉頁依「門市，再依日期」排序，可以直接跳到「這家門市、這天以後」那一段連續讀。', '寫：兩個單欄索引，每次 INSERT 要改兩棵索引樹；一個雙欄索引只改一棵。每天 5 萬列，差距不大，但沒有理由多付。', '結論：建 (store, created_at)。順序也有關係：等號條件的欄位放前面、範圍條件放後面，5-3 會用查詢計畫驗證。'] },
+    ],
+    keypoints: [
+      '資料庫一次讀一頁；索引是另外排好序的 B-tree，幾層就找到，全表掃描則要讀完整張表。',
+      'B-tree 一頁放幾百個鍵，所以很矮：100 萬列實測 3 層，資料多 10 倍，層數幾乎不變。',
+      '索引讓讀變快、讓寫變慢也佔空間：依實際的慢查詢建，外鍵欄位記得建。',
+    ],
+    sources: ['m5-sqlite-fileformat', 'm5-sqlite-pagesize', 'm5-sqlite-qp'],
+  },
+
+  '5-2': {
+    goals: [
+      '用 EXPLAIN QUERY PLAN 看一個查詢會掃描還是用索引',
+      '讀懂 SCAN、SEARCH、USING INDEX、COVERING INDEX、TEMP B-TREE',
+      '用「建索引 → 再看一次計畫」確認改動真的有效',
+    ],
+    analogy: {
+      text: ['導航 app 在你按「出發」之前，會先比較幾條路線：走高速公路、走平面道路、繞外環，估算每條要多久，再挑一條給你看。', '資料庫的規劃器（planner）也是這樣：同一句 SQL 有好幾種執行方法，它估算成本後挑一種，這就是[[查詢計畫]]。[[EXPLAIN]] 就是「先顯示路線，不要出發」。'],
+      limit: ['導航有即時路況；SQLite 的規劃器預設只知道有哪些索引、不知道資料分布，要跑過 `ANALYZE` 才有統計可以參考。它挑的路線是估算，不保證最快。'],
+    },
+    model: {
+      svg: `<svg viewBox="0 0 560 270" role="img" aria-label="查詢的執行流程：SQL 查詢交給規劃器，規劃器比較兩種做法，一是全表掃描，二是用索引查找，挑出成本較低的計畫後才執行；EXPLAIN QUERY PLAN 在挑完計畫之後就停下來，把計畫印出來">
+        ${m5Marker('m5b1')}
+        ${m5Box(10, 20, 130, 64, 'm0', 'SQL 查詢', '')}
+        ${m5Box(190, 20, 160, 64, 'm5', '規劃器', '比較做法')}
+        ${m5Box(410, 20, 140, 64, 'm3', '執行', '回傳結果')}
+        ${m5Line('M140 52 H188', 'm5b1')}${m5Line('M350 52 H408', 'm5b1')}
+        ${m5Box(150, 130, 120, 56, '', 'SCAN', '整張表')}
+        ${m5Box(290, 130, 120, 56, '', 'SEARCH', '用索引')}
+        ${m5Line('M250 84 L215 128', 'm5b1')}${m5Line('M290 84 L345 128', 'm5b1')}
+        <rect x="150" y="214" width="400" height="44" style="fill:var(--m4)" class="stroke-ink" stroke-width="3"/>
+        <text x="350" y="243" text-anchor="middle" font-size="18" font-weight="900" class="on-color">EXPLAIN：挑完就停，印出計畫</text>
+        ${m5Line('M350 186 V212', 'm5b1')}
+      </svg>`,
+      caption: '先看計畫、再改索引、再看一次計畫：不用等資料量大到變慢才發現問題。',
+    },
+    define: [
+      { term: '查詢計畫', en: 'query plan', def: '資料庫執行一句查詢的具體步驟：讀哪張表、用哪個索引、要不要另外排序。', example: '`SCAN orders`' },
+      { term: 'EXPLAIN', en: 'EXPLAIN QUERY PLAN', def: '不執行查詢，只印出計畫。SQLite 用 `EXPLAIN QUERY PLAN`，PostgreSQL 用 `EXPLAIN`。', example: '`EXPLAIN QUERY PLAN SELECT …`' },
+      { term: '覆蓋索引', en: 'covering index', def: '查詢要的欄位都在索引裡，不必回表。', example: '計畫寫 `USING COVERING INDEX`。' },
+    ],
+    examples: {
+      blocks: [
+        { type: 'heading', id: 'first', text: '第一步：沒有索引時的計畫' },
+        '下面的資料是 8 位顧客、15 筆門市訂單。在查詢前面加上 `EXPLAIN QUERY PLAN`，資料庫就不會真的查，而是回傳計畫。結果的 `detail` 欄才是重點，前三欄是內部編號，可以略過。',
+        { type: 'widget', name: 'sqlrun', props: { title: '找顧客 3 的訂單：沒有索引', setup: M5_SHOP_SETUP, query: 'EXPLAIN QUERY PLAN\nSELECT * FROM orders WHERE customer_id = 3;', note: '預期 `detail` 是 `SCAN orders`：逐列檢查整張表。把 `EXPLAIN QUERY PLAN` 那一行刪掉再執行，會看到真正的 3 筆訂單。' } },
+        { type: 'heading', id: 'second', text: '第二步：建索引，再看一次' },
+        { type: 'widget', name: 'sqlrun', props: { title: '建索引後的計畫', setup: M5_SHOP_SETUP, query: 'CREATE INDEX idx_orders_customer ON orders(customer_id);\n\nEXPLAIN QUERY PLAN\nSELECT * FROM orders WHERE customer_id = 3;', note: '預期 `SEARCH orders USING INDEX idx_orders_customer (customer_id=?)`。括號裡是「用哪個條件在索引裡查」；`?` 代表值，計畫不管你查的是 3 還是 7。' } },
+        { type: 'svg', svg: `<svg viewBox="0 0 560 250" role="img" aria-label="一行查詢計畫的拆解：SEARCH 表示只讀一部分的列；orders 是表名；USING INDEX idx_orders_customer 是用到的索引；括號裡的 customer_id=? 是在索引裡查找的條件">
+          ${m5Marker('m5b2')}
+          ${m5Box(10, 20, 110, 52, 'm5', 'SEARCH', '')}
+          ${m5Box(130, 20, 100, 52, 'm2', 'orders', '')}
+          ${m5Box(240, 20, 170, 52, 'm1', 'USING INDEX', '')}
+          ${m5Box(420, 20, 130, 52, 'm6', '(條件=?)', '')}
+          ${m5Line('M65 72 V118', 'm5b2')}${m5Line('M180 72 V178', 'm5b2')}${m5Line('M325 72 V118', 'm5b2')}${m5Line('M485 72 V178', 'm5b2')}
+          <text x="10" y="144" font-size="18">只讀一部分</text>
+          <text x="130" y="204" font-size="18">哪張表</text>
+          <text x="250" y="144" font-size="18">用了哪個索引</text>
+          <text x="420" y="204" font-size="18">怎麼查索引</text>
+          <text x="10" y="238" font-size="18" font-weight="900">SCAN 則是：讀整張表（或依索引順序讀全部）</text>
+        </svg>`, caption: '一行計畫從左讀到右：動作、表、用什麼讀、用哪個條件。' },
+        { type: 'heading', id: 'words', text: '常見的計畫字眼' },
+        { type: 'table', head: ['計畫裡寫', '意思', '通常是好事嗎'], rows: [
+          ['`SCAN orders`', '[[全表掃描]]：逐列讀完整張表', '大表上出現就要注意；小表沒關係'],
+          ['`SEARCH orders USING INDEX idx (customer_id=?)`', '用索引找到一部分的列，再回表拿整列', '好'],
+          ['`SEARCH orders USING COVERING INDEX idx (…)`', '只讀索引就夠，不回表', '最好'],
+          ['`SEARCH orders USING INTEGER PRIMARY KEY (rowid=?)`', '直接用主鍵（rowid）找', '最好'],
+          ['`SCAN orders USING INDEX idx`', '依索引的順序讀全部的列（通常為了省掉排序）', '看情況：仍然讀全部'],
+          ['`USE TEMP B-TREE FOR ORDER BY`', '結果要另外排序，建了一棵暫時的樹', '資料多時會慢；可以用索引的順序省掉'],
+          ['`MULTI-INDEX OR`', '`OR` 的兩邊各用一個索引，再合併', '好，但兩邊都要有索引'],
+        ], caption: '以上是 SQLite 3.49（這頁的 sql.js）與 3.50 的實際輸出；官方說明輸出格式可能隨版本改變，只拿來人工判讀，不要寫程式解析它。' },
+        { type: 'heading', id: 'cover', text: '覆蓋索引與排序' },
+        '同一個索引，查詢要的欄位不同，計畫就不同。下面一次跑兩句：第一句只要 `id` 和 `customer_id`，第二句要整列而且依金額排序。',
+        { type: 'widget', name: 'sqlrun', props: { title: '覆蓋索引 vs 另外排序', setup: M5_SHOP_SETUP, query: 'CREATE INDEX idx_orders_customer ON orders(customer_id);\n\nEXPLAIN QUERY PLAN\nSELECT id, customer_id FROM orders WHERE customer_id = 3;\n\nEXPLAIN QUERY PLAN\nSELECT * FROM orders WHERE customer_id = 3 ORDER BY amount;', note: '第一句：`USING COVERING INDEX`，因為索引的每一筆本來就帶著 rowid（也就是 id）。第二句：先 `SEARCH`，再 `USE TEMP B-TREE FOR ORDER BY`。試試把索引改成 `ON orders(customer_id, amount)`，第二句的暫時排序就消失了。' } },
+        { type: 'heading', id: 'join', text: 'JOIN 的計畫：誰在外圈' },
+        'JOIN（2-2）的計畫會有好幾行，順序就是巢狀迴圈的順序：第一行是外圈，逐列讀；第二行是內圈，對外圈的每一列各查一次。內圈那一行一定要是 `SEARCH`，不然就是「外圈每一列，都把內圈整張表掃一遍」。',
+        { type: 'widget', name: 'sqlrun', props: { title: '每位顧客的消費總額', setup: M5_SHOP_SETUP, query: 'CREATE INDEX idx_orders_customer ON orders(customer_id);\n\nEXPLAIN QUERY PLAN\nSELECT c.name, SUM(o.amount)\nFROM customers c JOIN orders o ON o.customer_id = c.id\nGROUP BY c.id;', note: '預期兩行：`SCAN c`（外圈讀每位顧客），`SEARCH o USING INDEX idx_orders_customer (customer_id=?)`（內圈用索引找那位顧客的訂單）。刪掉 CREATE INDEX 那行再執行，看計畫怎麼變。' } },
+        { type: 'heading', id: 'routine', text: '讀計畫的三個問題' },
+        '拿到一份計畫，不用每個字都懂，依序問三件事就夠了。第一，大表上有沒有 `SCAN`？有的話，看那張表的 WHERE 條件有沒有可以用的索引。第二，`SEARCH` 後面寫的是 `INDEX` 還是 `COVERING INDEX`？前者每找到一列都要回表，結果列數很多時，考慮把常用的欄位加進索引。',
+        '第三，有沒有 `USE TEMP B-TREE`？代表結果要另外排序或分組。資料只有幾百列時無所謂；要排序幾十萬列時，讓索引的欄位順序剛好等於 ORDER BY 的順序，就能省掉這一步。問完三題、改完索引，再看一次計畫，然後用實際時間確認。',
+        { type: 'table', head: ['SQLite 計畫寫', 'PostgreSQL 的 EXPLAIN 寫', '意思'], rows: [
+          ['`SCAN t`', '`Seq Scan on t`', '全表掃描'],
+          ['`SEARCH t USING INDEX i`', '`Index Scan using i on t`', '用索引找，再回表'],
+          ['`SEARCH t USING COVERING INDEX i`', '`Index Only Scan using i on t`', '只讀索引'],
+          ['（沒有對應）', '`Bitmap Index Scan` ＋ `Bitmap Heap Scan`', '先用索引收集位置，再依頁的順序回表'],
+          ['`USE TEMP B-TREE FOR ORDER BY`', '`Sort`', '另外排序'],
+        ], caption: 'PostgreSQL 的每一行還會附上 `cost=起始..總成本 rows=估計列數 width=平均位元組`；成本是規劃器自己的單位，不是毫秒。' },
+        { type: 'heading', id: 'deep', text: '深入：計畫是估算，要用實際時間驗證' },
+        'SQLite 的規劃器以成本估算挑計畫，預設只知道有哪些索引。跑過 `ANALYZE`（或定期跑 `PRAGMA optimize`）之後，它會把每個索引「平均一個值對到幾列」存進 `sqlite_stat1`，多個索引可選時就能挑比較準的那個。統計不會自動更新，資料大幅變動後要重跑。',
+        '`EXPLAIN QUERY PLAN` 只說「打算怎麼做」，不說花了多久。真正要比快慢，用 5-1 那樣的計時程式，或在 sqlite3 命令列打 `.timer on`。PostgreSQL 的 `EXPLAIN ANALYZE` 會真的執行查詢並列出每一步的實際時間與列數，對 UPDATE、DELETE 用時要包在交易裡再回滾。',
+        { type: 'list', items: [
+          '少了 `QUERY PLAN` 兩個字：SQLite 的 `EXPLAIN` 會印出幾十行虛擬機指令（bytecode），那是給 SQLite 開發者看的。',
+          '輸出格式會變：3.24.0 大改過一次、3.36.0 又小改；舊文章裡的 `SCAN TABLE orders` 就是舊格式。',
+          'sqlite3 命令列有 `.eqp on`：之後每句查詢執行前都會自動印出計畫。',
+        ] },
+      ],
+    },
+    mistakes: [
+      { wrong: '只打 `EXPLAIN SELECT …`，看到一大串 opcode 就放棄。', why: 'SQLite 的 `EXPLAIN` 是虛擬機指令清單；給人看的計畫要加 `QUERY PLAN`。', right: '`EXPLAIN QUERY PLAN SELECT …`，看 `detail` 欄。' },
+      { wrong: '建完索引就認定查詢會變快，沒有再看計畫。', why: '條件寫法不對（例如對欄位套函式），規劃器根本用不到這個索引，計畫仍然是 `SCAN`。', right: '建索引後立刻再跑一次 `EXPLAIN QUERY PLAN`，確認變成 `SEARCH … USING INDEX`。' },
+      { wrong: '寫程式去解析計畫文字，例如偵測到 SCAN 就發警報。', why: '官方明說輸出格式會隨版本改變，3.24.0、3.36.0 都改過。', right: '計畫只拿來人工判讀；自動監控改用實際執行時間（慢查詢日誌、計時）。' },
+    ],
+    practice: [
+      { level: '深入思考', type: 'reveal', q: ['報表查詢 `SELECT store, SUM(amount) FROM orders WHERE created_at >= \'2026-11-01\' GROUP BY store` 的計畫是 `SCAN orders` 加 `USE TEMP B-TREE FOR GROUP BY`。你可以建一個索引。建在哪些欄位、什麼順序？各有什麼代價？'], answer: ['選項一：`(created_at)`。WHERE 變成 `SEARCH`，只讀 11 月以後的列；但每一列都要回表拿 store 和 amount，而且 GROUP BY 仍要暫時排序。', '選項二：`(created_at, store, amount)`。查詢要的三個欄位都在索引裡，變成覆蓋索引，完全不回表；GROUP BY 仍要排序，因為索引先依日期排。', '選項三：`(store, created_at, amount)`。可以依索引順序分組、省掉暫時排序，但 WHERE 的日期不是第一欄，會變成依索引順序讀全部的列。', '結論：要看「11 月以後」佔全表多少。只佔一小部分，選二最好；佔大部分，選三可能比較快。用計時實測，別只看計畫。'] },
+    ],
+    keypoints: [
+      '`EXPLAIN QUERY PLAN` 不執行查詢，只印出計畫；看 `detail` 欄。',
+      '`SCAN` 是讀整張表，`SEARCH … USING INDEX` 是用索引，`COVERING INDEX` 連回表都省了。',
+      '建索引後一定要再看一次計畫，並用實際時間驗證；計畫只是估算。',
+    ],
+    sources: ['m5-sqlite-eqp', 'm5-sqlite-qp', 'm5-sqlite-analyze', 'm5-pg-explain'],
+  },
+
+  '5-3': {
+    minutes: 12, // 內文的 < 比較符號會被字數估算當成標籤刪掉；實際約 11 分鐘＋SQL 範例
+    goals: [
+      '認出讓索引失效的四種寫法：對欄位套函式、開頭萬用字元、欄位順序不對、OR 混到沒索引的欄位',
+      '把這些寫法改成用得到索引的版本，並用計畫確認',
+      '知道查詢以外的慢：缺統計、太多索引、鎖等待',
+    ],
+    analogy: {
+      text: ['電話簿依「姓，再依名字」排序。要找「陳志明」很快；要找「所有名字叫志明的人」，就只能整本翻，因為「名字」不是排序的第一層。', '要找「電話號碼尾數是 168 的人」也一樣：電話簿根本不是依電話排序的。大部分的慢查詢都是這種情況：明明有索引，但你問問題的方式，剛好用不上它的排序。'],
+      limit: ['電話簿翻不到時你會放棄；資料庫不會放棄，它會默默改成[[全表掃描]]，結果一樣正確、只是變慢。所以慢查詢不會報錯，只能靠計畫和計時發現。'],
+    },
+    model: {
+      svg: `<svg viewBox="0 0 560 300" role="img" aria-label="雙欄索引依門市、再依日期排序。條件是門市等於信義店而且日期在 11 月以後時，可以直接跳到連續的一段；只有日期條件時，符合的列分散在每家門市裡，只能全部讀">
+        <text x="10" y="26" font-size="18" font-weight="900">索引 (store, created_at) 的葉頁順序</text>
+        ${[['信義店', '10-28'], ['信義店', '11-10'], ['信義店', '11-22'], ['公益店', '11-06'], ['公益店', '11-25'], ['左營店', '11-02'], ['左營店', '11-18']].map(([s, d], i) => {
+          const hit = s === '信義店' && d >= '11';
+          const late = d >= '11';
+          return `<rect x="${10 + i * 78}" y="44" width="72" height="70" ${hit ? 'style="fill:var(--m3)" class="stroke-ink"' : 'class="fill-surface stroke-ink"'} stroke-width="3"/>`
+            + `<text x="${46 + i * 78}" y="74" text-anchor="middle" font-size="18" font-weight="900"${hit ? ' class="on-color"' : ''}>${s}</text>`
+            + `<text x="${46 + i * 78}" y="100" text-anchor="middle" font-size="18"${hit ? ' class="on-color"' : ''}>${d}</text>`
+            + (late ? `<text x="${46 + i * 78}" y="198" text-anchor="middle" font-size="18" font-weight="900">●</text>` : '');
+        }).join('')}
+        <text x="10" y="150" font-size="18">store = 信義店 AND 日期 ≥ 11-01：連續一段</text>
+        <text x="10" y="236" font-size="18">只有 日期 ≥ 11-01：符合的 ● 散在各處</text>
+        <text x="10" y="270" font-size="18" font-weight="900">左邊的欄位先用等號，索引才幫得上忙</text>
+      </svg>`,
+      caption: '[[多欄索引]]像電話簿：先依第一欄排，第一欄相同才依第二欄排。跳過第一欄，排序就派不上用場。',
+    },
+    define: [
+      { term: '多欄索引', en: 'composite index', def: '同時依好幾個欄位排序的索引：先依第一欄排，第一欄相同才依第二欄排。只能從最左邊的欄位開始用。', example: '`CREATE INDEX idx_orders_store_date ON orders(store, created_at);`' },
+      { term: '運算式索引', en: 'index on expression', def: '依某個運算式的結果建的索引，例如 `lower(email)`。查詢裡的運算式要和索引裡的一字不差才會用到。', example: '`CREATE INDEX idx_email_lower ON customers(lower(email));`' },
+    ],
+    examples: {
+      blocks: [
+        { type: 'heading', id: 'four', text: '四種讓索引失效的寫法' },
+        { type: 'table', head: ['寫法', '計畫', '改成'], rows: [
+          ["`WHERE substr(created_at, 1, 7) = '2026-11'`", '`SCAN`：索引存的是 created_at 原值，不是 substr 的結果', "`WHERE created_at >= '2026-11-01' AND created_at < '2026-12-01'`"],
+          ["`WHERE email LIKE '%@gmail.com'`", '`SCAN`：開頭不確定，無從在排序裡定位', '另存 domain 欄位並建索引；或改用全文搜尋（7-2）'],
+          ["`WHERE created_at >= ?`，索引是 `(store, created_at)`", '`SCAN`：跳過了索引的第一欄', '另建 `(created_at)`，或查詢補上 store 條件'],
+          ['`WHERE customer_id = 3 OR amount > 1000`', '`SCAN`：OR 的一邊沒有索引，整句只能掃描', '兩邊都建索引（變成 `MULTI-INDEX OR`），或拆成兩句 UNION'],
+        ], caption: '共同點：規劃器沒辦法利用索引的「排序」來縮小範圍。' },
+        { type: 'heading', id: 'func', text: '實驗一：對欄位套函式' },
+        '兩句查詢回答同一個問題「11 月有幾筆訂單」，結果一樣是 11 筆，但計畫不同。',
+        { type: 'widget', name: 'sqlrun', props: { title: '同樣的答案，不同的計畫', setup: M5_SHOP_SETUP, query: "CREATE INDEX idx_orders_date ON orders(created_at);\n\nSELECT COUNT(*) FROM orders WHERE substr(created_at, 1, 7) = '2026-11';\nSELECT COUNT(*) FROM orders WHERE created_at >= '2026-11-01' AND created_at < '2026-12-01';\n\nEXPLAIN QUERY PLAN SELECT * FROM orders WHERE substr(created_at, 1, 7) = '2026-11';\nEXPLAIN QUERY PLAN SELECT * FROM orders WHERE created_at >= '2026-11-01' AND created_at < '2026-12-01';", note: '預期兩個 COUNT 都是 11；第一個計畫 `SCAN orders`，第二個 `SEARCH orders USING INDEX idx_orders_date (created_at>? AND created_at<?)`。日期存成 `YYYY-MM-DD` 文字（1-4），依字串比大小剛好就是依日期比。' } },
+        '真的需要依函式結果查詢時，SQLite 可以建[[運算式索引]]：`CREATE INDEX idx_email_lower ON customers(lower(email));` 之後 `WHERE lower(email) = ?` 就會變成 `SEARCH`。前提是查詢裡的運算式要和索引裡的一字不差。',
+        { type: 'heading', id: 'like', text: '實驗二：LIKE 與大小寫' },
+        { type: 'widget', name: 'sqlrun', props: { title: '前綴比對也可能用不到索引', setup: M5_SHOP_SETUP, query: "CREATE INDEX idx_email ON customers(email);\nEXPLAIN QUERY PLAN SELECT * FROM customers WHERE email LIKE 'ming%';\n\nCREATE INDEX idx_email_nocase ON customers(email COLLATE NOCASE);\nEXPLAIN QUERY PLAN SELECT * FROM customers WHERE email LIKE 'ming%';", note: "預期第一個是 `SCAN customers`，第二個是 `SEARCH customers USING INDEX idx_email_nocase (email>? AND email<?)`。SQLite 的 LIKE 預設不分大小寫，所以只有不分大小寫（NOCASE）排序的索引才能拿來查前綴。開頭是 `%` 時兩種都只能掃描。" } },
+        { type: 'heading', id: 'order', text: '實驗三：多欄索引的欄位順序' },
+        { type: 'widget', name: 'sqlrun', props: { title: '同一個索引，三種條件', setup: M5_SHOP_SETUP, query: "CREATE INDEX idx_orders_store_date ON orders(store, created_at);\n\nEXPLAIN QUERY PLAN SELECT * FROM orders WHERE store = '信義店' AND created_at >= '2026-11-01';\nEXPLAIN QUERY PLAN SELECT * FROM orders WHERE store = '信義店';\nEXPLAIN QUERY PLAN SELECT * FROM orders WHERE created_at >= '2026-11-01';", note: '預期：第一句 `(store=? AND created_at>?)`，兩欄都用上；第二句 `(store=?)`，只用第一欄也可以；第三句 `SCAN orders`，跳過第一欄就用不上。規則：從最左邊的欄位開始、中間不能跳，等號在前、範圍條件放最後。' } },
+        { type: 'heading', id: 'worked', text: '完整範例：修好一個慢報表' },
+        '情境：門市主管每天早上看「信義店本月的訂單」，訂單表長到 50 萬列後，報表要等好幾秒。原本的查詢是這樣寫的：',
+        { type: 'code', lang: 'sql', title: '原本的查詢', code: "SELECT id, customer_id, amount\nFROM orders\nWHERE store = '信義店'\n  AND strftime('%Y-%m', created_at) = '2026-12';" },
+        '第一步，看計畫：`SCAN orders`，表上只有主鍵，沒有其他索引。第二步，改寫條件：`strftime` 套在欄位上，就算建了日期索引也用不到，所以改成範圍 `created_at >= \'2026-12-01\' AND created_at < \'2027-01-01\'`。',
+        '第三步，依條件建索引：門市是等號、日期是範圍，所以建 `(store, created_at)`，等號的欄位在前。第四步，再看一次計畫，應該變成 `SEARCH orders USING INDEX idx_orders_store_date (store=? AND created_at>? AND created_at<?)`。最後用 `.timer on` 比較前後時間，記下數字。',
+        { type: 'code', lang: 'sql', title: '改好的查詢與索引', code: "CREATE INDEX idx_orders_store_date ON orders(store, created_at);\n\nSELECT id, customer_id, amount\nFROM orders\nWHERE store = '信義店'\n  AND created_at >= '2026-12-01' AND created_at < '2027-01-01';" },
+        '如果這份報表每天都跑、而且只要這三個欄位，還可以把索引改成 `(store, created_at, customer_id, amount)`，變成覆蓋索引（5-2），連回表都省了。代價是索引變大、寫入變慢一點，值不值得要看報表多常跑。',
+        { type: 'heading', id: 'other', text: '不是查詢寫法的慢' },
+        { type: 'svg', svg: `<svg viewBox="0 0 560 250" role="img" aria-label="查詢慢的排查順序：先看查詢計畫有沒有 SCAN；沒有的話，看是不是一次取回太多列；再看是不是迴圈裡送了很多句；最後看是不是在等別人的寫入鎖">
+          ${m5Marker('m5c1')}
+          ${m5Box(10, 20, 250, 48, 'm5', '1 計畫有 SCAN？', '')}
+          ${m5Box(10, 96, 250, 48, 'm2', '2 一次取回太多列？', '')}
+          ${m5Box(10, 172, 250, 48, 'm1', '3 迴圈裡送很多句？', '')}
+          ${m5Box(300, 172, 250, 48, 'm7', '4 在等寫入鎖？', '')}
+          ${m5Line('M135 68 V94', 'm5c1')}${m5Line('M135 144 V170', 'm5c1')}${m5Line('M260 196 H298', 'm5c1')}
+          <text x="300" y="50" font-size="18">→ 建索引、改寫條件</text>
+          <text x="300" y="126" font-size="18">→ 分頁、只選需要的欄</text>
+          <text x="300" y="240" font-size="18">→ WAL、縮短交易（6-3）</text>
+          <text x="280" y="162" font-size="18">→ N+1，見 6-2</text>
+        </svg>`, caption: '照順序排查：先看計畫，再看資料量，再看程式怎麼呼叫，最後看是不是在等鎖。' },
+        { type: 'list', items: [
+          '一次拿太多：`SELECT *` 取回 10 萬列再在程式裡篩選。讓資料庫做篩選與彙總，只選需要的欄位；清單畫面用 `LIMIT` 分頁。',
+          'N+1 查詢：先查 50 位會員，再在迴圈裡對每位各查一次訂單，總共 51 句。每句都很快，加起來卻很慢；6-2 用 ORM 實際重現。',
+          '鎖等待：SQLite 同一時間只允許一個寫入者。另一支程式開著交易不提交，你的寫入就得等，看起來像「查詢很慢」。6-3 會用 WAL 模式與逾時設定處理。',
+          '太多索引：讀變快了，但每次寫入要改每一棵索引樹（5-1）。用不到的索引就刪掉。',
+        ] },
+        { type: 'heading', id: 'deep', text: '深入：規劃器有時故意不用索引' },
+        '索引查找每找到一列都要回表一次，而回表是隨機讀頁；全表掃描則是依序讀頁。當條件會取回表的一大部分（例如「狀態 = 已完成」佔 90%），全表掃描反而比較快。有統計資料（`ANALYZE`）時，規劃器會把這點算進去，所以看到 `SCAN` 不一定是錯的。',
+        '型別也會影響。SQLite 有[[型別親和性]]：欄位宣告成 TEXT、條件給數字時，它會先把數字轉成文字再比，所以索引照樣用得上；但如果你寫 `CAST(customer_id AS TEXT) = \'7\'`，這又變成對欄位套函式，就只能掃描。PostgreSQL 型別比較嚴格，型別不符時常常直接報錯或用不到索引（7-1）。',
+        { type: 'table', head: ['工具', '用途'], rows: [
+          ['`EXPLAIN QUERY PLAN`', '看計畫（5-2）'],
+          ['sqlite3 命令列 `.timer on`', '每句執行完印出花了多久'],
+          ['`ANALYZE`／`PRAGMA optimize`', '更新統計，讓規劃器估得準；官方建議長期執行的程式在關閉連線前跑 `PRAGMA optimize`'],
+          ['運算式索引 `ON t(lower(email))`', '一定要依函式結果查詢時使用'],
+        ] },
+      ],
+    },
+    mistakes: [
+      { wrong: "`WHERE strftime('%Y', created_at) = '2026'` 查今年的訂單。", why: '對欄位套函式，索引存的是原值，規劃器只能逐列算 strftime 再比，變成全表掃描。', right: "改成範圍：`WHERE created_at >= '2026-01-01' AND created_at < '2027-01-01'`。" },
+      { wrong: '建了 `(store, created_at)` 索引，就以為所有依日期的查詢都會變快。', why: '多欄索引只能從最左邊的欄位開始用；只有日期條件時跳過了 store，計畫是 SCAN。', right: '依查詢的條件決定欄位順序；常只依日期查，就另建 `(created_at)`。' },
+      { wrong: '查詢慢就先怪資料庫，改用更大的機器。', why: '多數慢查詢是寫法或缺索引造成的；全表掃描在 10 倍大的表上就慢 10 倍，換機器只是延後問題。', right: '照順序排查：計畫 → 取回的資料量 → 迴圈裡的查詢次數 → 鎖等待。' },
+    ],
+    practice: [],
+    keypoints: [
+      '對欄位套函式、LIKE 開頭是 %、跳過多欄索引的第一欄、OR 混到沒索引的欄位，都會變回全表掃描。',
+      '把條件改寫成直接比較欄位原值的範圍，並用計畫確認變成 SEARCH。',
+      '查詢以外的慢也要查：一次取回太多、N+1、鎖等待、太多索引。',
+    ],
+    sources: ['m5-sqlite-opt', 'm5-sqlite-expridx', 'm5-sqlite-analyze', 'm5-sqlite-eqp'],
+  },
+});
+</script>

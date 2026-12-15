@@ -1,0 +1,117 @@
+<script>
+/* ==========================================================================
+   課程資料：模組與單元清單。標題用 | 標出可以換行的詞組邊界。
+   單元內容由後面各模組的 defineLessons() 區塊補上。
+   ========================================================================== */
+const SITE = {
+  name: '後端 API 實作：從第一個端點到上線',
+  updated: '2026 年 12 月',
+  verifiedOn: '2026-12-10',
+  version: 'v1',
+};
+
+/* 首頁主視覺：一個請求經過伺服器的路線（結構圖，不是動畫） */
+const HERO_SVG = `<svg viewBox="0 0 560 400" role="img" aria-label="一個 HTTP 請求進到伺服器，依序經過路由、驗證輸入、檢查權限、商業邏輯與資料庫，最後產生回應">
+  <rect x="20" y="40" width="120" height="64" style="fill:var(--m4)" class="stroke-ink" stroke-width="4"/>
+  <text x="80" y="80" text-anchor="middle" font-size="18" font-weight="900" class="on-color">請求</text>
+  <path d="M140 72 H180" class="stroke-ink" stroke-width="4"/>
+  <rect x="180" y="20" width="360" height="300" class="fill-surface stroke-ink" stroke-width="4"/>
+  <text x="200" y="50" font-size="15" font-weight="900">你的伺服器</text>
+  ${[['路由', 'm1'], ['驗證輸入', 'm3'], ['檢查權限', 'm4'], ['商業邏輯', 'm2'], ['資料庫', 'm0']].map(([t, c], i) => `<rect x="210" y="${64 + i * 48}" width="300" height="38" style="fill:var(--${c})" class="stroke-ink" stroke-width="3"/><text x="360" y="${89 + i * 48}" text-anchor="middle" font-size="16" font-weight="900" class="on-color">${i + 1}　${t}</text>`).join('')}
+  <path d="M360 320 V350" class="stroke-ink" stroke-width="4"/>
+  <rect x="270" y="350" width="180" height="40" style="fill:var(--m5)" class="stroke-ink" stroke-width="4"/>
+  <text x="360" y="376" text-anchor="middle" font-size="16" font-weight="900" class="on-color">回應：狀態碼＋JSON</text>
+</svg>`;
+
+const COURSES = [
+  { id: 0, title: '起點：|伺服器在做什麼', short: '起點', desc: '前端、後端、API 的分工；從伺服器這端看 HTTP；寫出第一個會回應的伺服器。', lessons: [
+    ['0-1', '前端、後端、API：|誰負責什麼'],
+    ['0-2', 'HTTP：|從伺服器這端看'],
+    ['0-3', '第一個伺服器：|Node.js 與 Hono'],
+  ]},
+  { id: 1, title: '路由|與請求回應', short: '路由', desc: '路由與 HTTP 方法；路徑參數、查詢字串、請求 body；回應、狀態碼與統一的錯誤格式。', lessons: [
+    ['1-1', '路由：|網址對應到程式'],
+    ['1-2', '讀請求：|參數、查詢字串、body'],
+    ['1-3', '回應：|狀態碼與錯誤格式'],
+  ]},
+  { id: 2, title: '設計|REST API', short: '設計', desc: '資源與網址設計、分頁篩選排序、版本與相容性。', lessons: [
+    ['2-1', '資源與網址：|名詞、複數、方法'],
+    ['2-2', '分頁、篩選|與排序'],
+    ['2-3', '版本|與相容性'],
+  ]},
+  { id: 3, title: '輸入驗證|與資料庫', short: '資料', desc: '用 zod 驗證輸入；連上 SQLite；交易與同時寫入。', lessons: [
+    ['3-1', '輸入驗證：|不相信任何輸入'],
+    ['3-2', '連上資料庫：|查詢放在哪一層'],
+    ['3-3', '同時寫入：|交易與衝突'],
+  ]},
+  { id: 4, title: '認證|與授權', short: '授權', desc: '密碼雜湊與 session、token 與它的取捨、「這個人能不能動這筆資料」。', lessons: [
+    ['4-1', '登入：|密碼雜湊與 session'],
+    ['4-2', 'token：|JWT 與它的取捨'],
+    ['4-3', '授權：|能不能動這筆資料'],
+  ]},
+  { id: 5, title: 'Webhook、背景工作|與限流', short: '非同步', desc: '接收 Webhook（簽章與冪等）、把慢的事丟到背景、速率限制。', lessons: [
+    ['5-1', '接收 Webhook：|簽章與冪等'],
+    ['5-2', '背景工作：|佇列與重試'],
+    ['5-3', '速率限制：|保護你的 API'],
+  ]},
+  { id: 6, title: '測試|與文件', short: '測試', desc: '單元與整合測試、OpenAPI 文件與合約。', lessons: [
+    ['6-1', '測試：|單元與整合'],
+    ['6-2', 'OpenAPI：|文件與合約'],
+  ]},
+  { id: 7, title: '上線|前後', short: '上線', desc: '環境變數與設定、結構化日誌與錯誤追蹤、上線前的安全清單。', lessons: [
+    ['7-1', '設定：|環境變數與啟動檢查'],
+    ['7-2', '日誌|與錯誤追蹤'],
+    ['7-3', '安全清單：|CORS、注入、標頭'],
+  ]},
+  { id: 8, title: '一頁地圖', short: '地圖', desc: '整本書的一頁地圖：一個請求從進來到回應的每一站，以及會過時的內容。', lessons: [
+    ['8-1', '全書|一頁地圖'],
+  ]},
+];
+
+/** 中英文交界的斷點要補回空格，例如「Claude Code|與 Cowork」→「Claude Code 與 Cowork」 */
+function needsSpaceBetween(left, right) {
+  const latinEnd = /[A-Za-z0-9.)]$/;
+  const latinStart = /^[A-Za-z0-9(`]/;
+  const hanEnd = /\p{Script=Han}$/u;
+  const hanStart = /^\p{Script=Han}/u;
+  return (latinEnd.test(left) && hanStart.test(right)) || (hanEnd.test(left) && latinStart.test(right));
+}
+function splitPhrases(text) { return String(text).split('|'); }
+/** 去掉 | 斷點的純文字：給 <title>、搜尋、aria-label 用 */
+function plainTitle(text) {
+  return splitPhrases(text).reduce((out, phrase) => (out && needsSpaceBetween(out, phrase) ? `${out} ${phrase}` : out + phrase), '');
+}
+
+/* 由 COURSES 展開的單元清單與索引 */
+const LESSONS = [];
+const LESSON_BY_ID = {};
+COURSES.forEach((mod) => {
+  mod.lessons = mod.lessons.map(([id, title], i) => {
+    const lesson = { id, title, plain: plainTitle(title), moduleId: mod.id, index: i, content: null };
+    LESSONS.push(lesson);
+    LESSON_BY_ID[id] = lesson;
+    return lesson;
+  });
+});
+
+/** 由各模組的資料區塊呼叫，把內容掛到對應的單元上 */
+function defineLessons(map) {
+  Object.entries(map).forEach(([id, content]) => {
+    if (!LESSON_BY_ID[id]) throw new Error(`defineLessons：找不到單元 ${id}`);
+    LESSON_BY_ID[id].content = content;
+  });
+}
+
+/** 術語表：key 是內文中 [[key]] 的寫法；{ en, def, example?, lesson? } */
+const GLOSSARY = {};
+function defineTerms(map) {
+  Object.entries(map).forEach(([key, term]) => {
+    if (GLOSSARY[key]) console.warn('術語重複定義，保留第一個：', key);
+    else GLOSSARY[key] = term;
+  });
+}
+
+/** 參考資料：頁尾列表與單元來源共用 */
+const SOURCES = {};
+function defineSources(map) { Object.assign(SOURCES, map); }
+</script>

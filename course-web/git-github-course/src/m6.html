@@ -1,0 +1,550 @@
+<script>
+/* ==========================================================================
+   模組 6：GitHub Actions（workflow 結構、CI、部署、排程與 secrets）
+   ========================================================================== */
+defineTerms({
+  'GitHub Actions': { en: 'GitHub Actions', def: 'GitHub 內建的自動化服務：在 repo 發生某件事（push、開 PR、到了排定時間）時，自動開一台機器照你寫的步驟執行。設定檔放在 `.github/workflows/`。', example: '每次 push 自動跑測試；推 tag 時自動發行。', lesson: '6-1' },
+  'workflow': { en: 'workflow', def: '一份放在 `.github/workflows/` 的 YAML 檔，寫明「什麼事件觸發」與「要跑哪些 job」。一個 repo 可以有很多份。', example: '`.github/workflows/ci.yml`', lesson: '6-1' },
+  'job': { en: 'job', def: 'workflow 裡的一組步驟，在同一台 runner 上依序執行。不同 job 預設同時開始、各自一台機器；用 `needs` 指定先後。', example: '`test`、`build`、`deploy` 三個 job。', lesson: '6-1' },
+  'runner': { en: 'runner', def: '執行 job 的機器。GitHub 代管的 runner 每個 job 都是一台全新的虛擬機（或容器），跑完就收回，上一次的檔案不會留下。', example: '`runs-on: ubuntu-latest`', lesson: '6-1' },
+  'CI': { en: 'continuous integration', def: '持續整合：每次有人推送或開 PR，就自動建置並跑測試，讓問題在合併前被發現。', example: 'PR 頁面上的綠色勾勾或紅色叉叉。', lesson: '6-2' },
+  'secrets': { en: 'secrets', def: 'GitHub 替 repo、environment 或組織加密保存的敏感值（API 金鑰、權杖），workflow 用 `${{ secrets.名稱 }}` 取用，日誌裡出現時會被遮成 `***`。', example: '`gh secret set DEPLOY_TOKEN`', lesson: '6-3' },
+});
+
+defineSources({
+  'm6-gha-syntax': { title: 'GitHub Docs：Workflow syntax for GitHub Actions（on、jobs、needs、permissions、concurrency）', url: 'https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax' },
+  'm6-gha-events': { title: 'GitHub Docs：Events that trigger workflows（push、pull_request、schedule、workflow_dispatch）', url: 'https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows' },
+  'm6-gha-runners': { title: 'GitHub Docs：GitHub-hosted runners（標籤與映像對照）', url: 'https://docs.github.com/en/actions/reference/runners/github-hosted-runners' },
+  'm6-gha-limits': { title: 'GitHub Docs：Actions limits（job 6 小時、同時 job 數、matrix 256）', url: 'https://docs.github.com/en/actions/reference/limits' },
+  'm6-gha-billing': { title: 'GitHub Docs：GitHub Actions billing（內含額度以金額計、每分鐘費率）', url: 'https://docs.github.com/en/billing/concepts/product-billing/github-actions' },
+  'm6-gha-pricing': { title: 'GitHub Docs：Actions runner pricing（每個 job 無條件進位到整分鐘）', url: 'https://docs.github.com/en/billing/reference/actions-runner-pricing' },
+  'm6-gha-matrix': { title: 'GitHub Docs：Running variations of jobs in a workflow（matrix）', url: 'https://docs.github.com/en/actions/how-tos/write-workflows/choose-what-workflows-do/run-job-variations' },
+  'm6-gha-concurrency': { title: 'GitHub Docs：Control workflow concurrency', url: 'https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows-run/control-workflow-concurrency' },
+  'm6-gha-nodejs': { title: 'GitHub Docs：Building and testing Node.js', url: 'https://docs.github.com/en/actions/tutorials/build-and-test-code/nodejs' },
+  'm6-checkout': { title: 'actions/checkout releases（v7.0.1，2026-12-12 查證）', url: 'https://github.com/actions/checkout/releases' },
+  'm6-setup-node': { title: 'actions/setup-node releases（v7.2.0，2026-12-12 查證）', url: 'https://github.com/actions/setup-node/releases' },
+  'm6-node-releases': { title: 'Node.js 官方版本列表（dist/index.json：22、24、26 為 LTS）', url: 'https://nodejs.org/en/about/previous-releases' },
+  'm6-pages': { title: 'GitHub Docs：Using custom workflows with GitHub Pages', url: 'https://docs.github.com/en/pages/getting-started-with-github-pages/using-custom-workflows-with-github-pages' },
+  'm6-pages-actions': { title: 'actions/upload-pages-artifact（v5）、actions/deploy-pages（v5）、actions/configure-pages（v6）releases', url: 'https://github.com/actions/deploy-pages/releases' },
+  'm6-environments': { title: 'GitHub Docs：Deployments and environments（required reviewers、environment secrets 的方案限制）', url: 'https://docs.github.com/en/actions/reference/workflows-and-actions/deployments-and-environments' },
+  'm6-secrets': { title: 'GitHub Docs：Using secrets in GitHub Actions（gh secret set、fork 不傳 secrets、48 KB）', url: 'https://docs.github.com/en/actions/how-tos/write-workflows/choose-what-workflows-do/use-secrets' },
+  'm6-token': { title: 'GitHub Docs：Use GITHUB_TOKEN for authentication in workflows', url: 'https://docs.github.com/en/actions/tutorials/authenticate-with-github_token' },
+  'm6-gh-cli': { title: 'GitHub CLI manual：gh secret set、gh workflow run、gh run watch', url: 'https://cli.github.com/manual/gh_run_watch' },
+});
+
+/* 圖用的小工具：方框、箭頭 */
+function m6Box(x, y, w, h, color, title, sub) {
+  const look = color ? `style="fill:var(--${color})" class="stroke-ink"` : 'class="fill-surface stroke-ink"';
+  const ink = color ? ' class="on-color"' : '';
+  const ty = sub ? y + h / 2 - 6 : y + h / 2 + 8;
+  return `<rect x="${x}" y="${y}" width="${w}" height="${h}" ${look} stroke-width="3"/>`
+    + `<text x="${x + w / 2}" y="${ty}" text-anchor="middle" font-size="22" font-weight="900"${ink}>${title}</text>`
+    + (sub ? `<text x="${x + w / 2}" y="${y + h / 2 + 22}" text-anchor="middle" font-size="22"${ink}>${sub}</text>` : '');
+}
+function m6Marker(id) {
+  return `<defs><marker id="${id}" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" class="fill-ink"/></marker></defs>`;
+}
+function m6Line(d, id) { return `<path d="${d}" class="stroke-ink" stroke-width="3" fill="none" marker-end="url(#${id})"/>`; }
+
+const M6_HELLO_YML = `# .github/workflows/hello.yml
+name: hello                      # 在 Actions 分頁顯示的名字
+
+on:                              # 1. 事件：什麼時候跑
+  push:
+    branches: [main]             #    推到 main 時
+  workflow_dispatch:             #    也可以在網頁或 gh 手動按「Run workflow」
+
+jobs:                            # 2. 要跑的 job
+  greet:                         #    job 的名字（自己取）
+    runs-on: ubuntu-latest       # 3. runner：開一台 Ubuntu 虛擬機
+    steps:                       # 4. 步驟：在這台機器上依序執行
+      - uses: actions/checkout@v7    # 別人寫好的 action：把 repo 的檔案拿到機器上
+      - name: 列出檔案
+        run: ls -la                  # run：直接執行一行 shell 指令
+      - name: 打招呼
+        run: echo "Hello from $RUNNER_OS, commit $GITHUB_SHA"`;
+
+const M6_PIPELINE_YML = `jobs:
+  lint:                          # 沒有 needs：和 test 同時開始
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - run: npm ci && npm run lint
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - run: npm ci && npm test
+  build:
+    needs: [lint, test]          # 等 lint 與 test 都成功才開始
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - run: npm ci && npm run build
+  deploy:
+    needs: build                 # build 失敗或被略過，deploy 也會被略過
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo "deploy here（6-3）"`;
+
+const M6_JOB_SCENARIOS = [
+  { label: '平行：沒有 needs', note: '三個 job 都沒有 `needs`，第 0 分鐘同時開始，各自一台 runner。整體時間等於最慢的那一個。', jobs: [
+    { id: 'lint', dur: 2 }, { id: 'test', dur: 4 }, { id: 'types', dur: 3 },
+  ] },
+  { label: '依序：用 needs 串起來', note: '`test` needs `build`、`deploy` needs `test`：一個接一個，整體時間是三者相加。', jobs: [
+    { id: 'build', dur: 3 }, { id: 'test', dur: 4, needs: ['build'] }, { id: 'deploy', dur: 2, needs: ['test'] },
+  ] },
+  { label: '混合：先平行再匯合', note: '`lint` 與 `test` 平行，`build` 等兩個都成功，`deploy` 再等 `build`。這是最常見的形狀。', jobs: [
+    { id: 'lint', dur: 2 }, { id: 'test', dur: 4 }, { id: 'build', dur: 3, needs: ['lint', 'test'] }, { id: 'deploy', dur: 2, needs: ['build'] },
+  ] },
+  { label: 'test 失敗：後面被略過', note: '同樣的形狀，但這次 `test` 失敗。看 `build` 與 `deploy` 怎麼了。', jobs: [
+    { id: 'lint', dur: 2 }, { id: 'test', dur: 3, fail: true }, { id: 'build', dur: 3, needs: ['lint', 'test'] }, { id: 'deploy', dur: 2, needs: ['build'] },
+  ] },
+];
+
+const M6_CART_JS = `// cart.js
+/** 購物車總額：每個品項的單價乘數量再加總；空購物車是 0 */
+export function cartTotal(items) {
+  return items.reduce((sum, item) => sum + item.price * item.qty, 0);
+}`;
+
+const M6_CART_TEST = `// cart.test.js：Node.js 內建的測試工具，不用另外安裝
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { cartTotal } from './cart.js';
+
+test('returns 0 when cart is empty', () => {
+  assert.equal(cartTotal([]), 0);
+});
+
+test('adds price times quantity for each item', () => {
+  assert.equal(cartTotal([{ price: 120, qty: 2 }, { price: 50, qty: 1 }]), 290);
+});`;
+
+const M6_CI_YML = `# .github/workflows/ci.yml
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:                  # 任何 PR 開啟或更新時
+
+permissions:
+  contents: read                 # GITHUB_TOKEN 只給讀取權限
+
+concurrency:                     # 同一條分支推了新的 commit，就取消還在跑的舊執行
+  group: \${{ github.workflow }}-\${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    strategy:
+      matrix:                    # 3 種系統 × 2 個 Node 版本 = 6 個 job，同時跑
+        os: [ubuntu-latest, windows-latest, macos-latest]
+        node: [24, 26]
+    runs-on: \${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: \${{ matrix.node }}
+          cache: npm             # 快取 npm 下載的套件，下次比較快
+      - run: npm ci              # 依 package-lock.json 安裝，版本完全一致
+      - run: npm test`;
+
+/* 6-2 費用試算：每分鐘費率（美元）與內含額度，2026-12-12 查證 */
+const M6_RATES = [
+  { name: 'Linux（ubuntu）', rate: 0.006 },
+  { name: 'Windows', rate: 0.010 },
+  { name: 'macOS', rate: 0.062 },
+];
+const M6_INCLUDED_USD = 12;
+function m6CostCompute(v) {
+  const os = M6_RATES[v.os];
+  const jobMinutes = v.minutes * v.jobs * v.runs;
+  const cost = jobMinutes * os.rate;
+  const ratio = cost / M6_INCLUDED_USD;
+  const over = Math.max(0, cost - M6_INCLUDED_USD);
+  return {
+    rows: [
+      { label: '每月計費分鐘', ratio: Math.min(1, jobMinutes / 4000), value: `${jobMinutes.toLocaleString()} 分` },
+      { label: '折合金額', ratio: Math.min(1, ratio), value: `$${cost.toFixed(2)}` },
+      { label: '用掉內含額度', ratio: Math.min(1, ratio), value: `${Math.round(ratio * 100)}%` },
+      { label: '超出要付', ratio: Math.min(1, over / M6_INCLUDED_USD), value: `$${over.toFixed(2)}` },
+    ],
+    note: `${os.name} 每分鐘 $${os.rate}；${v.runs} 次 × ${v.jobs} 個 job × ${v.minutes} 分鐘 = ${jobMinutes.toLocaleString()} 分鐘，約 $${cost.toFixed(2)}，是 GitHub Free 每月內含 $${M6_INCLUDED_USD} 的 ${Math.round(ratio * 100)}%。公開 repo 用標準 runner 不計費。`,
+  };
+}
+
+const M6_PAGES_YML = `# .github/workflows/pages.yml：建置網站並部署到 GitHub Pages
+name: Deploy Pages
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:                     # 部署一次只跑一個；新的進來時不取消正在部署的
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci && npm test && npm run build    # 產生 dist/
+      - uses: actions/configure-pages@v6
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: dist
+
+  deploy:
+    needs: build                 # 測試或建置失敗就不部署
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write               # 部署到 Pages 需要的最小權限
+      id-token: write
+    environment:
+      name: github-pages
+      url: \${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v5`;
+
+const M6_RELEASE_YML = `# .github/workflows/release.yml：推 v 開頭的 tag 時建立 release（tag 見 7-2）
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write                # 建立 release 需要寫入權限
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - run: gh release create "$GITHUB_REF_NAME" --generate-notes
+        env:
+          GH_TOKEN: \${{ secrets.GITHUB_TOKEN }}   # 每次執行自動產生、跑完就失效`;
+
+const M6_SECRET_YML = `jobs:
+  notify:
+    runs-on: ubuntu-latest
+    environment: production      # 用這個 environment 的 secrets 與保護規則
+    steps:
+      - name: 部署完通知
+        env:
+          WEBHOOK_URL: \${{ secrets.DEPLOY_WEBHOOK_URL }}   # 放進環境變數，不寫在指令裡
+        run: |
+          if [ -z "$WEBHOOK_URL" ]; then
+            echo "::error::DEPLOY_WEBHOOK_URL 沒有設定"
+            exit 1
+          fi
+          curl -fsS -X POST -H "Content-Type: application/json" \\
+            -d '{"content":"網站已部署"}' "$WEBHOOK_URL"`;
+
+defineLessons({
+  '6-1': {
+    goals: [
+      '讀懂一份 workflow 檔：事件、job、runner、step 各在哪裡',
+      '說出 job 預設平行執行，並用 `needs` 安排先後',
+      '寫出第一份 workflow，推上去後在 Actions 分頁看到它執行',
+    ],
+    analogy: {
+      text: ['[[GitHub Actions]] 像一家代工廠。你寄一張工單（[[workflow]]）過去，上面寫「每當收到新貨（push）就做這幾件事」。工廠每接一件工作（[[job]]），就派一條全新的產線（[[runner]]）照步驟做，做完整條產線拆掉。', '兩件工作沒有先後關係，就同時派兩條產線；工單上註明「包裝要等品檢完成」，包裝那條線才會等。'],
+      limit: ['真的工廠產線之間可以把半成品遞過去；runner 之間預設什麼都不共享，前一個 job 產生的檔案，下一個 job 看不到，要用 artifact 明確傳過去（6-3 的 Pages 部署就是這樣）。'],
+    },
+    model: {
+      svg: `<svg viewBox="0 0 600 340" role="img" aria-label="workflow 的結構：最外層是一份 workflow 檔，裡面先寫觸發的事件，例如 push；下面有兩個 job，每個 job 指定一台 runner，裡面有依序執行的 step；step 可以是 uses 別人寫好的 action，或 run 一行指令">
+        <rect x="10" y="10" width="580" height="320" class="fill-surface stroke-ink" stroke-width="3"/>
+        <text x="26" y="44" font-size="22" font-weight="900" class="mono">ci.yml（workflow）</text>
+        ${m6Box(26, 60, 548, 50, 'm0', 'on: push、pull_request（事件）', '')}
+        ${[[26, 'test', 'm2'], [306, 'build', 'm5']].map(([x, name, c]) => `<rect x="${x}" y="126" width="268" height="190" style="fill:var(--${c})" class="stroke-ink" stroke-width="3"/>
+          <text x="${x + 14}" y="158" font-size="22" font-weight="900" class="on-color">job：${name}</text>
+          <text x="${x + 14}" y="190" font-size="22" class="on-color mono">runs-on: ubuntu</text>
+          ${['1 uses: checkout', '2 run: npm ci', '3 run: npm test'].map((t, i) => `<rect x="${x + 14}" y="${202 + i * 36}" width="240" height="32" class="fill-surface stroke-ink" stroke-width="2"/><text x="${x + 24}" y="${226 + i * 36}" font-size="22" class="mono">${t}</text>`).join('')}`).join('')}
+      </svg>`,
+      caption: '由外到內：一份 workflow → 事件 → 好幾個 job（各自一台 runner）→ 每個 job 裡依序執行的 step。',
+    },
+    define: [
+      { term: 'GitHub Actions', en: 'GitHub Actions', def: 'GitHub 內建的自動化服務，事件發生時開機器照步驟執行。', example: 'push 後自動測試。' },
+      { term: 'workflow', en: 'workflow', def: '`.github/workflows/` 裡的一份 YAML 檔：事件＋job。', example: '`ci.yml`' },
+      { term: 'job', en: 'job', def: '在同一台 runner 上依序執行的一組 step；job 之間預設平行，用 `needs` 排先後。', example: '`test`、`deploy`' },
+    ],
+    examples: {
+      blocks: [
+        { type: 'heading', id: 'm6-1-first', text: '第一份 workflow' },
+        '在專案裡建 `.github/workflows/hello.yml`，內容如下。路徑一個字都不能錯：GitHub 只讀這個資料夾裡的 `.yml` 或 `.yaml`。',
+        { type: 'code', lang: 'yaml', title: '.github/workflows/hello.yml', code: M6_HELLO_YML },
+        { type: 'table', caption: '這份檔案的四層', head: ['欄位', '回答的問題', '這裡寫的'], rows: [
+          ['`on`', '什麼時候跑', '推到 main，或手動觸發'],
+          ['`jobs.<名字>`', '要做哪幾件工作', '一個叫 `greet` 的 job'],
+          ['`runs-on`', '在什麼機器上跑', 'GitHub 代管的 Ubuntu 虛擬機'],
+          ['`steps`', '依序做哪些事', '`uses` 用現成的 action；`run` 執行 shell 指令'],
+        ] },
+        { type: 'code', lang: 'bash', title: '推上去，然後在終端機看結果', code: `git add .github/workflows/hello.yml
+git commit -m "ci: add hello workflow"
+git push
+
+gh run list --limit 3        # 最近的執行紀錄
+gh run watch                 # 選一個執行中的，即時看每個 step 的狀態
+gh workflow run hello.yml    # 因為有 workflow_dispatch，也能手動再跑一次` },
+        '網頁上的位置是 repo 的 Actions 分頁：每一次執行列一行，點進去可以看每個 job、每個 step 的日誌。step 失敗時，日誌會停在那一步，後面的 step 預設不會執行。',
+        { type: 'svg', svg: `<svg viewBox="0 0 600 300" role="img" aria-label="一次 push 到 main，GitHub 會檢查 .github/workflows 裡的每一份檔案：ci.yml 與 pages.yml 的 on 符合 push main，所以兩份都執行；release.yml 只在推 tag 時觸發，這次不執行">
+          ${m6Marker('m6a3')}
+          ${m6Box(20, 110, 150, 80, 'm0', 'push', '到 main')}
+          ${m6Box(260, 20, 320, 70, 'm3', 'ci.yml', '✓ 符合，執行')}
+          ${m6Box(260, 115, 320, 70, 'm3', 'pages.yml', '✓ 符合，執行')}
+          ${m6Box(260, 210, 320, 70, '', 'release.yml', '只認 tag，不執行')}
+          ${m6Line('M170 135 L258 60', 'm6a3')}${m6Line('M170 150 H258', 'm6a3')}
+          <path d="M170 165 L258 240" class="stroke-ink" stroke-width="3" fill="none" stroke-dasharray="6 6" marker-end="url(#m6a3)"/>
+        </svg>`, caption: '同一個事件可以觸發好幾份 workflow，每一份各自獨立執行、各自顯示在 Actions 分頁；判斷依據只有每份檔案自己的 `on`。' },
+        { type: 'heading', id: 'm6-1-needs', text: 'job 的先後：needs' },
+        '同一個 workflow 裡的 job，預設同時開始，各自分到一台全新的 runner。這是故意的：互不相關的檢查平行跑，總時間就是最慢的那一個。要指定先後，在後面的 job 寫 `needs`。',
+        { type: 'code', lang: 'yaml', title: '常見的形狀：lint 與 test 平行，都成功才 build，再 deploy', code: M6_PIPELINE_YML },
+        '下面的模擬器每一步是 1 分鐘。切換情境，看同一組 job 用不同的 `needs` 排列，總時間怎麼變；最後一個情境看失敗怎麼往下傳。',
+        { type: 'widget', name: 'm6jobs', props: { title: 'needs 決定誰先誰後', scenarios: M6_JOB_SCENARIOS } },
+        '失敗的規則：`needs` 的對象失敗或被略過，這個 job 也會被略過，而且一路傳下去。想要「不管前面成不成功都要跑」（例如清理、通知），在那個 job 加 `if: ${{ always() }}`。',
+        { type: 'heading', id: 'm6-1-runner', text: 'runner 有哪些' },
+        { type: 'table', caption: 'GitHub 代管的標準 runner（2026-12-12 查證）', head: ['寫法', '實際的映像', '說明'], rows: [
+          ['`ubuntu-latest`', 'Ubuntu 24.04', '最常用、最便宜；也可以指定 `ubuntu-26.04`、`ubuntu-22.04`'],
+          ['`windows-latest`', 'Windows Server 2025（VS 2026）', '要測 Windows 專屬行為（路徑、PowerShell）時用'],
+          ['`macos-latest`', 'macOS 26（Apple Silicon）', '費率最高；Intel 版要寫 `macos-26-intel` 或 `macos-15-intel`'],
+          ['`ubuntu-slim`', '單核心的 Ubuntu 容器', '給很輕的工作（整理 issue、發通知），不適合一般建置'],
+          ['`ubuntu-24.04-arm`、`windows-11-arm`', 'ARM 架構', '要測 ARM 機器時用'],
+        ] },
+        { type: 'timely', body: ['`-latest` 指向哪一版會隨時間改變：GitHub 會先公告，再把 `-latest` 換到新版。專案需要穩定時，寫死版本號（例如 `ubuntu-24.04`），升級時自己改。'] },
+        { type: 'heading', id: 'm6-1-deep', text: '深入：為什麼每個 job 都是一台新機器' },
+        '每個 job 一台全新的虛擬機，好處是「乾淨」：不會因為上一次留下的檔案而碰巧通過，也不會被別人的工作影響。代價是每個 job 都要重新 checkout、重新安裝套件，所以 job 切太碎反而變慢。同一台機器上的事情，用多個 step 而不是多個 job。',
+        '要在 job 之間傳東西，有三種方式：小的值用 job 的 `outputs`；檔案用 artifact（`actions/upload-artifact` 上傳、下一個 job 下載）；重複用到的套件用 cache。三者都要明確寫出來，這也讓 workflow 讀起來更清楚：從檔案就看得出資料怎麼流。',
+        { type: 'table', caption: '幾個會撞到的上限（GitHub 代管 runner，2026-12-12 查證）', head: ['項目', '上限', '影響'], rows: [
+          ['單一 job 執行時間', '6 小時', '超過就被終止並算失敗'],
+          ['整個 workflow 執行', '35 天（含等待與核准）', '很少碰到，等人工核准太久時要注意'],
+          ['同時執行的 job（Free 方案）', '20 個，其中 macOS 最多 5 個', '多的會排隊'],
+          ['一個 matrix 產生的 job', '256 個', '6-2 的 matrix 用'],
+        ] },
+      ],
+    },
+    mistakes: [
+      { wrong: '把檔案放在 `.github/workflow/ci.yml` 或 `github/workflows/ci.yml`。', why: 'GitHub 只讀 `.github/workflows/`（有點、有 s），放錯位置不會有任何錯誤訊息，只是永遠不會執行。', right: '路徑寫成 `.github/workflows/ci.yml`，推上去後到 Actions 分頁確認有出現。' },
+      { wrong: '`test` job 跑完測試，`deploy` job 直接用 test 產生的 `dist/` 資料夾。', why: '兩個 job 在不同的機器上，`deploy` 那台根本沒有 `dist/`。', right: '在同一個 job 用多個 step；或在前一個 job 上傳 artifact、後一個 job 下載。' },
+      { wrong: '以為 job 會照檔案裡的順序一個接一個跑。', why: 'job 預設平行；`deploy` 寫在最後，仍然會和 `test` 同時開始，測試還沒過就部署了。', right: '在 `deploy` 加 `needs: test`，讓它等測試成功才開始。' },
+    ],
+    practice: [
+      { level: '深入思考', type: 'reveal', q: ['一個專案有 `lint`（1 分鐘）、`unit`（3 分鐘）、`e2e`（8 分鐘，要先 build）、`build`（2 分鐘）、`deploy`（1 分鐘）。deploy 必須在所有檢查都通過後才跑。怎麼安排 `needs`，總時間最短是幾分鐘？'], answer: ['先找出真正的相依：`e2e` 需要 `build` 的產物，`deploy` 需要全部通過。`lint`、`unit`、`build` 彼此無關，可以平行。', '安排：`lint`、`unit`、`build` 沒有 needs；`e2e` needs `build`；`deploy` needs `[lint, unit, e2e]`（e2e 已經隱含 build）。時間：build 2 → e2e 8 → deploy 1，共 11 分鐘；lint 與 unit 在這段期間早就跑完。', '常見的錯誤是把全部串成一條線（1+3+2+8+1=15 分鐘），或讓 `e2e` 自己重新 build 一次。總時間由最長的那條相依鏈決定，這條鏈叫關鍵路徑；要加速就縮短這條鏈上的 job。'] },
+    ],
+    keypoints: [
+      'workflow 放在 `.github/workflows/`：`on` 寫事件，`jobs` 寫工作，每個 job 有 `runs-on` 與依序執行的 `steps`。',
+      'job 預設同時開始、各自一台全新的 runner；用 `needs` 排先後，前面失敗後面就略過。',
+      'job 之間不共享檔案，要用 outputs、artifact 或 cache 明確傳遞；同一台機器能做完的事用多個 step。',
+    ],
+    sources: ['m6-gha-syntax', 'm6-gha-events', 'm6-gha-runners', 'm6-gha-limits', 'm6-checkout', 'm6-gh-cli'],
+  },
+
+  '6-2': {
+    goals: [
+      '寫出一份每次 push 與 PR 都跑測試的 CI workflow',
+      '用 matrix 在多個作業系統與 Node 版本上同時測試',
+      '估算私人 repo 每月的 Actions 費用，知道公開 repo 免費',
+    ],
+    analogy: {
+      text: ['[[CI]] 像大樓的門禁。每個人進門都要刷卡，不是因為大家不可信，而是讓「誰在什麼時候進來」自動被檢查，沒有人需要記得去檢查。', '程式也一樣：每次有人推送或開 PR，機器自動把測試跑一遍。PR 頁面上的綠勾或紅叉，就是門禁的結果。'],
+      limit: ['門禁只能確認「卡是對的」，不能確認「這個人進來要做什麼」。CI 只能跑你寫好的測試；沒寫測試的部分，綠勾也不代表沒問題。'],
+    },
+    model: {
+      svg: `<svg viewBox="0 0 600 300" role="img" aria-label="CI 的回饋迴圈：開發者推送 commit 或開 PR，GitHub 觸發 workflow，runner 安裝套件並跑測試，結果以綠勾或紅叉回到 PR 頁面；紅叉時開發者修正後再推送">
+        ${m6Marker('m6a1')}
+        ${m6Box(20, 30, 160, 76, 'm0', '推送或開 PR', '開發者')}
+        ${m6Box(220, 30, 160, 76, 'm2', '觸發 workflow', 'GitHub')}
+        ${m6Box(420, 30, 160, 76, 'm5', '安裝＋測試', 'runner')}
+        ${m6Box(420, 190, 160, 76, 'm3', '✓ 綠勾', '可以合併')}
+        ${m6Box(220, 190, 160, 76, 'm7', '✗ 紅叉', '看日誌')}
+        ${m6Line('M180 68 H218', 'm6a1')}${m6Line('M380 68 H418', 'm6a1')}
+        ${m6Line('M500 106 V188', 'm6a1')}${m6Line('M460 106 L362 188', 'm6a1')}
+        ${m6Line('M220 228 H100 V108', 'm6a1')}
+        <text x="110" y="216" font-size="22">修正</text>
+      </svg>`,
+      caption: '迴圈越短越好：從推送到看到結果，理想是幾分鐘內。',
+    },
+    define: [
+      { term: 'CI', en: 'continuous integration', def: '持續整合：每次推送或開 PR 就自動建置與測試。', example: 'PR 上的綠勾、紅叉。' },
+    ],
+    examples: {
+      blocks: [
+        { type: 'heading', id: 'm6-2-project', text: '要測的專案' },
+        '用一個最小的 Node.js 專案示範：一個計算購物車總額的函式，兩個測試。測試用 Node.js 內建的 `node:test`，不需要另外裝測試框架（語法見《JavaScript 完整入門》）。',
+        { type: 'tabs', label: '專案檔案', tabs: [
+          { label: 'cart.js', blocks: [{ type: 'code', lang: 'javascript', title: 'cart.js', code: M6_CART_JS }] },
+          { label: 'cart.test.js', blocks: [{ type: 'code', lang: 'javascript', title: 'cart.test.js', code: M6_CART_TEST }] },
+          { label: 'package.json', blocks: [{ type: 'code', lang: 'json', title: 'package.json', code: '{\n  "name": "shop",\n  "private": true,\n  "type": "module",\n  "scripts": {\n    "test": "node --test"\n  }\n}' }] },
+        ] },
+        { type: 'code', lang: 'text', title: '本機先跑一次：npm test（Node 22.13 實測，節錄）', code: `# tests 2
+# pass 2
+# fail 0` },
+        '本機能過，CI 才有意義。另外要有 `package-lock.json`（`npm install` 會產生，要 commit），CI 用的 `npm ci` 會照它裝出完全相同的版本。',
+        { type: 'heading', id: 'm6-2-ci', text: 'CI workflow' },
+        { type: 'code', lang: 'yaml', title: '.github/workflows/ci.yml', code: M6_CI_YML },
+        { type: 'table', caption: '這份 workflow 每一段的用意', head: ['段落', '作用'], rows: [
+          ['`on: push`＋`pull_request`', '推到 main 時測一次（確認合併後的結果），PR 開啟或更新時也測（合併前把關）'],
+          ['`permissions: contents: read`', '只要讀程式碼；一旦寫了 `permissions`，沒列出的權限都變成「沒有」'],
+          ['`concurrency`', '同一條分支連推三次，只保留最新一次的執行，省時間也省額度'],
+          ['`strategy.matrix`', '一份設定展開成 3 × 2 = 6 個 job 平行跑'],
+          ['`actions/setup-node`＋`cache: npm`', '裝指定版本的 Node.js，並快取下載的套件'],
+          ['`npm ci`', '依 lock 檔安裝；lock 檔和 package.json 對不上就直接失敗'],
+        ] },
+        { type: 'svg', svg: `<svg viewBox="0 0 600 290" role="img" aria-label="matrix 展開：os 有 ubuntu、windows、macos 三個值，node 有 24、26 兩個值，交叉組合成六個 job，同時在六台 runner 上執行">
+          <text x="20" y="34" font-size="22" font-weight="900">matrix：3 種系統 × 2 個版本 = 6 個 job</text>
+          <text x="20" y="96" font-size="22" font-weight="900">node 24</text>
+          <text x="20" y="176" font-size="22" font-weight="900">node 26</text>
+          ${['ubuntu', 'windows', 'macos'].map((os, i) => `<text x="${210 + i * 135}" y="60" text-anchor="middle" font-size="22" font-weight="900" class="mono">${os}</text>${[0, 1].map((r) => `<rect x="${150 + i * 135}" y="${70 + r * 80}" width="120" height="56" style="fill:var(--m${[2, 5, 6][i]})" class="stroke-ink" stroke-width="3"/><text x="${210 + i * 135}" y="${106 + r * 80}" text-anchor="middle" font-size="22" class="on-color">job ${i * 2 + r + 1}</text>`).join('')}`).join('')}
+          <text x="20" y="262" font-size="22">任何一格失敗，PR 上就看得到是哪個組合</text>
+        </svg>`, caption: '預設任何一格失敗，其他還在跑的格子會被取消（`fail-fast: true`）；想看到每一格的結果，在 `strategy` 加 `fail-fast: false`。' },
+        { type: 'heading', id: 'm6-2-red', text: '紅叉的時候' },
+        '假設有人把 `reduce` 的初始值 `0` 刪掉。本機實測，兩個測試都失敗：空陣列直接丟出 `TypeError`，另一個則從物件開始相加。PR 上會出現紅叉，點進去可以看到和下面一樣的日誌。',
+        { type: 'code', lang: 'text', title: '刪掉初始值後的 npm test（實測，節錄）', code: `not ok 1 - returns 0 when cart is empty
+  name: 'TypeError'
+not ok 2 - adds price times quantity for each item
+# pass 0
+# fail 2` },
+        { type: 'code', lang: 'bash', title: '在終端機追紅叉', code: `gh pr checks              # 這個 PR 的每一項檢查與結果
+gh run view --log-failed  # 只看失敗那幾個 step 的日誌
+gh run rerun --failed     # 修好外部問題（例如網路）後，只重跑失敗的 job` },
+        'CI 跑過之後，就可以在 5-3 的 ruleset 勾選「Require status checks to pass」，把這個 job 設成合併前的必要檢查。從此紅叉的 PR 按不下合併。',
+        { type: 'heading', id: 'm6-2-cost', text: '費用：公開 repo 免費，私人 repo 用額度' },
+        '公開 repo 使用標準 runner 不計費。私人 repo 每月有內含額度，2026 年起以金額計算而不是分鐘數：GitHub Free 每月 12 美元、Pro 18 美元。每分鐘的價格依作業系統不同，而且每個 job 的時間會無條件進位到整分鐘。',
+        { type: 'widget', name: 'knobs', props: { title: '私人 repo 的 CI 一個月花多少', compute: m6CostCompute, sliders: [
+          { id: 'os', label: 'runner', min: 0, max: 2, step: 1, value: 0, format: (i) => M6_RATES[i].name, ends: ['Linux', 'macOS'] },
+          { id: 'minutes', label: '每個 job 幾分鐘（進位後）', min: 1, max: 30, value: 2, unit: '分' },
+          { id: 'jobs', label: '每次執行幾個 job（matrix 格數）', min: 1, max: 6, value: 1, unit: '個' },
+          { id: 'runs', label: '每月執行幾次', min: 10, max: 600, step: 10, value: 120, unit: '次' },
+        ] } },
+        '試試把 runner 拉到 macOS、job 數拉到 6：同樣的測試，費用可以差到幾十倍。實務做法是私人 repo 平常只在 Linux 測，三種系統的完整 matrix 留給合併到 main 或發行前。',
+        { type: 'timely', body: ['費率與內含額度（2026-12-12 查證）：Linux 2 核 $0.006／分、Windows 2 核 $0.010／分、macOS $0.062／分；內含額度 Free $12、Pro $18、Team $18（每月）。沒有設定付款方式時，額度用完就停止執行，不會自動扣款。這類數字常變，2027 年 3 月後請重新查證。'] },
+        { type: 'heading', id: 'm6-2-deep', text: '深入：CI 要多快、要測多少' },
+        'CI 的價值來自回饋速度。如果一次要跑 40 分鐘，大家會開始「先合併，晚點再看」，CI 就失去把關的意義。常見的分層是：每次推送跑快的單元測試（幾分鐘內），慢的端對端測試只在 PR 合併前或每天排程跑一次。',
+        '另一個問題是不穩定的測試（flaky test）：同樣的程式，有時過、有時不過，通常是因為時間、網路或執行順序。遇到時不要習慣性按「重跑」；重跑一次通過只是把問題藏起來，久了大家就不再相信紅叉。把它標記出來、修掉，或暫時移到非必要的檢查。',
+        '最後是安全邊界。來自 fork 的 PR 也會觸發 `pull_request`，但這時 workflow 拿不到你的 [[secrets]]，`GITHUB_TOKEN` 也只有讀取權限；這是刻意的設計，因為 PR 裡的程式是陌生人寫的。不要為了讓 fork 的 PR 能用 secrets 而改用 `pull_request_target` 去執行 PR 的程式碼，那等於把金鑰交給任何開 PR 的人。',
+      ],
+    },
+    mistakes: [
+      { wrong: 'CI 裡用 `npm install`，而且沒有 commit `package-lock.json`。', why: '每次執行可能裝到不同版本的套件，本機過、CI 不過（或反過來），而且很難重現。', right: 'commit `package-lock.json`，CI 用 `npm ci` 照 lock 檔安裝。' },
+      { wrong: '測試偶爾失敗，就按「Re-run jobs」直到變綠。', why: '不穩定的測試會讓大家不再相信紅叉，真正的錯誤也被當成「又是那個不穩的測試」。', right: '找出不穩定的原因（時間、網路、執行順序）修掉；修好前先移出必要檢查並開 issue 追蹤。' },
+      { wrong: '私人 repo 每次 push 都跑 macOS × Windows × Linux 的完整 matrix。', why: 'macOS 每分鐘的費率是 Linux 的 10 倍以上，內含額度幾天就用完，之後 CI 直接停止。', right: '平常只測 Linux；完整 matrix 用 `if` 或另一份 workflow，只在合併到 main 或發行時跑。' },
+    ],
+    practice: [
+      { level: '深入思考', type: 'reveal', q: ['你的私人 repo 用 GitHub Free。CI 是 Linux 單一 job、每次 4 分 10 秒，團隊每天推送約 30 次（含 PR 更新），一個月算 22 個工作天。額度夠嗎？如果不夠，有哪些不花錢的調整？'], answer: ['先算：每個 job 進位成 5 分鐘。30 次 × 22 天 = 660 次，× 5 分鐘 = 3,300 分鐘，× $0.006 = $19.8，超過每月 $12 的內含額度。', '不花錢的調整：(1) 加 `concurrency` 與 `cancel-in-progress`，同一條分支連推時只跑最新一次，常能省下兩三成；(2) 用 cache 減少安裝時間，把 4 分 10 秒壓到 4 分以內，進位後少一分鐘就省 20%；(3) 只有程式碼改動才跑，用 `paths-ignore` 排除只改文件的推送；(4) 如果專案可以公開，公開 repo 的標準 runner 不計費。', '常見的錯誤是只看「每次 4 分鐘」而忽略進位；4 分 10 秒和 4 分 59 秒都算 5 分鐘。'] },
+    ],
+    keypoints: [
+      'CI：每次 push 與 PR 自動跑測試；`on` 寫 `push` 與 `pull_request`，用 `npm ci` 照 lock 檔安裝。',
+      'matrix 把一份設定展開成多個平行的 job；`concurrency` 取消同分支的舊執行。',
+      '公開 repo 的標準 runner 免費；私人 repo 用每月內含的金額額度，macOS 最貴，每個 job 進位到整分鐘。',
+    ],
+    sources: ['m6-gha-nodejs', 'm6-gha-matrix', 'm6-gha-concurrency', 'm6-setup-node', 'm6-node-releases', 'm6-gha-billing', 'm6-gha-pricing', 'm6-secrets'],
+  },
+
+  '6-3': {
+    goals: [
+      '用 Actions 把網站自動部署到 GitHub Pages，測試沒過就不部署',
+      '說出 schedule、tag、手動觸發各適合什麼，並知道排程的限制',
+      '在 workflow 裡安全地使用 secrets 與 `GITHUB_TOKEN`，用 environment 加上人工核准',
+    ],
+    analogy: {
+      text: ['部署像餐廳的出菜口。廚房做好（build）、試吃過（test），才送到客人桌上（deploy）。出菜口有一位領班，重要的菜（正式環境）要他點頭才能端出去。', 'workflow 裡的 environment 就是這位領班；[[secrets]] 則是鎖在領班抽屜裡的鑰匙，只有經過他那一關的工作才拿得到。'],
+      limit: ['餐廳的領班會看菜色判斷；environment 的核准只是「有人按了同意」，它不會替你檢查程式。檢查仍然要靠前面的測試與審查（6-2、5-3）。'],
+    },
+    model: {
+      svg: `<svg viewBox="0 0 600 320" role="img" aria-label="三種觸發方式都進到同一條部署流程：推到 main、到了排程時間、手動按執行，都觸發 build 加 test 的 job；成功後 deploy job 進入 environment，必要時等人工核准，才能讀取 secrets 並部署">
+        ${m6Marker('m6a2')}
+        ${m6Box(20, 20, 160, 60, 'm0', 'push main', '')}
+        ${m6Box(20, 100, 160, 60, 'm4', 'schedule', '')}
+        ${m6Box(20, 180, 160, 60, 'm1', '手動執行', '')}
+        ${m6Box(230, 90, 150, 80, 'm2', 'build', '＋test')}
+        <rect x="420" y="40" width="170" height="250" class="fill-surface stroke-ink" stroke-width="3" stroke-dasharray="8 6"/>
+        <text x="505" y="72" text-anchor="middle" font-size="22" font-weight="900">environment</text>
+        ${m6Box(435, 90, 140, 60, 'm5', '核准', '')}
+        ${m6Box(435, 200, 140, 70, 'm3', 'deploy', '讀 secrets')}
+        ${m6Line('M180 50 L228 110', 'm6a2')}${m6Line('M180 130 H228', 'm6a2')}${m6Line('M180 210 L228 152', 'm6a2')}
+        ${m6Line('M380 120 H433', 'm6a2')}${m6Line('M505 150 V198', 'm6a2')}
+        <text x="230" y="214" font-size="22">失敗就停在這裡</text>
+      </svg>`,
+      caption: '觸發方式可以有很多種，部署的路只有一條：先過測試，再經過 environment 的關卡，最後才拿得到 secrets。',
+    },
+    define: [
+      { term: 'secrets', en: 'secrets', def: 'GitHub 加密保存的敏感值，workflow 用 `${{ secrets.名稱 }}` 取用，日誌中會被遮成 `***`。', example: '`gh secret set DEPLOY_WEBHOOK_URL`' },
+    ],
+    examples: {
+      blocks: [
+        { type: 'heading', id: 'm6-3-pages', text: '完整範例：部署到 GitHub Pages' },
+        'GitHub Pages 可以直接用 Actions 部署：在 repo 的 Settings → Pages，把 Source 選成「GitHub Actions」。接著加下面這份 workflow，每次推到 main 就自動測試、建置、部署。',
+        { type: 'code', lang: 'yaml', title: '.github/workflows/pages.yml', code: M6_PAGES_YML },
+        { type: 'svg', svg: `<svg viewBox="0 0 600 260" role="img" aria-label="Pages 部署時檔案怎麼移動：build 這台 runner 產生 dist 資料夾，打包成 artifact 上傳到 GitHub；deploy 是另一台新的 runner，它不讀檔案，只通知 GitHub Pages 用這份 artifact 上線，最後網站網址更新">
+          ${m6Marker('m6a4')}
+          ${m6Box(20, 30, 170, 90, 'm2', 'build runner', '產生 dist/')}
+          ${m6Box(215, 30, 170, 90, 'm4', 'artifact', '打包上傳')}
+          ${m6Box(410, 30, 170, 90, 'm5', 'deploy runner', '另一台新機器')}
+          ${m6Box(215, 160, 170, 80, 'm3', 'Pages 網站', '更新上線')}
+          ${m6Line('M190 75 H213', 'm6a4')}${m6Line('M385 75 H408', 'm6a4')}
+          ${m6Line('M470 120 L387 190', 'm6a4')}
+          <text x="20" y="200" font-size="22">檔案靠 artifact</text>
+          <text x="20" y="230" font-size="22">在機器間移動</text>
+        </svg>`, caption: 'deploy 那台機器本身不需要網站檔案：它拿 artifact 的代號，請 Pages 服務把那份內容上線。' },
+        '三個重點：`deploy` 有 `needs: build`，測試沒過就不部署（6-1）；檔案靠 artifact 交接；`pages: write` 與 `id-token: write` 只給 `deploy`，其他 job 只能讀。',
+        { type: 'callout', variant: 'tip', title: '版本號', body: ['GitHub Pages 文件裡的範例有時還停在舊版本（例如 `actions/checkout@v6`、`deploy-pages@v4`）。本課的版本以各 action 的 releases 頁為準：`checkout@v7`、`setup-node@v7`、`configure-pages@v6`、`upload-pages-artifact@v5`、`deploy-pages@v5`（2026-12-12 查證）。'] },
+        { type: 'heading', id: 'm6-3-triggers', text: '三種常用的觸發' },
+        { type: 'table', caption: '部署與維護常用的事件', head: ['事件', '寫法', '適合', '注意'], rows: [
+          ['推到某分支', '`on: push: branches: [main]`', '網站、服務：合併就上線', '只想在程式碼改動時跑，加 `paths`'],
+          ['推 tag', '`on: push: tags: [\'v*\']`', '發行版本：建立 release、上傳套件', 'tag 與版本號見 7-2'],
+          ['排程', '`on: schedule: - cron: \'17 1 * * *\'`', '每天的資料更新、相依套件檢查', '只在預設分支執行；細節見《自動化》2-3'],
+          ['手動', '`on: workflow_dispatch`', '重新部署、補跑', '`gh workflow run pages.yml`'],
+        ] },
+        '排程的四條規則在《自動化：讓電腦替你做重複的事》2-3 有完整說明，這裡只列重點（2026-12-12 查證）：預設用 UTC，可以加 `timezone: \'Asia/Taipei\'`；最短每 5 分鐘一次；整點是高峰，可能延遲，負載太高時排隊中的工作甚至可能被丟棄，所以分鐘欄避開 `0`；公開 repo 連續 60 天沒有活動，排程會自動停用。',
+        { type: 'code', lang: 'yaml', title: '.github/workflows/release.yml：推 tag 就建立 release', code: M6_RELEASE_YML },
+        { type: 'heading', id: 'm6-3-secrets', text: 'secrets：在 workflow 裡怎麼用' },
+        '[[secrets]] 怎麼存、日誌怎麼遮、沒設定時是空字串，見《自動化》8-1。這裡只補協作時才會遇到的：`GITHUB_TOKEN`、environment、fork。',
+        { type: 'widget', name: 'term', props: { shell: 'zsh', title: '設定 secret 並手動觸發部署（輸出為示意）', caption: '`gh secret set` 不加 `--body` 時會提示你輸入值，值不會留在 shell 的指令歷史裡。', steps: [
+          { cmd: 'gh secret set DEPLOY_WEBHOOK_URL --env production', out: '? Paste your secret: ********\n✓ Set Actions secret DEPLOY_WEBHOOK_URL for you/shop', note: '存進名為 production 的 environment；只有宣告 `environment: production` 的 job 讀得到。' },
+          { cmd: 'gh secret list --env production', out: 'NAME                UPDATED\nDEPLOY_WEBHOOK_URL  less than a minute ago', note: '只列名稱與更新時間，值永遠看不到；要改就重新 set。' },
+          { cmd: 'gh workflow run pages.yml', out: '✓ Created workflow_dispatch event for pages.yml at main', note: '有 `workflow_dispatch` 才能手動觸發。' },
+          { cmd: 'gh run watch --exit-status', out: '✓ main Deploy Pages · 1234567890\n  ✓ build\n  ✓ deploy', note: '`--exit-status`：執行失敗時這個指令也回傳非 0，方便接在腳本後面。' },
+        ] } },
+        { type: 'code', lang: 'yaml', title: '用 environment 的 secret：放進環境變數，先檢查再用', code: M6_SECRET_YML },
+        { type: 'table', caption: 'Actions 裡三種「身分」的差別（2026-12-12 查證）', head: ['來源', '怎麼來', '範圍與壽命', '用在'], rows: [
+          ['`GITHUB_TOKEN`', '每次執行自動產生，不用設定', '只對這個 repo 有效，執行結束就失效；權限由 `permissions` 決定', '建立 release、留言、推送到同一個 repo'],
+          ['repository secret', '`gh secret set 名稱`', '這個 repo 的所有 workflow 都讀得到', '呼叫外部服務的 API 金鑰'],
+          ['environment secret', '`gh secret set 名稱 --env 環境`', '只有宣告該 environment 的 job 讀得到；有核准規則時，核准後才讀得到', '正式環境的部署憑證'],
+        ] },
+        { type: 'unverified', body: ['environment 的方案限制：GitHub 文件寫明，Free、Pro、Team 方案的 required reviewers 只能用在公開 repo；GitHub Free 的私人 repo 不能用 environment secrets（2026-12-12 查證）。各方案之後是否調整，本課無法預測，設定前請在 Settings → Environments 確認。'] },
+        { type: 'heading', id: 'm6-3-deep', text: '深入：workflow 本身也是要保護的程式' },
+        'workflow 檔有 repo 的寫入權限、拿得到 secrets，所以它和正式程式一樣需要審查。在 CODEOWNERS 把 `/.github/` 指定給你自己（5-3），任何人改 workflow 都要你核准。`permissions` 預設給最小權限，需要寫入的 job 才單獨開放，就像 Pages 範例裡只有 `deploy` 有 `pages: write`。',
+        '第二個風險是第三方 action：`uses: someone/action@v1` 等於執行別人的程式，而 `v1` 這個 tag 可以被移動（7-2）。非 GitHub 官方的 action，安全要求高時固定在完整的 commit 雜湊，再用 Dependabot 定期更新。',
+        '最後，遮罩認不出被轉換過的 secret（base64、切段、放進 JSON）。secret 只放進環境變數給需要的程式讀，不要 `echo`、不要寫進檔案；真的外洩了，見 8-1。',
+      ],
+    },
+    mistakes: [
+      { wrong: '`run: curl -H "Authorization: Bearer ${{ secrets.API_KEY }}" ...`，直接把 secret 寫在指令裡。', why: '值會被展開進指令字串；遇到特殊字元可能弄壞指令，也可能被行程清單或錯誤訊息印出來。', right: '用 `env: API_KEY: ${{ secrets.API_KEY }}` 放進環境變數，指令裡寫 `"$API_KEY"`。' },
+      { wrong: '部署 job 沒有 `needs`，和 build、test 同時開始。', why: '測試還沒跑完就開始部署，測試失敗時壞掉的版本已經上線。', right: '`deploy` 加 `needs: build`（build 裡包含 test），前面失敗就自動略過。' },
+      { wrong: '在 workflow 最上層寫 `permissions: write-all`，讓每個 job 都方便。', why: '任何一個 step（包括第三方 action）被入侵，都能改你的程式碼、發 release。', right: '最上層 `contents: read`；需要寫入的 job 單獨加它需要的那幾項。' },
+    ],
+    practice: [
+      { level: '深入思考', type: 'reveal', q: ['你的網站部署 workflow 用一個 repository secret `DEPLOY_TOKEN`。有位陌生人從 fork 開了 PR，修改了 `.github/workflows/pages.yml`，在其中加了一行 `run: echo $DEPLOY_TOKEN | base64`。會發生什麼事？你的設定有哪些地方擋住了它，還缺什麼？'], answer: ['來自 fork 的 PR 觸發的是 `pull_request`，執行時用的是 PR 裡的 workflow 檔，但 GitHub 不會把 secrets 傳給 fork 的執行（`GITHUB_TOKEN` 除外，而且只有讀取權限）。所以 `$DEPLOY_TOKEN` 是空字串，這一行什麼都拿不到。', '另外，pages.yml 只在 `push` 到 main 與手動觸發時執行；PR 本身不會觸發它，除非你合併了這個 PR。真正的關卡在合併：CODEOWNERS 把 `/.github/` 指定給你、ruleset 要求審查，你就會在 diff 裡看到這一行。', '還缺的：把 `DEPLOY_TOKEN` 改成 production environment 的 secret 並加上核准，就算有人設法讓 workflow 在 main 上執行，也要等你核准才拿得到。常見的錯誤想法是「遮罩會保護我」；base64 後的值遮罩認不出來，真正的保護是讓不可信的程式碼根本拿不到 secret。'] },
+    ],
+    keypoints: [
+      '部署 job 用 `needs` 接在 build＋test 後面；檔案用 artifact 傳，權限只給 deploy 需要的那幾項。',
+      '觸發方式：推分支、推 tag、schedule（UTC、最短 5 分鐘、可能延遲、只跑預設分支）、手動。',
+      'secret 放進 `env` 再用；正式環境的 secret 放 environment 並加核准，workflow 檔本身也要經過審查。',
+    ],
+    sources: ['m6-pages', 'm6-pages-actions', 'm6-gha-events', 'm6-secrets', 'm6-environments', 'm6-token', 'm6-gh-cli'],
+  },
+});
+</script>

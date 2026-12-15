@@ -1,0 +1,538 @@
+<script>
+/* ==========================================================================
+   模組 4：設定、健康與自架服務
+   ========================================================================== */
+defineTerms({
+  '環境變數': { en: 'environment variable', def: '作業系統傳給程式的「名稱＝值」設定。容器在啟動時從外面收到環境變數，同一個 image 就能在不同環境用不同設定。', example: '`PORT=8080`、`LOG_LEVEL=debug`', lesson: '4-1' },
+  'Docker secrets': { en: 'Docker secrets', def: '把密碼、金鑰這類秘密以「檔案」的形式掛進容器（預設在 `/run/secrets/<名稱>`），只有宣告要用的服務看得到，不放在環境變數裡。', example: '`POSTGRES_PASSWORD_FILE: /run/secrets/db_password`', lesson: '4-1' },
+  '健康檢查': { en: 'health check', def: '容器裡定期執行的一個小指令，回傳 0 代表服務能用、1 代表不能用。Docker 依結果把容器標成 starting、healthy 或 unhealthy。', example: '`HEALTHCHECK CMD curl -f http://localhost/ || exit 1`', lesson: '4-2' },
+  '重啟策略': { en: 'restart policy', def: '容器的行程結束後，Docker 要不要自動把它重新啟動的規則：`no`、`on-failure`、`always`、`unless-stopped`。', example: '`docker run -d --restart unless-stopped redis`', lesson: '4-2' },
+});
+
+defineSources({
+  'm4-env-precedence': { title: 'Docker Docs：Environment variables precedence（Compose 環境變數的優先順序）', url: 'https://docs.docker.com/compose/how-tos/environment-variables/envvars-precedence/' },
+  'm4-compose-secrets': { title: 'Docker Docs：Secrets in Compose（/run/secrets、_FILE 慣例）', url: 'https://docs.docker.com/compose/how-tos/use-secrets/' },
+  'm4-build-secrets': { title: 'Docker Docs：Build secrets（--secret、RUN --mount=type=secret）', url: 'https://docs.docker.com/build/building/secrets/' },
+  'm4-healthcheck': { title: 'Dockerfile reference：HEALTHCHECK（預設值、exit code、狀態）', url: 'https://docs.docker.com/reference/dockerfile/#healthcheck' },
+  'm4-restart': { title: 'Docker Docs：Start containers automatically（重啟策略）', url: 'https://docs.docker.com/engine/containers/start-containers-automatically/' },
+  'm4-run-restart': { title: 'Docker CLI reference：docker container run --restart（重啟延遲 100 毫秒加倍、上限 1 分鐘）', url: 'https://docs.docker.com/reference/cli/docker/container/run/#restart' },
+  'm4-startup-order': { title: 'Docker Docs：Control startup order（depends_on 的 condition）', url: 'https://docs.docker.com/compose/how-tos/startup-order/' },
+  'm4-unhealthy-forum': { title: 'Docker Community Forums：Unhealthy container does not restart（僅第三方來源）', url: 'https://forums.docker.com/t/unhealthy-container-does-not-restart/105822' },
+  'm4-n8n-compose': { title: 'n8n Docs：Docker Compose 安裝（Traefik、.env、volume）', url: 'https://docs.n8n.io/hosting/installation/server-setups/docker-compose/' },
+  'm4-n8n-docker': { title: 'n8n Docs：Docker 安裝、更新與固定版本', url: 'https://docs.n8n.io/hosting/installation/docker/' },
+  'm4-n8n-key': { title: 'n8n Docs：Set a custom encryption key（N8N_ENCRYPTION_KEY）', url: 'https://docs.n8n.io/hosting/configuration/configuration-examples/encryption-key/' },
+  'm4-n8n-releases': { title: 'GitHub：n8n-io/n8n Releases（2026-12-10：3.5.6 為 Latest）', url: 'https://github.com/n8n-io/n8n/releases' },
+});
+
+/* 圖用的小工具：方框、箭頭 */
+function m4Box(x, y, w, h, color, title, sub) {
+  const look = color ? `style="fill:var(--${color})" class="stroke-ink"` : 'class="fill-surface stroke-ink"';
+  const ink = color ? ' class="on-color"' : '';
+  const ty = sub ? y + h / 2 - 4 : y + h / 2 + 7;
+  return `<rect x="${x}" y="${y}" width="${w}" height="${h}" ${look} stroke-width="3"/>`
+    + `<text x="${x + w / 2}" y="${ty}" text-anchor="middle" font-size="19" font-weight="900"${ink}>${title}</text>`
+    + (sub ? `<text x="${x + w / 2}" y="${y + h / 2 + 20}" text-anchor="middle" font-size="18"${ink}>${sub}</text>` : '');
+}
+function m4Marker(id) {
+  return `<defs><marker id="${id}" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" class="fill-ink"/></marker></defs>`;
+}
+function m4Line(d, id) { return `<path d="${d}" class="stroke-ink" stroke-width="3" fill="none" marker-end="url(#${id})"/>`; }
+
+/* 4-2 長條圖：連續重啟時，每次重啟前的等待秒數（100 毫秒起加倍，上限 60 秒） */
+const M4_BACKOFF = [0.1, 0.2, 0.4, 0.8, 1.6, 3.2, 6.4, 12.8, 25.6, 51.2, 60];
+function m4BackoffSvg() {
+  const scale = 360 / 60;
+  const rows = M4_BACKOFF.map((s, i) => {
+    const y = 20 + i * 28;
+    const w = Math.max(3, Math.round(s * scale));
+    return `<text x="10" y="${y + 17}" font-size="18">第 ${i + 1} 次</text>`
+      + `<rect x="100" y="${y + 2}" width="${w}" height="20" style="fill:var(--m4)" class="stroke-ink" stroke-width="2"/>`
+      + `<text x="${100 + w + 8}" y="${y + 17}" font-size="18">${s} 秒</text>`;
+  }).join('');
+  return `<svg viewBox="0 0 560 340" role="img" aria-label="連續重啟的等待時間長條圖：第 1 次 0.1 秒，之後每次加倍，0.2、0.4、0.8、1.6、3.2、6.4、12.8、25.6、51.2 秒，第 11 次起固定 60 秒">${rows}</svg>`;
+}
+
+const M4_COMPOSE_API = `services:
+  api:
+    image: ghcr.io/you/orders-api:1.4.0
+    ports:
+      - "8080:8080"
+    environment:
+      PORT: "8080"
+      LOG_LEVEL: \${LOG_LEVEL:-info}
+      DB_HOST: db
+      DB_PASSWORD_FILE: /run/secrets/db_password
+    secrets:
+      - db_password
+    depends_on:
+      - db
+  db:
+    image: postgres:17
+    environment:
+      POSTGRES_PASSWORD_FILE: /run/secrets/db_password
+    secrets:
+      - db_password
+    volumes:
+      - db_data:/var/lib/postgresql/data
+
+secrets:
+  db_password:
+    file: ./secrets/db_password.txt
+
+volumes:
+  db_data:
+`;
+
+const M4_CONFIG_JS = `// config.mjs：先讀 NAME_FILE 指到的檔案，沒有才讀環境變數 NAME
+import { readFileSync } from 'node:fs';
+
+function readSecret(name) {
+  const file = process.env[\`\${name}_FILE\`];
+  if (file) return readFileSync(file, 'utf8').trim();
+  const value = process.env[name];
+  if (!value) throw new Error(\`缺少設定：\${name} 或 \${name}_FILE\`);
+  return value;
+}
+
+export const config = {
+  port: Number(process.env.PORT ?? 8080),
+  logLevel: process.env.LOG_LEVEL ?? 'info',
+  dbHost: process.env.DB_HOST ?? 'localhost',
+  dbPassword: readSecret('DB_PASSWORD'),
+};
+
+console.log({ ...config, dbPassword: '***' });
+`;
+
+const M4_BUILD_SECRET = `# syntax=docker/dockerfile:1
+FROM node:24-slim
+WORKDIR /app
+COPY package.json package-lock.json .npmrc ./
+# token 只在這一個 RUN 期間以環境變數出現，不會留在任何一層
+RUN --mount=type=secret,id=npm_token,env=NPM_TOKEN \\
+    npm ci --omit=dev
+COPY . .
+CMD ["node", "server.js"]
+`;
+
+const M4_SERVER_JS = `// server.js：/healthz 在準備好之前回 503，之後回 200
+const http = require('node:http');
+
+const PORT = Number(process.env.PORT ?? 8080);
+const WARMUP_MS = 3000;
+let isReady = false;
+setTimeout(() => { isReady = true; }, WARMUP_MS); // 模擬連資料庫、載入設定
+
+http.createServer((req, res) => {
+  if (req.url === '/healthz') {
+    res.writeHead(isReady ? 200 : 503).end(isReady ? 'ok' : 'starting');
+    return;
+  }
+  res.end('hello');
+}).listen(PORT, () => console.log(\`listening on \${PORT}\`));
+`;
+
+const M4_HC_DOCKERFILE = `FROM node:24-slim
+WORKDIR /app
+COPY . .
+EXPOSE 8080
+# slim image 沒有 curl，改用 Node 內建的 fetch 檢查
+HEALTHCHECK --interval=30s --timeout=3s --start-period=20s --retries=3 \\
+  CMD node -e "fetch('http://localhost:8080/healthz').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"
+CMD ["node", "server.js"]
+`;
+
+const M4_HC_COMPOSE = `services:
+  api:
+    build: .
+    restart: unless-stopped
+    ports:
+      - "8080:8080"
+    depends_on:
+      db:
+        condition: service_healthy
+        restart: true
+  db:
+    image: postgres:17
+    restart: unless-stopped
+    environment:
+      POSTGRES_PASSWORD_FILE: /run/secrets/db_password
+    secrets:
+      - db_password
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+
+secrets:
+  db_password:
+    file: ./secrets/db_password.txt
+`;
+
+const M4_N8N_ENV = `# 權限 600，不進 Git
+DOMAIN_NAME=example.com
+SUBDOMAIN=n8n
+GENERIC_TIMEZONE=Asia/Taipei
+SSL_EMAIL=you@example.com
+# 官方範本沒有這行：自己保管加密金鑰
+N8N_ENCRYPTION_KEY=貼上 openssl rand -base64 32 產生的字串
+`;
+
+const M4_N8N_COMPOSE = `services:
+  traefik:
+    image: "traefik"
+    restart: always
+    command:
+      - "--api.insecure=true"
+      - "--providers.docker=true"
+      - "--providers.docker.exposedbydefault=false"
+      - "--entrypoints.web.address=:80"
+      - "--entrypoints.web.http.redirections.entryPoint.to=websecure"
+      - "--entrypoints.web.http.redirections.entrypoint.scheme=https"
+      - "--entrypoints.websecure.address=:443"
+      - "--certificatesresolvers.mytlschallenge.acme.tlschallenge=true"
+      - "--certificatesresolvers.mytlschallenge.acme.email=\${SSL_EMAIL}"
+      - "--certificatesresolvers.mytlschallenge.acme.storage=/letsencrypt/acme.json"
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - traefik_data:/letsencrypt
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+
+  n8n:
+    image: "n8nio/n8n:3.5.6"
+    restart: always
+    ports:
+      - "127.0.0.1:5678:5678"
+    labels:
+      - traefik.enable=true
+      - traefik.http.routers.n8n.rule=Host(\`\${SUBDOMAIN}.\${DOMAIN_NAME}\`)
+      - traefik.http.routers.n8n.tls=true
+      - traefik.http.routers.n8n.entrypoints=web,websecure
+      - traefik.http.routers.n8n.tls.certresolver=mytlschallenge
+      - traefik.http.middlewares.n8n.headers.SSLRedirect=true
+      - traefik.http.middlewares.n8n.headers.STSSeconds=315360000
+      - traefik.http.middlewares.n8n.headers.browserXSSFilter=true
+      - traefik.http.middlewares.n8n.headers.contentTypeNosniff=true
+      - traefik.http.middlewares.n8n.headers.forceSTSHeader=true
+      - traefik.http.middlewares.n8n.headers.SSLHost=\${DOMAIN_NAME}
+      - traefik.http.middlewares.n8n.headers.STSIncludeSubdomains=true
+      - traefik.http.middlewares.n8n.headers.STSPreload=true
+      - traefik.http.routers.n8n.middlewares=n8n@docker
+    environment:
+      - N8N_ENFORCE_SETTINGS_FILE_PERMISSIONS=true
+      - N8N_HOST=\${SUBDOMAIN}.\${DOMAIN_NAME}
+      - N8N_PORT=5678
+      - N8N_PROTOCOL=https
+      - NODE_ENV=production
+      - N8N_WEBHOOK_URL=https://\${SUBDOMAIN}.\${DOMAIN_NAME}/
+      - GENERIC_TIMEZONE=\${GENERIC_TIMEZONE}
+      - TZ=\${GENERIC_TIMEZONE}
+      - N8N_RESTRICT_FILE_ACCESS_TO=/files
+      - N8N_ENCRYPTION_KEY=\${N8N_ENCRYPTION_KEY}
+    volumes:
+      - n8n_data:/home/node/.n8n
+      - ./local-files:/files
+
+volumes:
+  n8n_data:
+  traefik_data:
+`;
+
+const M4_N8N_SETUP = `# 在伺服器上執行一次
+mkdir n8n-compose && cd n8n-compose
+mkdir local-files
+touch .env compose.yaml && chmod 600 .env
+openssl rand -base64 32   # 產生加密金鑰，複製到 .env 與密碼管理器
+
+sudo docker compose up -d
+sudo docker compose logs -f n8n
+sudo docker compose stop
+`;
+
+const M4_N8N_OPS = `# 備份（volume 名稱＝資料夾名_volume 名）
+sudo docker compose stop n8n
+sudo docker run --rm -v n8n-compose_n8n_data:/data -v "$PWD":/backup alpine \\
+  tar czf /backup/n8n_data-$(date +%F).tgz -C /data .
+sudo docker compose start n8n
+
+# 更新：先改 compose.yaml 的版本號
+sudo docker compose pull
+sudo docker compose down
+sudo docker compose up -d
+`;
+
+defineLessons({
+  '4-1': {
+    goals: [
+      '分清楚放進 image 的東西和執行時才傳進去的設定',
+      '用 `environment`、`env_file`、`.env` 把設定交給 Compose，並說出誰優先',
+      '用 Compose 的 secrets 與建置秘密傳密碼和 token，不讓它們留在 image 裡',
+    ],
+    analogy: {
+      text: ['同一款咖啡機從工廠出貨到每家分店。店裡的 Wi-Fi 名稱、價目表不會在工廠燒進機器，而是開店那天才設定，這是[[環境變數]]。保險箱鑰匙更不會貼在機身上，而是放進只有店長打得開的抽屜，這是 [[Docker secrets]]。'],
+      limit: ['咖啡機出廠後，沒人看得到工廠裡發生過什麼。[[image]] 不一樣：每一層的指令和檔案都拿得出來看，建置時用過的密碼也可能留在成品裡。'],
+    },
+    model: {
+      svg: `<svg viewBox="0 0 560 280" role="img" aria-label="image 只裝程式與套件；啟動容器時，環境變數與 secrets 檔案從外面傳進去，三者合起來才是跑起來的容器">
+        ${m4Marker('m4a1')}
+        ${m4Box(10, 95, 150, 90, 'm2', 'image', '程式＋套件')}
+        ${m4Box(200, 20, 160, 86, '', '環境變數', 'PORT、TZ')}
+        ${m4Box(200, 174, 160, 86, '', 'secrets', '掛成檔案')}
+        ${m4Box(410, 95, 140, 90, 'm3', '容器', '跑起來')}
+        ${m4Line('M160 140 H408', 'm4a1')}
+        <text x="285" y="132" text-anchor="middle" font-size="18" class="mono">docker run</text>
+        ${m4Line('M360 63 H480 V93', 'm4a1')}
+        ${m4Line('M360 217 H480 V187', 'm4a1')}
+      </svg>`,
+      caption: 'image 只放程式；每個環境不同的值，在 `docker run` 或 `docker compose up` 時才從外面給。',
+    },
+    define: [
+      { term: '環境變數', en: 'environment variable', def: '啟動時傳給程式的「名稱＝值」設定。', example: '`LOG_LEVEL=debug`' },
+      { term: 'Docker secrets', en: 'Docker secrets', def: '以檔案形式掛進容器的秘密，預設路徑 `/run/secrets/<名稱>`。', example: '`/run/secrets/db_password`' },
+    ],
+    examples: {
+      blocks: [
+        { type: 'table', head: ['東西', '例子', '放哪裡'], rows: [
+          ['程式與相依套件', '`server.js`、`node_modules`', '[[image]]（寫在 [[Dockerfile]]）'],
+          ['一般設定', '`PORT`、`TZ`、`LOG_LEVEL`', '環境變數'],
+          ['執行時的秘密', '資料庫密碼、API 金鑰', 'secrets 檔案，或平台的秘密設定（5-3）'],
+          ['只有建置時要的秘密', '私有套件庫的 token', '建置秘密 `--mount=type=secret`'],
+        ], caption: '判斷方法：換一台機器、換一個環境，這個值要不要跟著換？要換的，就不屬於 image。' },
+        { type: 'heading', id: 'worked', text: '完整範例：API 連資料庫，密碼不進 image' },
+        '情境：訂單 API 要連 PostgreSQL。筆電、測試機、正式機的資料庫密碼都不一樣，而且密碼不能出現在 Git 或 image 裡。',
+        { type: 'code', lang: 'yaml', title: 'compose.yaml', code: M4_COMPOSE_API },
+        '`LOG_LEVEL: ${LOG_LEVEL:-info}` 是替換：Compose 先找你的殼層或同資料夾 `.env` 裡的 `LOG_LEVEL`，找不到就用 `info`。密碼則走 `secrets`：`./secrets/db_password.txt` 被掛成容器裡的 `/run/secrets/db_password`，只有列出它的 `api` 和 `db` 看得到。',
+        'PostgreSQL 官方 image 認得 `POSTGRES_PASSWORD_FILE`：變數名稱加上 `_FILE`，值是檔案路徑，image 就去讀檔。自己的程式也可以照這個慣例寫：',
+        { type: 'code', lang: 'javascript', title: 'config.mjs（Node.js 18 以上可直接執行）', code: M4_CONFIG_JS },
+        { type: 'code', lang: 'text', title: '在筆電上用暫存檔試跑的輸出', code: "$ echo s3cret > pw.txt\n$ DB_PASSWORD_FILE=pw.txt LOG_LEVEL=debug node config.mjs\n{\n  port: 8080,\n  logLevel: 'debug',\n  dbHost: 'localhost',\n  dbPassword: '***'\n}\n$ node config.mjs\n（前幾行是出錯位置，節錄）\nError: 缺少設定：DB_PASSWORD 或 DB_PASSWORD_FILE" },
+        '同一個變數可以在好幾個地方設定。下面的元件照 Docker 官方的優先順序排好，由上到下優先：打開或關掉幾個來源，看容器最後拿到哪個值。',
+        { type: 'widget', name: 'm4env', props: { name: 'LOG_LEVEL', on: ['envInterp', 'envFile', 'dockerfile'], sources: [
+          { id: 'cli', label: '指令列 -e', code: 'docker compose run -e LOG_LEVEL=trace api', value: 'trace', note: '指令列直接指定的值最優先，適合臨時除錯。' },
+          { id: 'envInterp', group: 'env', label: 'environment 引用 .env', code: 'LOG_LEVEL: ${LOG_LEVEL}　（.env：LOG_LEVEL=debug）', value: 'debug', note: '`.env` 的值透過 `${}` 替換進 `environment`。' },
+          { id: 'envLiteral', group: 'env', label: 'environment 寫死', code: 'LOG_LEVEL: warn', value: 'warn', note: '直接寫在 compose.yaml 的值。和上一列是同一個欄位，只能二選一。' },
+          { id: 'envFile', label: 'env_file', code: 'env_file: ./api.env　（LOG_LEVEL=error）', value: 'error', note: '`env_file` 指定的檔案整份倒進容器，順位比 `environment` 低。' },
+          { id: 'dockerfile', label: 'Dockerfile 的 ENV', code: 'ENV LOG_LEVEL=info', value: 'info', note: 'image 裡的預設值，外面都沒設時才用到。' },
+          { id: 'dotenvOnly', label: '只有 .env，compose.yaml 沒引用', code: '.env：LOG_LEVEL=debug', value: null, note: '`.env` 只負責 compose.yaml 裡的 `${}` 替換，本身不會讓變數進容器。' },
+        ] } },
+        { type: 'unverified', body: ['本機沒有 Docker：上面的 compose.yaml 依 Docker 官方文件撰寫，用 YAML 解析器確認過語法，但沒有實際 `docker compose up`。`config.mjs` 有在 Node.js 實際執行過。'] },
+        { type: 'heading', id: 'build', text: '建置時需要的秘密：用 secret mount' },
+        { type: 'svg', svg: `<svg viewBox="0 0 560 270" role="img" aria-label="兩種在建置時傳 token 的方式：用 ARG 傳，token 會留在 image 的歷史紀錄；用 secret mount 傳，token 只在那一步暫時掛載，image 裡沒有">
+          ${m4Marker('m4a2')}
+          <text x="10" y="28" font-size="18" font-weight="900">用 ARG 傳 token</text>
+          ${m4Box(10, 42, 160, 76, '', 'ARG TOKEN', '建置參數')}
+          ${m4Box(200, 42, 160, 76, '', 'RUN npm ci', '用到 token')}
+          ${m4Box(390, 42, 160, 76, 'm7', '✗ 留在 image', 'history 看得到')}
+          ${m4Line('M170 80 H198', 'm4a2')}${m4Line('M360 80 H388', 'm4a2')}
+          <text x="10" y="166" font-size="18" font-weight="900">用 secret mount</text>
+          ${m4Box(10, 180, 160, 76, '', '--secret', '建置秘密')}
+          ${m4Box(200, 180, 160, 76, '', 'RUN npm ci', '暫時掛載')}
+          ${m4Box(390, 180, 160, 76, 'm3', '✓ 沒有留下', '用完就卸下')}
+          ${m4Line('M170 218 H198', 'm4a2')}${m4Line('M360 218 H388', 'm4a2')}
+        </svg>`, caption: 'Docker 官方文件明說：build args 與 `ENV` 會留在最終 image，不適合放秘密。' },
+        { type: 'code', lang: 'dockerfile', title: 'Dockerfile（.npmrc 裡寫 //registry.npmjs.org/:_authToken=${NPM_TOKEN}）', code: M4_BUILD_SECRET },
+        { type: 'code', lang: 'bash', title: '建置：token 從你殼層的環境變數讀', code: 'docker build --secret id=npm_token,env=NPM_TOKEN -t orders-api:1.4.0 .' },
+        { type: 'heading', id: 'deep', text: '深入：環境變數也不是保險箱' },
+        '環境變數看得到的地方比想像中多：`docker inspect` 會列出全部，程式崩潰時的錯誤回報、子行程、除錯頁面也常把整份環境印出來。秘密改用檔案，能用檔案權限控制，也不會被一行 `env` 全部帶走。',
+        'Compose 的 secrets 本質是把一個檔案掛進容器，秘密仍以明文放在主機的 `./secrets/` 裡。這個資料夾要加進 `.gitignore` 與 `.dockerignore`，權限設成只有自己能讀；要加密保存，得交給 Swarm、Kubernetes 或雲端的秘密管理服務。秘密的保管與輪替見《自動化》8-1。',
+        { type: 'table', head: ['做法', '誰看得到', '適合'], rows: [
+          ['寫進 Dockerfile 的 `ENV`', '任何拿到 image 的人', '只放不怕公開的預設值'],
+          ['執行時的環境變數', '能跑 `docker inspect` 的人、程式本身', '一般設定；個人專案的低風險金鑰'],
+          ['Compose secrets（檔案）', '主機上讀得到該檔的人、宣告的服務', '資料庫密碼、API 金鑰'],
+          ['雲端秘密管理', '有權限的帳號，有存取紀錄', '團隊與正式環境'],
+        ] },
+      ],
+    },
+    mistakes: [
+      { wrong: '在 Dockerfile 寫 `ENV DB_PASSWORD=...`，或用 `ARG` 傳 token。', why: '值會留在 image 的設定與歷史紀錄裡，推到 registry 等於把密碼一起發出去。', right: '執行時才用 secrets 或環境變數傳；建置時要用的秘密走 `RUN --mount=type=secret`。' },
+      { wrong: '在 `.env` 寫了 `API_KEY=...`，以為容器裡就有這個變數。', why: '`.env` 只用來替換 compose.yaml 裡的 `${}`，本身不會進容器。', right: '在 `environment:` 寫 `API_KEY: ${API_KEY}`，或用 `env_file:` 指定檔案。' },
+      { wrong: '把 `.env`、`secrets/` 一起 commit 進 Git。', why: 'Git 歷史刪不乾淨，repo 公開或被 fork 就外洩。', right: '加進 `.gitignore`，另外提供只有假值的 `.env.example`；已經外洩的金鑰立刻作廢重發。' },
+    ],
+    practice: [
+      { level: '深入思考', type: 'reveal', q: ['團隊把 image 推到公開的 Docker Hub。Dockerfile 以前用 `ARG NPM_TOKEN` 安裝私有套件，上週改成 secret mount 並重新建置、推送了新 tag。舊的 token 現在安全嗎？要做哪些事？'], answer: ['不安全。舊 tag 的 image 還在 Docker Hub 上，任何人都能拉下來用 `docker history` 或解開層找到 token；有人拉過的副本你也收不回來。', '順序：先到 npm 作廢這個 token 並發新的（這是唯一真正有效的一步），再刪掉舊 tag、檢查 Git 歷史有沒有寫過 token，最後確認新 image 的 history 裡沒有。常見的錯誤想法是「新版已經修好就沒事」：外洩的是舊版。'] },
+    ],
+    keypoints: [
+      'image 只放程式與套件；隨環境改變的值在啟動時從外面傳進去。',
+      '`.env` 只做 compose.yaml 的替換；進容器要靠 `environment` 或 `env_file`，指令列 `-e` 最優先。',
+      '秘密用檔案（secrets、`_FILE` 慣例）；建置時的秘密用 secret mount，不用 `ARG`、`ENV`。',
+    ],
+    sources: ['m4-env-precedence', 'm4-compose-secrets', 'm4-build-secrets'],
+  },
+
+  '4-2': {
+    goals: [
+      '分清楚「行程還活著」和「服務真的能用」，用健康檢查判斷後者',
+      '依情境選 `no`、`on-failure`、`always`、`unless-stopped` 四種重啟策略',
+      '用 `depends_on` 的 `service_healthy`，讓 API 等資料庫真的準備好才啟動',
+    ],
+    analogy: {
+      text: ['大樓保全只看店門開著沒有：店員昏倒在店裡、門還開著，保全照樣不會管，這是[[重啟策略]]。巡店員每 30 秒進去問一句「還好嗎」，連續三次沒回應，就在門口掛上「異常」牌子，這是[[健康檢查]]。'],
+      limit: ['現實中掛了異常牌子會有人來處理。單機的 Docker 掛上 unhealthy 之後什麼都不做，要你另外安排誰來接手（深入段落）。'],
+    },
+    model: {
+      svg: `<svg viewBox="0 0 560 300" role="img" aria-label="容器的狀態圖：created 之後進入 running；running 裡有 starting、healthy、unhealthy 三種健康狀態，連續失敗 3 次從 healthy 變 unhealthy，通過又變回 healthy；行程結束進入 exited，重啟策略再把它拉回 running。unhealthy 沒有箭頭通到 exited">
+        ${m4Marker('m4a3')}
+        ${m4Box(10, 110, 105, 60, 'm2', 'created', '')}
+        <rect x="140" y="24" width="280" height="214" class="fill-surface stroke-ink" stroke-width="3"/>
+        <text x="155" y="50" font-size="19" font-weight="900">running</text>
+        ${m4Box(155, 62, 115, 56, '', 'starting', '')}
+        ${m4Box(290, 62, 115, 56, 'm3', 'healthy', '')}
+        ${m4Box(290, 166, 115, 56, 'm7', 'unhealthy', '')}
+        ${m4Line('M270 90 H288', 'm4a3')}
+        ${m4Line('M330 118 V164', 'm4a3')}
+        ${m4Line('M365 166 V120', 'm4a3')}
+        <text x="322" y="148" text-anchor="end" font-size="18">失敗 3 次</text>
+        <text x="373" y="148" font-size="18">通過</text>
+        ${m4Box(445, 110, 105, 60, 'm4', 'exited', '')}
+        ${m4Line('M115 140 H138', 'm4a3')}
+        ${m4Line('M420 140 H443', 'm4a3')}
+        ${m4Line('M497 170 V262 H280 V240', 'm4a3')}
+        <text x="388" y="288" text-anchor="middle" font-size="18">重啟策略</text>
+      </svg>`,
+      caption: '健康狀態只是 running 裡面的標籤；重啟策略只看行程有沒有結束，不看 unhealthy。',
+    },
+    define: [
+      { term: '健康檢查', en: 'health check', def: '定期執行的檢查指令，回傳 0 是健康、1 是不健康。', example: '`HEALTHCHECK CMD ...`' },
+      { term: '重啟策略', en: 'restart policy', def: '行程結束後要不要自動重啟的規則。', example: '`--restart unless-stopped`' },
+    ],
+    examples: {
+      blocks: [
+        { type: 'table', head: ['策略', '行程以非 0 結束', '行程以 0 結束', 'Docker 重新啟動時', '適合'], rows: [
+          ['`no`（預設）', '不重啟', '不重啟', '不啟動', '一次性工作、除錯'],
+          ['`on-failure[:N]`', '重啟（最多 N 次）', '不重啟', '不啟動', '失敗要重試的批次工作'],
+          ['`always`', '重啟', '重啟', '啟動，連你手動停的也會', '一定要常駐的服務'],
+          ['`unless-stopped`', '重啟', '重啟', '啟動，但你手動停的維持停止', '大多數自架服務'],
+        ], caption: '手動 `docker stop` 之後，策略暫時失效，直到 Docker 重新啟動或你手動啟動。' },
+        '重啟不會無限快速重試。容器要先穩定跑滿 10 秒，策略才算生效；之後每次重啟前等待 100 毫秒，連續失敗就加倍，最多等 1 分鐘，穩定跑滿 10 秒後再重設。',
+        { type: 'svg', svg: m4BackoffSvg(), caption: '一直崩潰的容器，從第 11 次起大約每分鐘重啟一次，不會把主機塞爆。' },
+        { type: 'heading', id: 'worked', text: '完整範例：API 等資料庫健康才啟動' },
+        '情境：API 一啟動就連資料庫，但 PostgreSQL 容器「啟動」到「能接受連線」之間要好幾秒。只寫 `depends_on: [db]` 時，Compose 只等 db 容器啟動，API 常常第一下就連線失敗。',
+        '先讓 API 自己提供一個檢查網址。下面的伺服器前 3 秒回 503，準備好之後回 200：',
+        { type: 'code', lang: 'javascript', title: 'server.js（Node.js 18 以上可直接執行）', code: M4_SERVER_JS },
+        { type: 'code', lang: 'text', title: '在筆電上試跑：啟動後馬上查、3 秒後再查', code: "$ node server.js &\nlistening on 8080\n$ curl -s -w ' %{http_code}\\n' http://localhost:8080/healthz\nstarting 503\n$ sleep 3; curl -s -w ' %{http_code}\\n' http://localhost:8080/healthz\nok 200" },
+        { type: 'code', lang: 'dockerfile', title: 'Dockerfile：把檢查寫進 image', code: M4_HC_DOCKERFILE },
+        'HEALTHCHECK 的預設值：每 30 秒檢查、逾時 30 秒、連續失敗 3 次算 unhealthy、啟動緩衝 0 秒。上面把逾時縮短成 3 秒，並給 20 秒啟動緩衝，這段時間內的失敗不算數。',
+        { type: 'code', lang: 'yaml', title: 'compose.yaml：等 db 健康，並設定重啟策略', code: M4_HC_COMPOSE },
+        '`condition: service_healthy` 讓 API 等到 db 的健康檢查通過才啟動；`restart: true` 表示 Compose 重啟 db 時，API 也跟著重啟重新連線。Compose 啟動順序的逐步動畫見 3-3。',
+        '下面的模擬器跑同一串事件：程式卡死、崩潰、你手動停止、主機重開機。切換上方的重啟策略，比較每一步的差別。',
+        { type: 'widget', name: 'm4health', props: { policy: 'unless-stopped' } },
+        { type: 'unverified', body: ['本機沒有 Docker：Dockerfile 與 compose.yaml 依 Docker 官方文件撰寫，YAML 語法已用解析器確認，沒有實際建置與啟動。`server.js` 與檢查用的 `node -e` 指令有在 Node.js 實際執行過。'] },
+        { type: 'heading', id: 'deep', text: '深入：unhealthy 之後誰來處理' },
+        'Docker 官方文件沒有把健康狀態和重啟策略連在一起；社群的說明是：單機容器的 unhealthy 只是一個狀態，只有 Swarm 服務會把 unhealthy 的工作換掉（此點僅第三方來源）。所以「設了 healthcheck 就會自動復原」在單機上不成立。',
+        { type: 'table', head: ['做法', '怎麼運作', '代價'], rows: [
+          ['程式自己結束', '偵測到無法恢復的錯誤時 `process.exit(1)`，交給重啟策略', '要分清楚「暫時連不到」和「真的壞了」，不然會一直重啟'],
+          ['看門狗容器（例如 autoheal）', '監看 unhealthy 的容器，替你重啟', '要掛 `/var/run/docker.sock`，等於給它主機的最高權限'],
+          ['交給平台', 'Swarm、Kubernetes 或 PaaS 依健康檢查替換實例', '多一層要學的東西（第 5、6 模組）'],
+        ] },
+        '健康檢查要檢查什麼也是取捨。只回 200 太淺，資料庫斷線也抓不到；每次都去呼叫外部 API 又太深，別人當機會害你被判 unhealthy，甚至一起被重啟。常見的折衷：檢查「自己的程式能回應、自己的資料庫連得上」，不檢查別人的服務。',
+      ],
+    },
+    mistakes: [
+      { wrong: '以為加了 HEALTHCHECK，容器變 unhealthy 就會自動重啟。', why: '單機 Docker 只把狀態改成 unhealthy，重啟策略只看行程有沒有結束。', right: '讓程式在無法恢復時自己結束，或用平台、看門狗接手；並用監控提醒你（7-1）。' },
+      { wrong: '只寫 `depends_on: [db]`，以為 API 會等資料庫準備好。', why: '短寫法只等 db 容器啟動，不等它能接受連線。', right: '幫 db 加 `healthcheck`，API 用 `condition: service_healthy`；程式本身也要會重試連線。' },
+      { wrong: '在 slim 或 alpine image 用 `curl` 寫健康檢查。', why: 'image 裡沒有 curl，指令找不到也算失敗，容器永遠 unhealthy。', right: '用 image 裡本來就有的工具（例如 `node -e`、`pg_isready`），或明確安裝需要的工具。' },
+    ],
+    practice: [
+      { level: '深入思考', type: 'reveal', q: ['3 個 API 容器的健康檢查都會查資料庫（`SELECT 1`），設定 interval 10 秒、retries 3，重啟策略 `unless-stopped`，而且程式只要健康檢查失敗就 `exit(1)`。某天資料庫維護重開 2 分鐘，會發生什麼？要怎麼改？'], answer: ['約 30 秒後，3 個 API 同時判定自己壞了並結束，重啟策略把它們拉起來；資料庫還沒好，它們不到 10 秒又結束，等待時間從 100 毫秒一路加倍。2 分鐘內三個容器反覆重啟、日誌被洗版，資料庫一回來還要等下一輪重啟才恢復。', '改法：資料庫連不上屬於暫時性問題，程式應該保持執行、重試連線（見《自動化》7-2 的退避），健康檢查回報「暫時不能服務」即可；只有程式自己無法恢復的錯誤才結束行程。常見的錯誤想法是「重啟能修好一切」：重啟修不好外部依賴。'] },
+    ],
+    keypoints: [
+      '健康檢查判斷「服務能不能用」，結果是 starting、healthy、unhealthy；單機 Docker 不會因 unhealthy 重啟。',
+      '重啟策略只看行程結束：自架服務多用 `unless-stopped`；重啟等待從 100 毫秒加倍到 1 分鐘。',
+      '`depends_on` 加 `condition: service_healthy` 才會等相依服務真的準備好。',
+    ],
+    sources: ['m4-healthcheck', 'm4-restart', 'm4-run-restart', 'm4-startup-order', 'm4-unhealthy-forum'],
+  },
+
+  '4-3': {
+    goals: [
+      '照 n8n 官方的 Compose 設定，在有網域的 Linux 伺服器跑起 n8n 與 HTTPS',
+      '說出每個環境變數與 volume 的用途，特別是加密金鑰存在哪裡',
+      '固定版本、備份 `n8n_data`，用 pull、down、up 安全更新',
+    ],
+    analogy: {
+      text: ['不再借共享工作空間（n8n Cloud），改租自己的工作室。鑰匙和帳本在自己手上，門口的保全（Traefik）檢查訪客、定期換鎖（更新憑證）。'],
+      limit: ['共享空間有人替你修水電、做備份；自己的工作室，更新、備份、主機安全都要自己排。'],
+    },
+    model: {
+      svg: `<svg viewBox="0 0 560 300" role="img" aria-label="自架 n8n 的架構：瀏覽器用 HTTPS 連到 Traefik 的 80 與 443 埠，Traefik 用 HTTP 轉給 n8n 的 5678 埠；Traefik 的憑證存在 traefik_data volume，n8n 的資料庫與加密金鑰存在 n8n_data volume；DNS 把 n8n.example.com 指到伺服器 IP">
+        ${m4Marker('m4a4')}
+        ${m4Box(10, 20, 140, 70, '', '瀏覽器', '')}
+        ${m4Box(210, 20, 150, 70, 'm5', 'Traefik', ':80 :443')}
+        ${m4Box(420, 20, 130, 70, 'm4', 'n8n', ':5678')}
+        ${m4Line('M150 55 H208', 'm4a4')}
+        ${m4Line('M360 55 H418', 'm4a4')}
+        <text x="180" y="44" text-anchor="middle" font-size="18">HTTPS</text>
+        <text x="389" y="44" text-anchor="middle" font-size="18">HTTP</text>
+        ${m4Box(210, 170, 150, 70, '', 'traefik_data', '憑證')}
+        ${m4Box(400, 170, 150, 70, '', 'n8n_data', '金鑰＋資料庫')}
+        <path d="M285 90 V170" class="stroke-ink" stroke-width="3"/>
+        <path d="M475 90 V170" class="stroke-ink" stroke-width="3"/>
+        <text x="280" y="285" text-anchor="middle" font-size="18">DNS：n8n.example.com → 伺服器 IP</text>
+      </svg>`,
+      caption: '對外只開 80、443；n8n 的 5678 只綁 `127.0.0.1`，外面只能經過 Traefik 進來。',
+    },
+    define: [
+      { term: 'n8n 加密金鑰', en: 'N8N_ENCRYPTION_KEY', def: 'n8n 用來加密 credentials（帳號密碼、API 金鑰）的金鑰。第一次啟動時自動產生，存在 `/home/node/.n8n`；遺失就解不開舊的 credentials。', example: '`N8N_ENCRYPTION_KEY=...`' },
+    ],
+    examples: {
+      blocks: [
+        { type: 'timely', body: ['2026-12-10 查證：n8n 穩定版 3.5.6、beta 3.6.1，2.x 仍有修正版（2.50.9）。n8n 幾乎每天發版，版本號以 Releases 頁為準。webhook 網址變數從 2.30.0 起是 `N8N_WEBHOOK_URL`，更早用 `WEBHOOK_URL`。下次查證：2027-03。'] },
+        'workflow 怎麼設計見《自動化》5-2，這課只處理「穩定地跑在自己的伺服器上」。開工前確認：',
+        { type: 'widget', name: 'checklist', props: { key: 'm4-n8n-prep', items: [
+          '一台 Linux 伺服器（[[VPS]]，5-1），`docker compose version` 有輸出',
+          '[[網域]]的 DNS 加了一筆 A 記錄：`n8n.example.com` 指到伺服器 IP',
+          '防火牆開放 22、80、443（5-2）',
+          '決定時區（台灣是 `Asia/Taipei`）與收憑證通知的 email',
+          '密碼管理器，等一下存加密金鑰',
+        ] } },
+        { type: 'heading', id: 'worked', text: '完整範例：照官方設定跑起來' },
+        { type: 'code', lang: 'bash', title: '建立資料夾與檔案', code: M4_N8N_SETUP },
+        { type: 'code', lang: 'ini', label: '.ENV', title: '.env', code: M4_N8N_ENV },
+        { type: 'code', lang: 'yaml', title: 'compose.yaml（依 n8n 官方範本；版本號與加密金鑰是本課加的）', code: M4_N8N_COMPOSE },
+        { type: 'table', head: ['設定', '作用'], rows: [
+          ['`N8N_WEBHOOK_URL`', 'webhook 對外網址；沒設會顯示成 `localhost:5678`'],
+          ['`GENERIC_TIMEZONE`、`TZ`', '排程的時區；沒設是紐約時間'],
+          ['`N8N_RESTRICT_FILE_ACCESS_TO`', '檔案節點只能碰 `/files`（主機的 `./local-files`）'],
+          ['`n8n_data` volume', '預設的 SQLite 資料庫、加密金鑰設定檔都在這裡'],
+          ['`traefik_data` volume', 'Let\'s Encrypt 憑證；刪掉就要重新申請'],
+        ] },
+        { type: 'heading', id: 'ops', text: '備份與更新' },
+        { type: 'svg', svg: `<svg viewBox="0 0 560 260" role="img" aria-label="更新流程：1 備份 n8n_data，2 改 compose.yaml 的版本號，3 docker compose pull，4 down 再 up 換成新容器，5 登入檢查並手動跑一次 workflow；壞了就改回舊版號並還原備份">
+          ${m4Marker('m4a5')}
+          ${m4Box(10, 30, 160, 76, '', '1 備份', 'n8n_data')}
+          ${m4Box(200, 30, 160, 76, '', '2 改版本號', 'compose.yaml')}
+          ${m4Box(390, 30, 160, 76, '', '3 pull', '下載新 image')}
+          ${m4Box(390, 170, 160, 76, '', '4 down、up', '換成新容器')}
+          ${m4Box(200, 170, 160, 76, 'm3', '5 檢查', '登入、跑一次')}
+          ${m4Box(10, 170, 160, 76, 'm7', '壞了就退回', '舊版號＋備份')}
+          ${m4Line('M170 68 H198', 'm4a5')}${m4Line('M360 68 H388', 'm4a5')}
+          ${m4Line('M470 106 V168', 'm4a5')}${m4Line('M390 208 H362', 'm4a5')}${m4Line('M200 208 H172', 'm4a5')}
+        </svg>`, caption: '新版可能改資料庫結構，退回時要連備份一起還原。' },
+        { type: 'code', lang: 'bash', title: '備份與更新指令', code: M4_N8N_OPS },
+        { type: 'unverified', body: ['本機沒有 Docker：以上指令與 compose.yaml 依 n8n 與 Docker 官方文件撰寫，YAML 語法已用解析器確認，沒有實際部署。volume 的實際名稱請先用 `docker volume ls` 確認。'] },
+        { type: 'heading', id: 'deep', text: '深入：加密金鑰與資料庫的選擇' },
+        'n8n 用加密金鑰把 credentials 加密後才存進資料庫。金鑰第一次啟動時自動產生，存在 `n8n_data` 裡；只搬資料庫、沒帶金鑰，credentials 全部解不開。',
+        '已在跑的實例不要隨便換金鑰：環境變數和設定檔的金鑰不一致時，n8n 會以 `Mismatching encryption keys` 拒絕啟動。要改成自己指定，先把設定檔裡原本的值抄進 `.env`。',
+        '預設資料庫是 SQLite，一個人用夠了；多個 worker 分工（queue mode）或團隊使用再改 PostgreSQL（`DB_TYPE=postgresdb`）。Traefik 掛了 `docker.sock`，即使唯讀權限仍大；可改用 5-2 的 Caddy。',
+      ],
+    },
+    mistakes: [
+      { wrong: 'image 寫 `n8nio/n8n` 不加版本號。', why: '某天 `pull` 會直接跳到新的大版本（例如 2.x 到 3.x），可能不相容。', right: '寫死版本 `n8nio/n8n:3.5.6`，讀過 release notes、備份之後才改版本號。' },
+      { wrong: '清理時下 `docker compose down -v`，或沒掛 `n8n_data`。', why: '`-v` 會連 volume 一起刪；workflow、credentials、加密金鑰一起消失。', right: '`down` 不加 `-v`；定期把 `n8n_data` 打包備份到另一台機器。' },
+      { wrong: 'DNS 還沒生效、或沒開 80／443 就啟動。', why: 'Let\'s Encrypt 驗證失敗；一直重試還可能碰到頻率上限。', right: '先用 `nslookup n8n.example.com` 確認指到正確 IP、防火牆已開，再 `up -d`。' },
+    ],
+    practice: [
+      { level: '深入思考', type: 'reveal', q: ['你要把 n8n 從舊 VPS 搬到新 VPS，上面有 30 個 workflow、12 組 credentials，而且有外部服務會打 webhook。請排出步驟和順序。'], answer: ['1. 新機器先裝好 Docker、放好同樣的 compose.yaml 與 .env，版本號和舊機器一樣（不要搬家順便升級）。2. 舊機器 `docker compose stop n8n` 後打包 `n8n_data`（裡面有資料庫和加密金鑰），複製到新機器還原成同名 volume。', '3. 確認新機器的 n8n 第一次啟動前 volume 已經還原，否則它會自動產生新金鑰。4. 改 DNS 指到新 IP，等生效後啟動，Traefik 會重新申請憑證。5. 登入檢查 credentials 能用、手動觸發一個 webhook。webhook 網址沒變（同一個網域），外部服務不用改；DNS 生效前的那段時間，請求可能還會打到舊機器，所以舊機器先別刪。'] },
+    ],
+    keypoints: [
+      '照官方範本：Traefik 處理 80／443 與憑證，n8n 只綁 `127.0.0.1:5678`，資料在 `n8n_data`。',
+      '加密金鑰是命脈：存在 `n8n_data`，也另外用 `N8N_ENCRYPTION_KEY` 保管一份。',
+      '固定版本號；更新前備份，流程是 pull、down、up，壞了連備份一起退回。',
+    ],
+    sources: ['m4-n8n-compose', 'm4-n8n-docker', 'm4-n8n-key', 'm4-n8n-releases'],
+  },
+});
+</script>

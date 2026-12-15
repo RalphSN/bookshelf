@@ -1,0 +1,172 @@
+<script>
+/* ==========================================================================
+   模組 8：一頁地圖（只引用課號，不重教）
+   ========================================================================== */
+
+/* 圖用的小工具：方框、箭頭 */
+function m8Box(x, y, w, h, color, title, sub) {
+  const look = color ? `style="fill:var(--${color})" class="stroke-ink"` : 'class="fill-surface stroke-ink"';
+  const ink = color ? ' class="on-color"' : '';
+  const ty = sub ? y + h / 2 - 4 : y + h / 2 + 7;
+  return `<rect x="${x}" y="${y}" width="${w}" height="${h}" ${look} stroke-width="3"/>`
+    + `<text x="${x + w / 2}" y="${ty}" text-anchor="middle" font-size="19" font-weight="900"${ink}>${title}</text>`
+    + (sub ? `<text x="${x + w / 2}" y="${y + h / 2 + 20}" text-anchor="middle" font-size="18"${ink}>${sub}</text>` : '');
+}
+function m8Marker(id) {
+  return `<defs><marker id="${id}" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" class="fill-ink"/></marker></defs>`;
+}
+function m8Line(d, id) { return `<path d="${d}" class="stroke-ink" stroke-width="3" fill="none" marker-end="url(#${id})"/>`; }
+
+/* 一個請求經過的站：[站名, 課號, 顏色] */
+const M8_ROUTE = [
+  ['啟動檢查', '7-1', 'm7'],
+  ['CORS、標頭', '7-3', 'm2'],
+  ['request id、日誌', '7-2', 'm0'],
+  ['路由', '1-1、1-2', 'm4'],
+  ['驗證輸入', '3-1', 'm5'],
+  ['認證', '4-1、4-2', 'm1'],
+  ['授權', '4-3', 'm6'],
+  ['限流', '5-3', 'm8'],
+  ['商業邏輯＋資料庫', '3-2、3-3', 'm3'],
+  ['回應：狀態碼＋JSON', '1-3、2-1', 'm2'],
+];
+
+function m8RouteSvg() {
+  const rowH = 52;
+  const boxes = M8_ROUTE.map(([name, lesson, color], i) => {
+    const y = 20 + i * rowH;
+    const box = `<rect x="140" y="${y}" width="280" height="40" style="fill:var(--${color})" class="stroke-ink" stroke-width="3"/>`
+      + `<text x="280" y="${y + 27}" text-anchor="middle" font-size="18" font-weight="900" class="on-color">${name}</text>`
+      + `<text x="430" y="${y + 27}" font-size="18" font-weight="900">${lesson}</text>`;
+    const arrow = i < M8_ROUTE.length - 1 ? m8Line(`M280 ${y + 40} V${y + rowH - 2}`, 'm8a1') : '';
+    return box + arrow;
+  }).join('');
+  return `<svg viewBox="0 0 560 545" role="img" aria-label="一個請求從進來到回應經過的十站與對應課號：啟動檢查 7-1、CORS 與安全標頭 7-3、request id 與日誌 7-2、路由 1-1 與 1-2、驗證輸入 3-1、認證 4-1 與 4-2、授權 4-3、限流 5-3、商業邏輯與資料庫 3-2 與 3-3、回應的狀態碼與 JSON 1-3 與 2-1">
+    ${m8Marker('m8a1')}
+    <text x="10" y="45" font-size="18" font-weight="900">上線前</text>
+    <text x="10" y="99" font-size="18" font-weight="900">每個請求</text>
+    ${boxes}
+  </svg>`;
+}
+
+defineLessons({
+  '8-1': {
+    goals: [
+      '一眼看出一個請求從進來到回應會經過哪幾站，每一站在哪一課',
+      '遇到症狀（401、403、422、500、CORS error）時，知道回哪一課查',
+      '知道書中哪些內容會過時，以及下次該去哪裡重新查證',
+    ],
+    analogy: {
+      text: ['捷運路線圖不會告訴你每一站附近有什麼店，它只告訴你：從這裡到那裡要經過哪些站、在哪裡轉乘。迷路時看一眼就知道自己在哪。', '這一頁是整本書的路線圖：每一站只寫名字和課號，細節回到那一課看。'],
+      limit: ['捷運的站固定不動；後端的「站」順序可以調整，例如限流可以放在認證之前，重點是每一站都要有，而不是順序一字不差。'],
+    },
+    model: {
+      svg: m8RouteSvg(),
+      caption: '前三站是 [[middleware]]，所有請求共用；後面幾站依端點而不同。',
+    },
+    define: [
+      { term: 'middleware', en: 'middleware', def: '放在路由前後、每個請求都會經過的共用處理。', example: '`app.use(requestId())`' },
+    ],
+    examples: {
+      blocks: [
+        { type: 'heading', id: 'parts', text: '每一部最重要的一個行動' },
+        { type: 'table', head: ['部', '最重要的行動', '回去看'], rows: [
+          ['0 起點', '分清楚哪些事一定要在伺服器做：驗證、授權、秘密', '0-1、0-3'],
+          ['1 路由與請求回應', '所有錯誤都用同一個格式 `{ error: { code, message, details } }`', '1-3'],
+          ['2 設計 REST API', '路徑用名詞複數，清單一律分頁（預設 20、上限 100）', '2-1、2-2'],
+          ['3 輸入驗證與資料庫', '所有輸入先過 zod schema；多筆寫入包在交易裡', '3-1、3-3'],
+          ['4 認證與授權', '每次讀寫單筆資料都檢查「這筆屬於誰」', '4-3'],
+          ['5 Webhook、背景工作與限流', '收 Webhook 先驗簽章、再用事件編號去重', '5-1'],
+          ['6 測試與文件', '主要流程有整合測試，OpenAPI 和實際行為一致', '6-1、6-2'],
+          ['7 上線前後', '啟動驗證設定、日誌帶 request id、上線前跑安全清單', '7-1、7-2、7-3'],
+        ], caption: '每部只挑一件：時間不夠時，先把這八件做到。' },
+        { type: 'heading', id: 'walk', text: '走一遍：同一個端點的五種下場' },
+        '下面用「取消一筆訂單」走完整條路線。每一種請求停在不同的站，說明裡寫著該回哪一課。',
+        { type: 'widget', name: 'reqflow', props: {
+          title: 'PATCH /api/v1/orders/42：五種請求各自停在哪',
+          stations: ['CORS 與安全標頭（7-3）', 'request id 與日誌（7-2）', '路由（1-1）', '驗證輸入（3-1）', '認證（4-1）', '授權（4-3）', '限流（5-3）', '更新資料庫（3-3）'],
+          requests: [
+            { label: '一切正常', req: 'PATCH /api/v1/orders/42  {"status":"cancelled"}  Cookie: session=…', stopAt: null, status: '200 OK', body: '{ "id": 42, "status": "cancelled" }', notes: ['', '配到 request id，之後每一行日誌都帶著它。', '', '', '', '訂單 42 屬於這位使用者。', '', '更新包在交易裡（3-3）。'] },
+            { label: '欄位寫錯', req: 'PATCH /api/v1/orders/42  {"status":"canceled"}', stopAt: 3, status: '422 Unprocessable Content', body: '{ "error": { "code": "VALIDATION_FAILED", … } }', notes: ['', '', '', '`canceled` 不在允許的值裡（3-1）；狀態碼的選擇見 1-3。'] },
+            { label: '沒登入', req: 'PATCH /api/v1/orders/42  （沒有 cookie）', stopAt: 4, status: '401 Unauthorized', notes: ['', '', '', '', '沒有有效的 session（4-1）。'] },
+            { label: '別人的訂單', req: 'PATCH /api/v1/orders/43  Cookie: session=…', stopAt: 5, status: '403 Forbidden', notes: ['', '', '', '', '', '訂單 43 不屬於這位使用者（4-3）。'] },
+            { label: '一秒按十次', req: '同一個使用者 1 秒內第 11 次 PATCH', stopAt: 6, status: '429 Too Many Requests', notes: ['', '', '', '', '', '', '權杖桶空了（5-3），回應附上 `Retry-After`。'] },
+          ],
+        } },
+        { type: 'heading', id: 'symptoms', text: '出事時從哪一課查起' },
+        { type: 'svg', svg: `<svg viewBox="0 0 560 420" role="img" aria-label="依症狀找課號：400 或 422 查 3-1 與 1-3；401 查 4-1 與 4-2；403 查 4-3；429 查 5-3；500 先用 request id 查日誌 7-2；瀏覽器出現 CORS error 查 7-3；啟動就結束查 7-1；資料重複或少了查 3-3 與 5-1">
+          ${m8Marker('m8a2')}
+          ${[['400／422', '3-1、1-3', 'm5'], ['401', '4-1、4-2', 'm1'], ['403', '4-3', 'm6'], ['429', '5-3', 'm8'], ['500', '7-2 用 request id 查日誌', 'm7'], ['CORS error', '7-3', 'm2'], ['啟動就結束', '7-1', 'm0'], ['資料重複或少了', '3-3、5-1', 'm4']].map(([sym, go, c], i) => {
+            const y = 12 + i * 50;
+            return `<rect x="10" y="${y}" width="210" height="40" style="fill:var(--${c})" class="stroke-ink" stroke-width="3"/>`
+              + `<text x="115" y="${y + 27}" text-anchor="middle" font-size="18" font-weight="900" class="on-color">${sym}</text>`
+              + m8Line(`M220 ${y + 20} H268`, 'm8a2')
+              + `<text x="280" y="${y + 27}" font-size="18" font-weight="900">${go}</text>`;
+          }).join('')}
+        </svg>`, caption: '先看狀態碼，再看日誌；狀態碼本身就是「停在哪一站」的線索（1-3）。' },
+        { type: 'heading', id: 'principles', text: '三條貫穿全書的原則' },
+        '整本書反覆出現的其實只有三個想法。新框架、新語言都會換，這三條不會；遇到書裡沒教的情況，先拿它們來判斷。',
+        { type: 'table', head: ['原則', '在書裡的樣子', '課號'], rows: [
+          ['不相信任何來自外面的東西', '請求的 body、查詢字串、第三方 API 的回應、Webhook、環境變數，全部先過 schema', '3-1、5-1、7-1'],
+          ['伺服器是最後一道門', '前端的檢查只是體驗；驗證、授權、限流一律在伺服器再做一次', '0-1、4-3、5-3'],
+          ['失敗要早、要清楚、要能追', '啟動就檢查設定；錯誤用統一格式與正確狀態碼；每個請求有 request id', '7-1、1-3、7-2'],
+        ] },
+        { type: 'heading', id: 'order', text: '新增一個端點時的順序' },
+        '開始寫新端點時，照下面的順序走一遍，每一步都對到一課。順序的意義是：先決定「長什麼樣」，再決定「誰能用」，最後才寫「做什麼」。',
+        { type: 'list', ordered: true, items: [
+          '決定資源與路徑、方法、狀態碼（2-1、1-3）。',
+          '寫 zod schema：允許哪些欄位、格式、範圍（3-1）。',
+          '決定誰能呼叫、能動哪幾筆（4-3）；會被濫用的動作加限流（5-3）。',
+          '寫商業邏輯與資料庫存取；多筆寫入用交易（3-2、3-3）。',
+          '慢的或會失敗的外部呼叫丟到背景，並確認重跑安全（5-2）。',
+          '補整合測試與 OpenAPI（6-1、6-2）。',
+          '上線前用 7-3 的清單再掃一次。',
+        ] },
+        { type: 'heading', id: 'read', text: '拿路線圖讀別人的專案' },
+        '接手一個陌生的後端專案時，不要從第一個檔案讀到最後一個。拿這張路線圖，一站一站去找它放在哪裡；找不到的那一站，通常就是要補的地方。',
+        { type: 'table', head: ['要找的站', '在 Hono 專案裡通常長這樣', '找不到時'], rows: [
+          ['設定', '`config.ts`、`env.ts`，裡面有 schema', '到處散落 `process.env.X`：先集中（7-1）'],
+          ['共用 middleware', '`app.use(...)` 集中在入口檔案', 'CORS 寫成 `*`、沒有 request id：照 7-2、7-3 補'],
+          ['路由', '`routes/` 資料夾，一個資源一個檔案', '全部擠在一個檔案：照資源拆開（2-1）'],
+          ['驗證', '每個路由旁邊有 schema', '直接讀 `c.req.json()` 就用：補 schema（3-1）'],
+          ['授權', '查詢條件帶著使用者 id，或有共用的檢查函式', '只檢查有沒有登入：最優先補（4-3）'],
+          ['資料存取', '`db/` 或 `repositories/`，SQL 用參數', '路由裡拼 SQL 字串：立刻改參數化（3-2）'],
+          ['測試', '`*.test.ts`，有打真的端點', '沒有測試：先替最重要的流程補整合測試（6-1）'],
+        ], caption: '情境：你剛加入一個團隊，第一週的任務是「熟悉後端」。這張表就是你的閱讀順序。' },
+        { type: 'heading', id: 'stale', text: '會過時的內容' },
+        { type: 'table', head: ['內容', '本書寫的（查證於 2026-12-04）', '在哪一課', '建議重查'], rows: [
+          ['Node.js LTS 版本', '26 為 Active LTS；22、24 為 Maintenance', '0-3、7-1', '每年 10 月新 LTS 時'],
+          ['直接執行 .ts', '型別剝除預設開啟，不需要額外工具', '0-3、7-1', '大版本更新時'],
+          ['Hono、zod 版本與寫法', 'hono 4.13、zod 4.6', '0-3、3-1', '每 3 個月'],
+          ['SQLite 的用法', '依 3-2 的查證結果', '3-2', '每 3 個月'],
+          ['密碼雜湊參數', '依 4-1 引用的 OWASP 建議', '4-1', '每年'],
+          ['OWASP API Security Top 10', '2023 版仍是最新', '7-3', '每年，或 OWASP 宣布新版時'],
+          ['框架預設的安全標頭', '依 Hono 文件', '7-3', '大版本更新時'],
+        ], caption: '原理（狀態碼的意義、授權要在伺服器做、冪等、交易）不會過時；版本、預設值與清單會。' },
+        { type: 'widget', name: 'checklist', props: { key: 'm8-next', items: [
+          '照 0-3 起一個 Hono 專案，用 7-1 的 config.ts 驗證設定',
+          '寫一個資源的 CRUD，路徑與分頁照 2-1、2-2',
+          '每個端點都有 zod schema（3-1）與授權檢查（4-3）',
+          '補上整合測試（6-1）與 OpenAPI（6-2）',
+          '上線前跑一次 7-3 的安全清單',
+        ] } },
+        { type: 'heading', id: 'deep', text: '深入：這本書刻意沒教的' },
+        '部署（容器、主機、HTTPS 憑證、日誌收集與保存）留給《Docker 與部署》；本書只做到「程式本身準備好上線」：設定從環境變數來（7-1）、日誌寫到 stdout（7-2）、安全標頭與 CORS 已設好（7-3）。',
+        'GraphQL、gRPC、WebSocket 這類不同的 API 風格，本書沒有涵蓋；它們的路由與格式不同，但驗證輸入、認證、授權、限流、日誌這幾站一樣存在。學新東西時，拿這張路線圖去對：它的每一站在哪裡？哪一站是框架幫你做的，哪一站要自己做？',
+        '另一個刻意的取捨是規模。本書用單一伺服器加 SQLite，足以支撐個人專案與小團隊的服務；流量變大時要換的是資料庫與部署方式，路線圖上的站不會少。換成多台伺服器時，最先受影響的是放在記憶體裡的東西：session（4-1）、限流的計數（5-3）、背景佇列（5-2），它們要搬到共用的儲存。',
+      ],
+    },
+    mistakes: [
+      { wrong: '把這一頁當成背誦清單，背完站名就算學會。', why: '站名只是索引；真正的判斷（例如 403 還是 404、要不要重試）都在各課的深入段落裡。', right: '遇到實際問題時拿這頁找課號，回到那一課看完整的範例與取捨。' },
+      { wrong: '只做「看得到」的站：路由、資料庫，略過驗證與授權。', why: '功能一樣能跑，但 OWASP API 前五名的風險有三個就出在略過的站（7-3）。', right: '新增每個端點時，對照路線圖逐站確認，缺一站就補上。' },
+      { wrong: '把會過時的版本號當成永久事實，兩年後照抄。', why: 'LTS 版本、套件 API、安全清單都會改版，舊寫法可能已經不安全或無法執行。', right: '照「會過時的內容」表的建議日期重查官方文件，原理不變、版本照新的寫。' },
+    ],
+    keypoints: [
+      '一個請求依序經過：設定與標頭、日誌、路由、驗證、認證、授權、限流、資料庫、回應。',
+      '出事先看狀態碼判斷停在哪一站，再用 request id 查日誌（7-2）。',
+      '原理不會過時；版本、預設值與 OWASP 清單照表定期重查。',
+    ],
+    sources: ['m7-node-release', 'm7-owasp-api', 'm7-hono-secure'],
+  },
+});
+</script>

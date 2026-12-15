@@ -1,0 +1,242 @@
+<script>
+/* ==========================================================================
+   模組 8：速查與一頁地圖
+   ========================================================================== */
+defineSources({
+  'm8-pandas-api': { title: 'pandas 文件：API reference', url: 'https://pandas.pydata.org/docs/reference/index.html' },
+  'm8-pandas-whatsnew': { title: 'pandas 文件：Release notes（3.1.2，2026-11-30）', url: 'https://pandas.pydata.org/docs/whatsnew/index.html' },
+  'm8-pandas-30': { title: 'pandas 3.0.0 版本說明（預設 str 型別、Copy-on-Write）', url: 'https://pandas.pydata.org/docs/whatsnew/v3.0.0.html' },
+  'm8-pandas-cow': { title: 'pandas 使用者指南：Copy-on-Write', url: 'https://pandas.pydata.org/docs/user_guide/copy_on_write.html' },
+  'm8-python-eol': { title: 'endoflife.date：Python 各版本與支援期限', url: 'https://endoflife.date/python' },
+  'm8-uv': { title: 'uv 文件', url: 'https://docs.astral.sh/uv/' },
+  'm8-pypi-pandas': { title: 'PyPI：pandas', url: 'https://pypi.org/project/pandas/' },
+  'm8-pypi-mpl': { title: 'PyPI：matplotlib（3.11.2）', url: 'https://pypi.org/project/matplotlib/' },
+  'm8-pypi-plotly': { title: 'PyPI：plotly（7.2.0）', url: 'https://pypi.org/project/plotly/' },
+  'm8-pypi-jupyterlab': { title: 'PyPI：jupyterlab（4.6.7）', url: 'https://pypi.org/project/jupyterlab/' },
+});
+
+/* 8-1 遊樂場用的資料：2026 年 10、11 月，兩家門市的每日電費（元） */
+const M8_POWER_CSV = (() => {
+  const rows = ['date,store,kwh,bill'];
+  const base = { Taipei: 410, Taichung: 330 };
+  for (let d = 0; d < 20; d += 1) {
+    const day = new Date(Date.UTC(2026, 9, 1 + d * 3)).toISOString().slice(0, 10);
+    Object.entries(base).forEach(([store, kwh], k) => {
+      const use = kwh + ((d * 37 + k * 53) % 60) - 30;
+      rows.push(`${day},${store},${use},${Math.round(use * 4.1)}`);
+    });
+  }
+  return `${rows.join('\n')}\n`;
+})();
+
+const M8_PLAY_PY = `import pandas as pd
+
+df = pd.read_csv("power.csv", parse_dates=["date"])   # 1-3、6-1
+print(df.shape)                                       # 0-3
+print(df.head(3))
+
+summary = (df
+    .assign(month=df["date"].dt.to_period("M"))       # 2-2、7-3
+    .groupby(["month", "store"])["bill"]              # 3-1
+    .agg(["count", "sum", "mean"])
+    .round(0))
+print(summary)
+
+wide = summary["sum"].unstack("store")                # 3-3
+print(wide)`;
+
+const M8_TEMPLATE_PY = `import matplotlib.pyplot as plt
+import pandas as pd
+
+# 1 問題：哪一家門市的電費比較高？差距有沒有變大？（0-1）
+df = pd.read_csv("power.csv", parse_dates=["date"])   # 2 取得（1-3）
+
+# 3 清理：型別、缺值、重複（2-1～2-3）
+print(df.dtypes)
+print("缺值：", df.isna().sum().sum(), "重複：", df.duplicated().sum())
+
+# 4 分析：分組、統計（3-1、4-1）
+daily = df.pivot_table(index="date", columns="store", values="bill")
+print(daily.describe().round(0))
+
+# 5 溝通：一張圖、一句結論（5-1、7-1）
+diff = (daily["Taipei"] - daily["Taichung"]).mean()
+ax = daily[["Taipei", "Taichung"]].plot(color=["#d1495b", "#bbbbbb"])
+ax.spines[["top", "right"]].set_visible(False)
+ax.set_title(f"Taipei pays {diff:,.0f} TWD more per day", loc="left")`;
+
+defineLessons({
+  '8-1': {
+    layout: 'reference',
+    minutes: 10,
+    sources: ['m8-pandas-api', 'm8-pandas-30', 'm8-pandas-cow'],
+    blocks: [
+      '這一頁是查閱用的速查表。每一列最後一欄是出處單元，忘記意思或想看完整例子就回去看那一課。最下面有一個可以直接改的遊樂場。',
+      { type: 'svg', svg: `<svg viewBox="0 0 560 300" role="img" aria-label="DataFrame 的構造：上方一排欄名是 columns，左邊一欄是索引 index，任何一欄單獨取出來是 Series，每一欄有自己的型別 dtype">
+        <rect x="120" y="60" width="420" height="200" class="fill-surface stroke-ink" stroke-width="3"/>
+        <rect x="120" y="60" width="420" height="44" style="fill:var(--m1)" class="stroke-ink" stroke-width="3"/>
+        <rect x="60" y="104" width="60" height="156" style="fill:var(--m2)" class="stroke-ink" stroke-width="3"/>
+        <rect x="400" y="60" width="140" height="200" fill="none" style="stroke:var(--m7)" stroke-width="6"/>
+        ${['date', 'store', 'bill'].map((t, i) => `<text x="${190 + i * 140}" y="89" text-anchor="middle" font-size="19" font-weight="900" class="on-color mono">${t}</text>`).join('')}
+        ${[0, 1, 2].map((i) => `<text x="90" y="${140 + i * 44}" text-anchor="middle" font-size="19" class="on-color mono">${i}</text>`).join('')}
+        ${[['10-01', 'Taipei', '1558'], ['10-01', 'Taichung', '1447'], ['10-04', 'Taipei', '1710']].map((r, i) => r.map((t, j) => `<text x="${190 + j * 140}" y="${140 + i * 44}" text-anchor="middle" font-size="19" class="mono">${t}</text>`).join('')).join('')}
+        <text x="330" y="38" text-anchor="middle" font-size="18">columns（欄名）</text>
+        <text x="10" y="290" font-size="18">index（索引）</text>
+        <text x="470" y="290" text-anchor="middle" font-size="18">一欄＝Series</text>
+        <text x="120" y="290" font-size="18">dtype：每欄一種型別</text>
+      </svg>`, caption: 'DataFrame 是共用同一個索引的一排 Series（1-1）。`df["bill"]` 拿到一個 Series，`df[["bill"]]` 拿到只有一欄的 DataFrame。' },
+      { type: 'svg', svg: `<svg viewBox="0 0 560 250" role="img" aria-label="方法鏈：讀檔 read_csv，清理 dropna 與 astype，轉換 groupby 與 agg，最後 plot 或 to_html；每一步回傳新的 DataFrame，交給下一步">
+        <defs><marker id="m8a1" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" class="fill-ink"/></marker></defs>
+        ${[['讀', 'read_csv', '1-3', 'm1'], ['清理', 'dropna', '2-1', 'm2'], ['轉換', 'groupby', '3-1', 'm3'], ['輸出', 'plot', '5-2', 'm5']].map(([t, f, l, c], i) => `<rect x="${10 + i * 140}" y="40" width="120" height="110" style="fill:var(--${c})" class="stroke-ink" stroke-width="3"/><text x="${70 + i * 140}" y="76" text-anchor="middle" font-size="20" font-weight="900" class="on-color">${t}</text><text x="${70 + i * 140}" y="108" text-anchor="middle" font-size="18" class="on-color mono">${f}</text><text x="${70 + i * 140}" y="136" text-anchor="middle" font-size="18" class="on-color">${l}</text>`).join('')}
+        ${[0, 1, 2].map((i) => `<path d="M${130 + i * 140} 95 H${148 + i * 140}" class="stroke-ink" stroke-width="3" marker-end="url(#m8a1)"/>`).join('')}
+        <text x="10" y="196" font-size="18">每一步都回傳新的 DataFrame，</text>
+        <text x="10" y="226" font-size="18">所以可以用括號把整串寫成一個運算式</text>
+      </svg>`, caption: '方法鏈的寫法見下方遊樂場：外面包一層括號，每一行一個步驟，讀起來就是分析的順序。' },
+      { type: 'heading', id: 'io', text: '讀與寫' },
+      { type: 'table', caption: '檔案與資料庫', head: ['要做的事', '寫法', '出處'], rows: [
+        ['讀 CSV', '`pd.read_csv("a.csv", encoding="utf-8-sig")`', '1-3'],
+        ['讀 CSV 時就解析日期', '`pd.read_csv("a.csv", parse_dates=["date"])`', '1-3、6-1'],
+        ['讀 Excel', '`pd.read_excel("a.xlsx", sheet_name="明細")`', '1-3'],
+        ['讀資料庫', '`pd.read_sql("SELECT ...", conn)`', '1-3'],
+        ['寫 CSV', '`df.to_csv("out.csv", index=False)`', '1-3'],
+        ['寫 Parquet（大資料）', '`df.to_parquet("out.parquet")`', '7-3'],
+        ['寫成 HTML 表格', '`df.to_html()`', '7-2'],
+      ] },
+      { type: 'heading', id: 'look', text: '先看一眼' },
+      { type: 'table', caption: '拿到一份新資料時', head: ['要做的事', '寫法', '出處'], rows: [
+        ['前幾列、列數欄數', '`df.head()`、`df.shape`', '0-3、1-1'],
+        ['每欄的型別與缺值數', '`df.info()`、`df.dtypes`', '0-3、2-1'],
+        ['數值欄的摘要', '`df.describe()`', '0-3、4-1'],
+        ['一欄有幾種值、各幾次', '`df["store"].nunique()`、`df["store"].value_counts()`', '0-3、2-2'],
+      ] },
+      { type: 'heading', id: 'select', text: '選取與篩選' },
+      { type: 'table', caption: '選欄、選列', head: ['要做的事', '寫法', '出處'], rows: [
+        ['選一欄、多欄', '`df["bill"]`、`df[["store", "bill"]]`', '1-1、1-2'],
+        ['用標籤選', '`df.loc[列標籤, "bill"]`', '1-2'],
+        ['用位置選', '`df.iloc[0:5, 1]`', '1-2'],
+        ['條件篩選', '`df[df["bill"] > 1500]`', '1-2'],
+        ['多個條件', '`df[(df["store"] == "Taipei") & (df["bill"] > 1500)]`（每個條件要加括號）', '1-2'],
+        ['改值', '`df.loc[df["bill"] < 0, "bill"] = pd.NA`（一步完成，見下方 pandas 3 提醒）', '1-2、2-1'],
+      ] },
+      { type: 'heading', id: 'clean', text: '清理' },
+      { type: 'table', caption: '缺值、型別、文字、日期、重複', head: ['要做的事', '寫法', '出處'], rows: [
+        ['找缺值', '`df.isna().sum()`', '2-1'],
+        ['補缺值、刪缺值', '`df["bill"].fillna(0)`、`df.dropna(subset=["bill"])`', '2-1'],
+        ['轉型別', '`df["bill"].astype("int64")`、`pd.to_numeric(s, errors="coerce")`', '2-1'],
+        ['清文字', '`s.str.strip()`、`s.str.replace("臺", "台")`、`s.str.contains("台北")`', '2-2'],
+        ['轉日期、取月份與星期', '`pd.to_datetime(s, format="%Y-%m-%d")`、`s.dt.month`、`s.dt.day_of_week`（不用 `dayofweek`）', '2-2'],
+        ['找重複、去重', '`df.duplicated().sum()`、`df.drop_duplicates(subset=["id"])`', '2-3'],
+        ['IQR 找異常值', '`q1, q3 = s.quantile([0.25, 0.75])`，圍欄 `q1 - 1.5 * (q3 - q1)`', '2-3'],
+      ] },
+      { type: 'heading', id: 'transform', text: '分組、合併、樞紐' },
+      { type: 'table', caption: '轉換', head: ['要做的事', '寫法', '出處'], rows: [
+        ['分組加總', '`df.groupby("store")["bill"].sum()`', '3-1'],
+        ['一次多種彙總', '`df.groupby("store")["bill"].agg(["count", "mean"])`', '3-1、4-1'],
+        ['合併兩張表', '`a.merge(b, on="store", how="left")`', '3-2'],
+        ['樞紐分析表', '`df.pivot_table(index="date", columns="store", values="bill")`', '3-3'],
+        ['寬變長', '`wide.melt(id_vars="month", var_name="store", value_name="amount")`', '3-3'],
+        ['新增欄位（方法鏈裡）', '`df.assign(month=df["date"].dt.month)`', '7-3'],
+        ['排序', '`df.sort_values("bill", ascending=False)`', '1-2、3-1'],
+      ] },
+      { type: 'heading', id: 'stats', text: '統計與時間' },
+      { type: 'table', caption: '描述、相關、時間序列', head: ['要做的事', '寫法', '出處'], rows: [
+        ['平均、中位數、標準差', '`s.mean()`、`s.median()`、`s.std()`', '4-1'],
+        ['分位數', '`s.quantile([0.1, 0.9])`', '4-1'],
+        ['相關係數', '`df[["temp", "kwh"]].corr()`', '4-2'],
+        ['抽樣（固定種子）', '`np.random.default_rng(42)`，再抽樣', '4-3'],
+        ['日期設成索引', '`df.set_index("date")`', '6-1'],
+        ['重取樣（日 → 月）', '`df.resample("MS")["bill"].sum()`', '6-1'],
+        ['頻率代碼', '`"ME"` 月底、`"MS"` 月初、`"W"` 週、`"h"` 小時；pandas 3 寫 `"M"`、`"H"` 會直接報錯', '6-1'],
+        ['移動平均', '`s.rolling(7).mean()`', '6-2'],
+        ['和上一期比', '`s.shift(1)`', '7-2'],
+      ] },
+      { type: 'heading', id: 'plot', text: '畫圖與交付' },
+      { type: 'table', caption: '圖表、報告、大資料', head: ['要做的事', '寫法', '出處'], rows: [
+        ['快速畫圖', '`df.plot()`、`df.plot(kind="bar")`', '5-2'],
+        ['自己控制每個細節', '`fig, ax = plt.subplots()`', '5-2'],
+        ['統計圖（長格式）', '`sns.barplot(data=df, x="store", y="bill")`', '5-2'],
+        ['互動圖', '`px.line(df, x="date", y="bill", color="store")`', '5-3'],
+        ['拿掉上、右邊框', '`ax.spines[["top", "right"]].set_visible(False)`', '7-1'],
+        ['notebook 轉報告', '`jupyter nbconvert --to html --execute --no-input a.ipynb`', '7-2'],
+        ['大資料改用 lazy', '`pl.scan_parquet(...).filter(...).collect()`', '7-3'],
+        ['用 SQL 查 DataFrame', '`duckdb.sql("SELECT ... FROM df").df()`', '7-3'],
+      ] },
+      { type: 'heading', id: 'pd3', text: 'pandas 3 的兩個提醒' },
+      { type: 'table', caption: '舊教學常見、在 pandas 3 會出問題的寫法', head: ['舊寫法', 'pandas 3 的行為', '改成', '出處'], rows: [
+        ['`df["bill"][df["bill"] < 0] = 0`（連鎖賦值）', 'Copy-on-Write：改到的是暫時的複本，原表不變，並出現 `ChainedAssignmentError` 警告', '`df.loc[df["bill"] < 0, "bill"] = 0`', '2-1'],
+        ['`df["store"].dtype == object` 判斷文字欄', '文字欄預設是 `str` 型別，不再是 `object`', '`pd.api.types.is_string_dtype(df["store"])`', '2-2'],
+      ] },
+      { type: 'heading', id: 'play', text: '遊樂場' },
+      '這段程式用到了上面好幾張表的寫法，每一行的註解是出處單元。改改看：把 `sum` 換成 `max`，或把 `to_period` 裡的 `"M"` 換成 `"W"`（Period 的月份代碼仍是 `"M"`；`resample` 才要寫 `"ME"`、`"MS"`）。',
+      { type: 'widget', name: 'pyrun', props: { title: '方法鏈遊樂場：電費資料', packages: ['pandas'], files: { 'power.csv': M8_POWER_CSV }, code: M8_PLAY_PY, note: '資料是 2026 年 10、11 月兩家門市、每 3 天一筆的電費，共 40 列。預期 `df.shape` 是 `(40, 4)`；最後一張表是每月、每家門市的電費總和。' } },
+    ],
+  },
+
+  '8-2': {
+    layout: 'reference',
+    minutes: 10,
+    sources: ['m8-pandas-whatsnew', 'm8-pypi-pandas', 'm8-pypi-mpl', 'm8-pypi-plotly', 'm8-pypi-jupyterlab', 'm8-uv', 'm8-python-eol', 'm7-polars-pypi', 'm7-duckdb-pypi', 'm7-pyodide-pkgs'],
+    blocks: [
+      '這一頁把整本書收成一張地圖：分析的五個步驟各在哪幾課、每個模組最值得養成的一個習慣，以及哪些內容會過時、去哪裡確認最新狀態。這裡不重講，每一格都附課號。',
+      { type: 'svg', svg: `<svg viewBox="0 0 560 360" role="img" aria-label="全書架構：分析的五個步驟由左到右，問題在模組 0，取得在模組 1，清理在模組 2，分析在模組 3、4、6，溝通在模組 5 與 7-1、7-2；下方一條橫跨全部的是 7-3 的規模，以及模組 8 的速查">
+        <defs><marker id="m8a2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" class="fill-ink"/></marker></defs>
+        ${[['問題', '模組 0', 'm0'], ['取得', '模組 1', 'm1'], ['清理', '模組 2', 'm2'], ['分析', '3、4、6', 'm4'], ['溝通', '5、7-1、7-2', 'm5']].map(([t, s, c], i) => `<rect x="${10 + i * 110}" y="40" width="100" height="150" style="fill:var(--${c})" class="stroke-ink" stroke-width="3"/><text x="${60 + i * 110}" y="104" text-anchor="middle" font-size="20" font-weight="900" class="on-color">${t}</text><text x="${60 + i * 110}" y="138" text-anchor="middle" font-size="18" class="on-color">${s}</text>`).join('')}
+        ${[0, 1, 2, 3].map((i) => `<path d="M${110 + i * 110} 115 H${118 + i * 110}" class="stroke-ink" stroke-width="3" marker-end="url(#m8a2)"/>`).join('')}
+        <path d="M500 192 V220 H60 V194" class="stroke-ink" stroke-width="3" fill="none" marker-end="url(#m8a2)"/>
+        <text x="280" y="246" text-anchor="middle" font-size="18">結論常常引出下一個問題（0-1）</text>
+        <rect x="10" y="266" width="540" height="40" style="fill:var(--m7)" class="stroke-ink" stroke-width="3"/>
+        <text x="280" y="293" text-anchor="middle" font-size="18" class="on-color">資料變大：Polars 與 DuckDB（7-3）</text>
+        <rect x="10" y="312" width="540" height="40" style="fill:var(--m8)" class="stroke-ink" stroke-width="3"/>
+        <text x="280" y="339" text-anchor="middle" font-size="18" class="on-color">寫法忘了：pandas 速查（8-1）</text>
+      </svg>`, caption: '五個步驟裡最常被跳過的是第一格。沒有寫下問題，就不知道哪些資料要清、哪張圖要畫。' },
+      { type: 'heading', id: 'map', text: '全書一頁地圖' },
+      { type: 'table', caption: '每個模組最重要的一件事', head: ['模組', '核心觀念', '最值得養成的一個習慣'], rows: [
+        ['0 起點', '分析從問題開始；用 uv 建立可以重建的環境', '動手前寫下一句要回答的問題（0-1），新專案先 `uv init`（0-2）'],
+        ['1 pandas 基本功', 'DataFrame 是有標籤的表格；loc 用標籤、iloc 用位置', '讀進來先看 `shape`、`head`、`info`（0-3、1-1）'],
+        ['2 清理', '缺值、型別、文字、日期、重複各有工具', '清理前後都印列數，知道每一步丟了多少（2-1～2-3）'],
+        ['3 轉換', '拆分—套用—合併；merge 的配對方式；長寬轉換', 'merge 時加 `validate` 與 `indicator`，檢查有沒有漏掉或重複（3-2）'],
+        ['4 統計', '平均數會騙人；相關不是因果；樣本有誤差', '報數字時一起報分布或信賴區間（4-1、4-3）'],
+        ['5 視覺化', '問題決定圖表；靜態圖用 matplotlib、互動用 Plotly', '先想「讀者要比較什麼」再選圖（5-1）'],
+        ['6 時間序列', '時間索引、重取樣、移動平均、季節性', '看趨勢前先用移動平均壓掉短期起伏，並留意季節性（6-2）'],
+        ['7 溝通與規模', '圖要一眼看懂；報告要能重跑；大資料換工具', '標題寫結論（7-1）、報告一個指令重跑（7-2）'],
+        ['8 速查與地圖', '查表比背誦可靠', '忘了就回 8-1 查出處單元'],
+      ] },
+      { type: 'heading', id: 'known', text: '學完之後：知道的與知道名字的' },
+      { type: 'svg', svg: `<svg viewBox="0 0 560 300" role="img" aria-label="學完這本書：已知的部分是 pandas 選取清理、分組合併樞紐、描述統計與信賴區間、圖表與報告、時間序列、Polars 與 DuckDB；已知的未知是預測模型、A/B 測試的實驗設計、資料管線與倉儲、地理資料，知道名字和去哪裡學">
+        <rect x="10" y="10" width="540" height="150" style="fill:var(--success)" class="stroke-ink" stroke-width="3"/>
+        <text x="280" y="44" text-anchor="middle" font-size="20" font-weight="900" class="on-color">已知：做得出來</text>
+        <text x="30" y="80" font-size="18" class="on-color">pandas 選取、清理、分組、合併、樞紐</text>
+        <text x="30" y="110" font-size="18" class="on-color">描述統計、相關與因果、信賴區間</text>
+        <text x="30" y="140" font-size="18" class="on-color">圖表、自動報告、時間序列、Polars、DuckDB</text>
+        <rect x="10" y="174" width="540" height="116" style="fill:var(--warning)" class="stroke-ink" stroke-width="3"/>
+        <text x="280" y="206" text-anchor="middle" font-size="20" font-weight="900" class="on-color">已知的未知：知道名字</text>
+        <text x="30" y="240" font-size="18" class="on-color">預測模型（《機器學習基礎》）、A/B 測試</text>
+        <text x="30" y="270" font-size="18" class="on-color">資料管線與資料倉儲、地理資料</text>
+      </svg>`, caption: '黃色那一格是下一步的方向，不是缺漏：知道它們叫什麼，需要時就能自己找教材。' },
+      { type: 'heading', id: 'outdated', text: '會過時的內容與更新方式' },
+      '分析的五個步驟、拆分—套用—合併、相關不是因果、圖表的設計原則，這些不會變。會變的是下面這張表的版本與預設值，每一列都寫了怎麼自己確認。',
+      { type: 'table', caption: '截至 2026-12-10 的狀態（下次查證：2027-03-10）', head: ['內容', '目前狀態', '怎麼確認最新'], rows: [
+        ['Python', '最新 3.15（3.15.3）；本書範例用 3.14，頁面裡的 Python 是 3.14.2', '`uv python list`；endoflife.date/python'],
+        ['pandas', '3.1.2（2026-11-30）；3.0 起預設 `str` 型別、Copy-on-Write（8-1）', '`uv pip list`；pandas Release notes'],
+        ['matplotlib、Plotly、JupyterLab', '3.11.2、7.2.0、4.6.7', '`uv pip list`；PyPI 專案頁'],
+        ['Polars', '2.2.0；2.0 起 `collect()` 預設串流、不保證列順序（7-3）', 'Polars 升級指南'],
+        ['DuckDB', '2.0.1；2.0 是長期支援版，資料庫檔案格式和 1.x 不相容（7-3）', 'duckdb.org 部落格'],
+        ['uv', '0.13.14（2026-12-10）', '`uv self update`；uv 文件'],
+        ['頁面裡的 Python（Pyodide）', '314.0.8：pandas 3.0.2、matplotlib 3.10.8、polars 1.33.1、duckdb 1.5.1，比本機最新版舊', 'Pyodide 套件清單'],
+      ] },
+      { type: 'heading', id: 'template', text: '一份分析的骨架：隨時拿來用' },
+      '下面這段把五個步驟寫成最小的骨架，每一段註解都是課號。換成自己的資料時，先改第一行的問題。',
+      { type: 'widget', name: 'pyrun', props: { title: '五個步驟的骨架', packages: ['pandas', 'matplotlib'], files: { 'power.csv': M8_POWER_CSV }, code: M8_TEMPLATE_PY, note: '同一份電費資料（8-1 的遊樂場）。預期缺值 0、重複 0；圖的標題由程式算出台北每天平均多付約 308 元。' } },
+      { type: 'widget', name: 'checklist', props: { key: 'm8-done', items: [
+        '我寫下了一句要回答的問題（0-1）',
+        '我知道資料有幾列、每欄的型別，清理時每一步丟了多少列（0-3、2-1）',
+        '合併時檢查過有沒有漏掉或重複（3-2）',
+        '報平均時一起看了中位數與分布（4-1）',
+        '說「因為」之前，想過有沒有混淆變數（4-2）',
+        '圖的標題寫結論，長條圖從 0 開始（7-1）',
+        '整份分析可以一個指令從頭重跑（7-2）',
+      ] } },
+    ],
+  },
+});
+</script>

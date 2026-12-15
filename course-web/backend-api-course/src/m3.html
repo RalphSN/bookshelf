@@ -1,0 +1,361 @@
+<script>
+/* ==========================================================================
+   模組 3：輸入驗證與資料庫
+   ========================================================================== */
+defineTerms({
+  '輸入驗證': { en: 'input validation', def: '在伺服器端檢查每一個外部輸入：型別、必填、範圍、長度、格式。不符合就拒絕，並告訴客戶端哪一欄錯了。', example: '`quantity` 必須是 1 到 20 的整數。', lesson: '3-1' },
+  'zod': { en: 'Zod', def: 'TypeScript 的 schema 驗證函式庫：用程式碼描述資料應該長什麼樣，執行時檢查輸入，同時推導出 TypeScript 型別。', example: '`z.object({ email: z.email() })`。', lesson: '3-1' },
+  'schema 驗證': { en: 'schema validation', def: '先寫一份「資料應該長什麼樣」的描述（schema），再拿輸入去比對，而不是在程式裡到處寫 if。', example: '一份 `CreateOrder` schema 同時給驗證與型別使用。', lesson: '3-1' },
+  '資料存取層': { en: 'data access layer／repository', def: '程式裡專門跟資料庫說話的那一層：只有它寫 SQL、知道欄位名稱，其他層呼叫它的函式。換資料庫時只改這一層。', example: '`findOrder(id)`、`createOrder(customerId, total)`。', lesson: '3-2' },
+  '競爭條件': { en: 'race condition', def: '兩個以上的操作同時進行，結果取決於誰先誰後，而且某些順序會產生錯誤結果。最常見的是「兩個請求都先讀、再各自寫回」。', example: '兩人同時買最後一件，都讀到庫存 1，結果賣出兩件。', lesson: '3-3' },
+  '交易': { en: 'transaction', def: '把多個資料庫操作包成一組：全部成功才寫入（COMMIT），中途出錯就全部撤銷（ROLLBACK）。', example: '扣庫存＋建訂單包在同一個交易。', lesson: '3-3' },
+});
+
+defineSources({
+  'm3-zod-api': { title: 'Zod 4 文件：Defining schemas（z.object 預設丟掉未知欄位、z.strictObject、z.email、z.coerce）', url: 'https://zod.dev/api' },
+  'm3-hono-validation': { title: 'Hono 文件：Validation（validator、@hono/zod-validator）', url: 'https://hono.dev/docs/guides/validation' },
+  'm3-hono-bodylimit': { title: 'Hono 文件：Body Limit Middleware', url: 'https://hono.dev/docs/middleware/builtin/body-limit' },
+  'm3-owasp-input': { title: 'OWASP Cheat Sheet：Input Validation（允許清單、伺服器端驗證）', url: 'https://cheatsheetseries.owasp.org/cheatsheets/Input_Validation_Cheat_Sheet.html' },
+  'm3-better-sqlite3': { title: 'better-sqlite3 API 文件（prepare、run 的 changes、transaction、timeout 預設 5000）', url: 'https://github.com/WiseLibs/better-sqlite3/blob/master/docs/api.md' },
+  'm3-node-sqlite': { title: 'Node.js 文件：node:sqlite（v26 為 Stability 1.2 Release candidate）', url: 'https://nodejs.org/api/sqlite.html' },
+  'm3-sqlite-wal': { title: 'SQLite：Write-Ahead Logging（同一時間只有一個寫入者）', url: 'https://www.sqlite.org/wal.html' },
+  'm3-sqlite-overnet': { title: 'SQLite：SQLite Over a Network（不要多台機器共用資料庫檔）', url: 'https://www.sqlite.org/useovernet.html' },
+  'm3-sqlite-txn': { title: 'SQLite：BEGIN TRANSACTION（DEFERRED、IMMEDIATE、EXCLUSIVE）', url: 'https://www.sqlite.org/lang_transaction.html' },
+  'm3-pg-iso': { title: 'PostgreSQL 文件：Transaction Isolation（預設 Read Committed）', url: 'https://www.postgresql.org/docs/current/transaction-iso.html' },
+});
+
+/* 圖用的小工具：方框、箭頭 */
+function m3Box(x, y, w, h, color, title, sub) {
+  const look = color ? `style="fill:var(--${color})" class="stroke-ink"` : 'class="fill-surface stroke-ink"';
+  const ink = color ? ' class="on-color"' : '';
+  const ty = sub ? y + h / 2 - 4 : y + h / 2 + 7;
+  return `<rect x="${x}" y="${y}" width="${w}" height="${h}" ${look} stroke-width="3"/>`
+    + `<text x="${x + w / 2}" y="${ty}" text-anchor="middle" font-size="19" font-weight="900"${ink}>${title}</text>`
+    + (sub ? `<text x="${x + w / 2}" y="${y + h / 2 + 20}" text-anchor="middle" font-size="18"${ink}>${sub}</text>` : '');
+}
+function m3Marker(id) {
+  return `<defs><marker id="${id}" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" class="fill-ink"/></marker></defs>`;
+}
+function m3Line(d, id) { return `<path d="${d}" class="stroke-ink" stroke-width="3" fill="none" marker-end="url(#${id})"/>`; }
+
+const M3_VALIDATE_TS = "import { Hono } from 'hono';\nimport { HTTPException } from 'hono/http-exception';\nimport { serve } from '@hono/node-server';\nimport { zValidator } from '@hono/zod-validator';\nimport { z } from 'zod';\n\n// 建立訂單的輸入規則：只寫我們接受的欄位\nconst CreateOrder = z.object({\n  productId: z.number().int().positive(),\n  quantity: z.number().int().min(1).max(20),\n  email: z.email(),\n  note: z.string().trim().max(200).optional(),\n});\ntype CreateOrderInput = z.infer<typeof CreateOrder>;\n\n// 缺欄位、型別不對 → 400；欄位齊全但值不符規則 → 422\nfunction toErrorResponse(error: z.ZodError) {\n  const isShapeError = error.issues.some((i) => i.code === 'invalid_type');\n  const details = error.issues.map((i) => ({ field: i.path.join('.'), code: i.code, message: i.message }));\n  return {\n    status: (isShapeError ? 400 : 422) as 400 | 422,\n    body: { error: { code: 'VALIDATION_FAILED', message: '輸入格式不正確', details } },\n  };\n}\n\nconst app = new Hono();\n\napp.post(\n  '/api/v1/orders',\n  zValidator('json', CreateOrder, (result, c) => {\n    if (!result.success) {\n      const { status, body } = toErrorResponse(result.error);\n      return c.json(body, status);\n    }\n  }),\n  (c) => {\n    const input: CreateOrderInput = c.req.valid('json'); // 到這裡型別與內容都可信\n    return c.json({ id: 43, status: 'pending', ...input }, 201);\n  },\n);\n\napp.onError((err, c) => {\n  if (err instanceof HTTPException) {\n    return c.json({ error: { code: 'BAD_REQUEST', message: err.message, details: [] } }, err.status);\n  }\n  console.error(err);\n  return c.json({ error: { code: 'INTERNAL', message: '伺服器錯誤', details: [] } }, 500);\n});\n\nserve({ fetch: app.fetch, port: Number(process.env.PORT ?? 3000) }, (info) => console.log(`http://localhost:${info.port}`));\n";
+const M3_VALIDATE_RUN = "$ curl -X POST localhost:3000/api/v1/orders -H 'Content-Type: application/json' \\\n    -d '{\"productId\":5,\"quantity\":2,\"email\":\"ming@example.com\",\"note\":\"  leave at door  \"}'\n{\"id\":43,\"status\":\"pending\",\"productId\":5,\"quantity\":2,\"email\":\"ming@example.com\",\"note\":\"leave at door\"}   ← 201\n\n# 多送一個 price：被丟掉，不會進到程式裡\n$ curl ... -d '{\"productId\":5,\"quantity\":2,\"email\":\"ming@example.com\",\"price\":1}'\n{\"id\":43,\"status\":\"pending\",\"productId\":5,\"quantity\":2,\"email\":\"ming@example.com\"}   ← 201\n\n# 少了 quantity\n$ curl ... -d '{\"productId\":5,\"email\":\"ming@example.com\"}'\n{\"error\":{\"code\":\"VALIDATION_FAILED\",\"message\":\"輸入格式不正確\",\"details\":[{\"field\":\"quantity\",\"code\":\"invalid_type\",\"message\":\"Invalid input: expected number, received undefined\"}]}}   ← 400\n\n# 欄位都在，但值不符規則\n$ curl ... -d '{\"productId\":5,\"quantity\":0,\"email\":\"not-an-email\"}'\n{\"error\":{\"code\":\"VALIDATION_FAILED\",\"message\":\"輸入格式不正確\",\"details\":[{\"field\":\"quantity\",\"code\":\"too_small\",\"message\":\"Too small: expected number to be >=1\"},{\"field\":\"email\",\"code\":\"invalid_format\",\"message\":\"Invalid email address\"}]}}   ← 422\n\n# JSON 本身壞掉\n$ curl ... -d '{\"productId\":5,'\n{\"error\":{\"code\":\"BAD_REQUEST\",\"message\":\"Malformed JSON in request body\",\"details\":[]}}   ← 400\n";
+const M3_COERCE_TS = "import { z } from 'zod';\n\n// 查詢字串永遠是字串：?limit=20 拿到的是 \"20\"\nconst ListQuery = z.object({\n  limit: z.coerce.number().int().min(1).max(100).default(20),\n  status: z.enum(['pending', 'paid', 'cancelled']).optional(),\n});\n\nfor (const query of [{ limit: '20' }, {}, { limit: '' }, { limit: 'abc' }, { limit: '500' }, { status: 'shipped' }]) {\n  const result = ListQuery.safeParse(query);\n  console.log(JSON.stringify(query), '→', result.success ? JSON.stringify(result.data) : result.error.issues.map((i) => i.code).join(', '));\n}\n";
+const M3_COERCE_RUN = "{\"limit\":\"20\"} → {\"limit\":20}\n{} → {\"limit\":20}\n{\"limit\":\"\"} → too_small\n{\"limit\":\"abc\"} → invalid_type\n{\"limit\":\"500\"} → too_big\n{\"status\":\"shipped\"} → invalid_value\n";
+const M3_DB_TS = "import Database from 'better-sqlite3';\n\n// 整個程式共用一個連線；檔名從環境變數讀，測試時可以改成 ':memory:'\nexport const db = new Database(process.env.DB_PATH ?? 'shop.db');\ndb.pragma('journal_mode = WAL');\ndb.pragma('foreign_keys = ON');\ndb.exec(`\n  CREATE TABLE IF NOT EXISTS orders (\n    id INTEGER PRIMARY KEY,\n    customer_id INTEGER NOT NULL,\n    status TEXT NOT NULL CHECK (status IN ('pending', 'paid', 'cancelled')),\n    total INTEGER NOT NULL,\n    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))\n  ) STRICT;\n`);\n";
+const M3_REPO_TS = "import { db } from './db.ts';\n\nexport type Order = { id: number; customerId: number; status: string; total: number; createdAt: string };\n\nconst COLUMNS = 'id, customer_id AS customerId, status, total, created_at AS createdAt';\nconst findStmt = db.prepare(`SELECT ${COLUMNS} FROM orders WHERE id = ?`);\nconst insertStmt = db.prepare('INSERT INTO orders (customer_id, status, total) VALUES (?, ?, ?)');\n\n// 資料存取層：只有這個檔案知道 SQL 與欄位名稱\nexport function findOrder(id: number): Order | undefined {\n  return findStmt.get(id) as Order | undefined;\n}\n\nexport function createOrder(customerId: number, total: number): Order {\n  const { lastInsertRowid } = insertStmt.run(customerId, 'pending', total);\n  return findOrder(Number(lastInsertRowid))!;\n}\n";
+const M3_APP_TS = "import { Hono } from 'hono';\nimport { serve } from '@hono/node-server';\nimport { zValidator } from '@hono/zod-validator';\nimport { z } from 'zod';\nimport { createOrder, findOrder } from './orders-repo.ts';\n\nconst IdParam = z.object({ id: z.coerce.number().int().positive() });\nconst CreateOrder = z.object({ customerId: z.number().int().positive(), total: z.number().int().min(1) });\nconst invalid = { error: { code: 'VALIDATION_FAILED', message: '輸入格式不正確', details: [] } };\n\nconst app = new Hono();\n\napp.get('/api/v1/orders/:id', zValidator('param', IdParam, (r, c) => { if (!r.success) return c.json(invalid, 400); }), (c) => {\n  const { id } = c.req.valid('param');\n  const order = findOrder(id);\n  if (!order) return c.json({ error: { code: 'NOT_FOUND', message: `找不到訂單 ${id}`, details: [] } }, 404);\n  return c.json(order);\n});\n\napp.post('/api/v1/orders', zValidator('json', CreateOrder, (r, c) => { if (!r.success) return c.json(invalid, 400); }), (c) => {\n  const { customerId, total } = c.req.valid('json');\n  return c.json(createOrder(customerId, total), 201);\n});\n\nserve({ fetch: app.fetch, port: Number(process.env.PORT ?? 3000) }, (info) => console.log(`http://localhost:${info.port}`));\n";
+const M3_APP_RUN = "$ node src/app.ts\nhttp://localhost:3000\n\n$ curl -X POST localhost:3000/api/v1/orders -H 'Content-Type: application/json' -d '{\"customerId\":7,\"total\":860}'\n{\"id\":1,\"customerId\":7,\"status\":\"pending\",\"total\":860,\"createdAt\":\"2026-12-11T17:03:10Z\"}   ← 201\n\n$ curl localhost:3000/api/v1/orders/1\n{\"id\":1,\"customerId\":7,\"status\":\"pending\",\"total\":860,\"createdAt\":\"2026-12-11T17:03:10Z\"}   ← 200\n\n$ curl localhost:3000/api/v1/orders/99\n{\"error\":{\"code\":\"NOT_FOUND\",\"message\":\"找不到訂單 99\",\"details\":[]}}   ← 404\n\n$ curl \"localhost:3000/api/v1/orders/1%20OR%201=1\"\n{\"error\":{\"code\":\"VALIDATION_FAILED\",\"message\":\"輸入格式不正確\",\"details\":[]}}   ← 400\n";
+const M3_RACE_TS = "import Database from 'better-sqlite3';\nimport { setTimeout as sleep } from 'node:timers/promises';\n\nconst db = new Database(':memory:');\ndb.exec(`\n  CREATE TABLE products (id INTEGER PRIMARY KEY, name TEXT NOT NULL, stock INTEGER NOT NULL CHECK (stock >= 0)) STRICT;\n  CREATE TABLE orders (id INTEGER PRIMARY KEY, product_id INTEGER NOT NULL, buyer TEXT NOT NULL) STRICT;\n`);\nconst reset = () => db.exec(`DELETE FROM orders; DELETE FROM products; INSERT INTO products VALUES (1, '限量球鞋', 1);`);\nconst getStock = db.prepare('SELECT stock FROM products WHERE id = ?');\nconst setStock = db.prepare('UPDATE products SET stock = ? WHERE id = ?');\nconst addOrder = db.prepare('INSERT INTO orders (product_id, buyer) VALUES (?, ?)');\nconst takeOne = db.prepare('UPDATE products SET stock = stock - 1 WHERE id = ? AND stock >= 1');\nconst countOrders = db.prepare('SELECT count(*) AS n FROM orders');\n\nconst chargeCard = () => sleep(20); // 模擬呼叫金流 API：要等一段時間\n\n// 錯誤版：先讀、等待、再寫\nasync function buyNaive(buyer: string): Promise<string> {\n  const { stock } = getStock.get(1) as { stock: number };\n  if (stock < 1) return `${buyer}：409 已售完`;\n  await chargeCard(); // 這段時間裡，另一個請求也讀到 stock = 1\n  setStock.run(stock - 1, 1);\n  addOrder.run(1, buyer);\n  return `${buyer}：201 下單成功`;\n}\n\n// 正確版：條件式更新＋交易，扣庫存與建訂單一起成功或一起失敗\nconst reserve = db.transaction((buyer: string): boolean => {\n  if (takeOne.run(1).changes === 0) return false; // 沒扣到：庫存不夠\n  addOrder.run(1, buyer);\n  return true; // 函式正常結束就 COMMIT，丟出錯誤就 ROLLBACK\n});\nasync function buySafe(buyer: string): Promise<string> {\n  if (!reserve.immediate(buyer)) return `${buyer}：409 已售完`;\n  await chargeCard(); // 付款失敗時要把庫存加回去（補償），這裡省略\n  return `${buyer}：201 下單成功`;\n}\n\nfor (const [label, buy] of [['先讀再寫', buyNaive], ['條件式更新＋交易', buySafe]] as const) {\n  reset();\n  const results = await Promise.all([buy('阿明'), buy('小華')]);\n  const { stock } = getStock.get(1) as { stock: number };\n  const { n } = countOrders.get() as { n: number };\n  console.log(`【${label}】`, results.join('；'), `→ 庫存 ${stock}、訂單 ${n} 筆`);\n}\n";
+const M3_RACE_RUN = "【先讀再寫】 阿明：201 下單成功；小華：201 下單成功 → 庫存 0、訂單 2 筆\n【條件式更新＋交易】 阿明：201 下單成功；小華：409 已售完 → 庫存 0、訂單 1 筆\n";
+const M3_ASYNC_TS = "import Database from 'better-sqlite3';\nconst db = new Database(':memory:');\ntry {\n  db.transaction(async () => { await Promise.resolve(); })();\n} catch (err) {\n  console.log((err as Error).message);\n}\n";
+
+/* 3-3 動畫：三種寫法，每種 7 步 */
+const M3_RACE_MODES = [
+  { label: '先讀再寫（會超賣）', steps: [
+    { a: '', db: '庫存 1', b: '', stock: 1, orders: 0, note: '阿明和小華同時按下「購買」，搶最後一雙鞋。' },
+    { a: '`SELECT stock` → 1', db: '庫存 1', b: '', stock: 1, orders: 0, note: 'A 讀到庫存 1，在程式裡判斷「夠」。' },
+    { a: '`await` 付款中…', db: '庫存 1', b: '`SELECT stock` → 1', stock: 1, orders: 0, note: 'A 在等金流 API。這個空檔裡 B 也讀到 1，兩個請求都以為還有貨。' },
+    { a: '`UPDATE stock = 0`', db: '庫存 0', b: '`await` 付款中…', stock: 0, orders: 0, note: 'A 付款完成，把庫存設成它算好的 0。' },
+    { a: '`INSERT` 訂單', db: '訂單 1 筆', b: '…', stock: 0, orders: 1, note: 'A 建立訂單，回 201。' },
+    { a: '', db: '庫存 0（被覆寫）', b: '`UPDATE stock = 0`', stock: 0, orders: 1, bad: true, note: 'B 也把庫存設成它算的 0。A 的扣減被蓋掉，資料庫看起來一切正常。' },
+    { a: '', db: '訂單 2 筆', b: '`INSERT` 訂單', stock: 0, orders: 2, bad: true, note: '**超賣**：一雙鞋、兩筆訂單、兩個 201。這種錯誤叫遺失更新（lost update）。' },
+  ] },
+  { label: '交易＋寫入鎖', steps: [
+    { a: '', db: '庫存 1', b: '', stock: 1, orders: 0, note: '同樣的情境，這次每個請求先開交易。' },
+    { a: '`BEGIN IMMEDIATE`', db: '鎖給 A', b: '', stock: 1, orders: 0, lock: 'A', note: 'A 開交易，立刻拿到整個資料庫的寫入鎖。' },
+    { a: '`SELECT stock` → 1', db: '鎖給 A', b: '`BEGIN IMMEDIATE` 等待…', stock: 1, orders: 0, lock: 'A', note: 'B 也想開交易，拿不到鎖，只能等（better-sqlite3 預設最多等 5 秒）。' },
+    { a: '`UPDATE`＋`INSERT` 訂單', db: '庫存 0、訂單 1 筆', b: '等待…', stock: 0, orders: 1, lock: 'A', note: 'A 在交易裡扣庫存、建訂單。' },
+    { a: '`COMMIT`', db: '鎖交給 B', b: '拿到鎖', stock: 0, orders: 1, lock: 'B', note: 'A 提交，B 才拿到鎖。' },
+    { a: '', db: '庫存 0', b: '`SELECT stock` → 0', stock: 0, orders: 1, lock: 'B', note: 'B 讀到的是 A 提交之後的 0。' },
+    { a: '', db: '庫存 0、訂單 1 筆', b: '`ROLLBACK` → 409', stock: 0, orders: 1, note: 'B 回 409 已售完。結果正確；代價是 B 等鎖的期間，其他寫入也全部排隊。' },
+  ] },
+  { label: '條件式更新', steps: [
+    { a: '', db: '庫存 1', b: '', stock: 1, orders: 0, note: '同樣的情境，這次把「檢查」和「扣減」寫成同一句 SQL。' },
+    { a: '`UPDATE … SET stock = stock - 1 WHERE stock >= 1`', db: '庫存 0', b: '', stock: 0, orders: 0, note: 'A 送出條件式更新：資料庫在同一步裡檢查條件並扣減。' },
+    { a: '`changes = 1` ✓', db: '庫存 0', b: '同一句 `UPDATE`', stock: 0, orders: 0, note: 'A 改到 1 列，代表扣到了。B 送出同一句。' },
+    { a: '', db: '庫存 0（條件不成立）', b: '`changes = 0` ✗', stock: 0, orders: 0, note: 'B 的 `WHERE stock >= 1` 不成立，一列都沒改到。' },
+    { a: '`INSERT` 訂單', db: '訂單 1 筆', b: '', stock: 0, orders: 1, note: 'A 建立訂單（和扣庫存包在同一個交易，見下方程式）。' },
+    { a: '', db: '訂單 1 筆', b: '回 409 已售完', stock: 0, orders: 1, note: 'B 看到 `changes` 是 0，回 409。' },
+    { a: '`await` 付款', db: '庫存 0、訂單 1 筆', b: '', stock: 0, orders: 1, note: '付款放在扣庫存之後、交易之外；付款失敗就把庫存加回去。資料庫裡的判斷不會被任何 `await` 打斷。' },
+  ] },
+];
+
+defineLessons({
+  '3-1': {
+    goals: [
+      '在伺服器端檢查每個外部輸入的型別、範圍與格式',
+      '用 zod 寫 schema，並用 `@hono/zod-validator` 接到路由上',
+      '把驗證失敗轉成統一的錯誤格式：缺欄位或型別錯回 400、值不符規則回 422',
+    ],
+    analogy: {
+      text: ['郵局窗口收包裹：寄件單沒寫收件地址、重量超過上限、郵遞區號不存在，窗口當場退件，包裹不會進到分揀中心。這就是[[輸入驗證]]。', '後端的窗口是路由後面的第一站。請求 body、查詢字串、路徑參數、標頭都是別人送來的，一律當成可能填錯、甚至故意亂填。'],
+      limit: ['窗口人員會看情況通融；程式不會，規則寫什麼就是什麼。窗口也只看單子格式，不會知道「收件人是不是你能寄的對象」，那是授權（4-3）的工作。'],
+    },
+    model: {
+      svg: `<svg viewBox="0 0 560 300" role="img" aria-label="驗證的邊界：外部輸入（body、查詢字串、路徑參數、標頭）先經過 zod schema 驗證，通過後變成有型別、可信的資料進到程式；不通過就回 400 或 422 的統一錯誤格式">
+        ${m3Marker('m3a1')}
+        <rect x="10" y="20" width="150" height="200" class="fill-surface stroke-ink" stroke-width="3"/>
+        <text x="85" y="50" text-anchor="middle" font-size="19" font-weight="900">外部輸入</text>
+        <text x="85" y="90" text-anchor="middle" font-size="18">body</text>
+        <text x="85" y="122" text-anchor="middle" font-size="18">查詢字串</text>
+        <text x="85" y="154" text-anchor="middle" font-size="18">路徑參數</text>
+        <text x="85" y="186" text-anchor="middle" font-size="18">標頭</text>
+        ${m3Box(205, 80, 150, 80, 'm5', 'schema', 'zod 驗證')}
+        ${m3Box(400, 80, 150, 80, 'm3', '可信的資料', '有型別')}
+        ${m3Box(205, 210, 150, 70, 'm7', '400／422', '統一錯誤格式')}
+        ${m3Line('M160 120 H203', 'm3a1')}${m3Line('M355 120 H398', 'm3a1')}${m3Line('M280 160 V208', 'm3a1')}
+        <text x="377" y="106" text-anchor="middle" font-size="18">通過</text>
+        <text x="290" y="190" font-size="18">不通過</text>
+      </svg>`,
+      caption: '邊界只有一條：過了 schema 的資料才進到程式內部，裡面的程式不用再猜型別。',
+    },
+    define: [
+      { term: '輸入驗證', en: 'input validation', def: '在伺服器端檢查每個外部輸入，不符合就拒絕。', example: '`quantity` 是 1 到 20 的整數。' },
+      { term: 'zod', en: 'Zod', def: 'TypeScript 的 schema 驗證函式庫，同時推導型別。', example: '`z.email()`。' },
+      { term: 'schema 驗證', en: 'schema validation', def: '用一份資料形狀的描述去比對輸入。', example: '`CreateOrder.safeParse(body)`。' },
+    ],
+    examples: {
+      blocks: [
+        '前端表單已經擋過一次，為什麼後端還要驗？因為請求不一定來自你的前端：任何人都能用 curl 直接打 API，送什麼都行。前端驗證是為了使用者體驗，後端驗證才是為了安全。',
+        { type: 'table', head: ['檢查什麼', '例子', 'zod 寫法'], rows: [
+          ['型別', '`quantity` 是整數', '`z.number().int()`'],
+          ['必填與選填', '`note` 可以不送', '`.optional()`'],
+          ['範圍', '一次買 1 到 20 件', '`.min(1).max(20)`'],
+          ['長度', '備註最多 200 字', '`z.string().max(200)`'],
+          ['格式', 'email', '`z.email()`'],
+          ['列舉', '`status` 只有三種', "`z.enum(['pending', 'paid', 'cancelled'])`"],
+          ['多送的欄位', '偷塞 `price`', '`z.object` 預設丟掉不認得的欄位'],
+        ], caption: 'zod 4 的寫法；格式驗證改成 `z.email()` 這種頂層函式（舊版是 `z.string().email()`）。' },
+        { type: 'heading', id: 'worked', text: '完整範例：下單端點的驗證' },
+        { type: 'code', lang: 'bash', title: '安裝', code: 'npm install zod @hono/zod-validator' },
+        { type: 'code', lang: 'ts', title: 'server.ts', code: M3_VALIDATE_TS },
+        { type: 'code', lang: 'bash', title: '實際輸出（← 後面是狀態碼）', code: M3_VALIDATE_RUN },
+        '讀法：`zValidator(\'json\', CreateOrder, hook)` 是一個 [[middleware]]，先驗證，失敗時交給第三個參數的 hook 決定回應。通過後，`c.req.valid(\'json\')` 拿到的資料已經有正確的型別，`z.infer` 從同一份 schema 推導出 TypeScript 型別，不用再寫一次 interface。',
+        '400 和 422 的分界照本書的規範：缺欄位、型別錯（zod 的 `invalid_type`）是「請求的形狀不對」，回 400；欄位齊全但值不符規則（`too_small`、`invalid_format`）回 422。JSON 本身解析失敗時，Hono 丟出 `HTTPException`，由 `app.onError` 轉成同一種錯誤格式。',
+        { type: 'widget', name: 'reqflow', props: {
+          title: '同一個端點，五種請求',
+          stations: ['路由：`POST /api/v1/orders`', '解析 JSON', 'zod：型別與必填', 'zod：範圍與格式', '建立訂單'],
+          requests: [
+            { label: '正確的請求', req: 'POST /api/v1/orders  {"productId":5,"quantity":2,"email":"ming@example.com"}', stopAt: null, status: '201 Created', body: '{"id":43,"status":"pending",…}', notes: ['', 'JSON 格式正確。', '三個必填欄位都在，型別都對。', '`quantity` 在 1 到 20 之間，email 格式正確。', '到這裡的資料型別與內容都可信。'] },
+            { label: 'JSON 壞掉', req: 'POST /api/v1/orders  {"productId":5,', stopAt: 1, status: '400 Bad Request', body: '{"error":{"code":"BAD_REQUEST","message":"Malformed JSON in request body","details":[]}}', notes: ['', '還沒輪到 zod，Hono 解析 JSON 就失敗了。'] },
+            { label: '少了 quantity', req: 'POST /api/v1/orders  {"productId":5,"email":"ming@example.com"}', stopAt: 2, status: '400 Bad Request', body: '{"error":{"code":"VALIDATION_FAILED",…,"details":[{"field":"quantity","code":"invalid_type",…}]}}', notes: ['', '', '`quantity` 是 `undefined`：形狀不對，回 400。'] },
+            { label: 'quantity 是 0', req: 'POST /api/v1/orders  {"productId":5,"quantity":0,"email":"not-an-email"}', stopAt: 3, status: '422 Unprocessable Content', body: '{"error":{"code":"VALIDATION_FAILED",…,"details":[{"field":"quantity","code":"too_small"…},{"field":"email","code":"invalid_format"…}]}}', notes: ['', '', '欄位都在、型別都對。', '值不符規則；zod 一次列出所有錯誤欄位，不是只回第一個。'] },
+            { label: '偷塞 price', req: 'POST /api/v1/orders  {…,"price":1}', stopAt: null, status: '201 Created', body: '{"id":43,…（沒有 price）}', notes: ['', '', '`z.object` 預設把不認得的欄位丟掉，`price` 不會進到程式裡。', '', '價格由伺服器從商品表查，客戶端送什麼都不採用。'] },
+          ],
+        } },
+        'zod 其實是一次檢查完所有欄位；上面把「型別與必填」和「範圍與格式」分成兩站，只是為了看清楚 400 和 422 的分界。',
+        { type: 'svg', svg: `<svg viewBox="0 0 560 200" role="img" aria-label="三種檢查各自一站：輸入驗證問格式對嗎，錯了回 400 或 422（3-1）；授權問能不能動這筆，錯了回 403 或 404（4-3）；商業規則問庫存夠嗎，錯了回 409（3-3）">
+          ${m3Marker('m3a2')}
+          <text x="10" y="24" font-size="18" font-weight="900">三種檢查，各自一站</text>
+          ${m3Box(10, 40, 160, 80, 'm5', '輸入驗證', '3-1')}
+          ${m3Box(200, 40, 160, 80, 'm2', '授權', '4-3')}
+          ${m3Box(390, 40, 160, 80, 'm4', '商業規則', '3-3')}
+          ${m3Line('M170 80 H198', 'm3a2')}${m3Line('M360 80 H388', 'm3a2')}
+          <text x="90" y="150" text-anchor="middle" font-size="18">格式對嗎？</text>
+          <text x="90" y="176" text-anchor="middle" font-size="18">錯：400／422</text>
+          <text x="280" y="150" text-anchor="middle" font-size="18">能動這筆嗎？</text>
+          <text x="280" y="176" text-anchor="middle" font-size="18">錯：403／404</text>
+          <text x="470" y="150" text-anchor="middle" font-size="18">庫存夠嗎？</text>
+          <text x="470" y="176" text-anchor="middle" font-size="18">錯：409</text>
+        </svg>`, caption: '「庫存夠不夠」不是輸入驗證：它要查資料庫，而且答案隨時在變，放在商業邏輯（3-3）。' },
+        { type: 'heading', id: 'coerce', text: '查詢字串和路徑參數都是字串' },
+        '`?limit=20` 送到伺服器時是字串 `"20"`，直接用 `z.number()` 驗會永遠失敗。改用 `z.coerce.number()`，先轉成數字再檢查。',
+        { type: 'code', lang: 'ts', title: 'query.ts', code: M3_COERCE_TS },
+        { type: 'code', lang: 'text', title: '實際輸出', code: M3_COERCE_RUN },
+        '注意空字串：`Number("")` 是 0，所以 `?limit=` 不會被當成「沒送」，而是被 `.min(1)` 擋下。沒有 `.min(1)` 的話，它會悄悄變成 0。',
+        { type: 'heading', id: 'deep', text: '深入：允許清單、丟掉多的欄位、限制大小' },
+        'OWASP 建議用允許清單（allowlist）：明確寫出「什麼是合法的」，而不是列出「哪些字元危險」。輸入驗證也不是 SQL 注入或 XSS 的完整解法；SQL 要靠參數綁定（3-2），輸出到網頁要做編碼，驗證只是第一道。',
+        '`z.object` 丟掉多的欄位，擋住了「客戶端偷塞 `role: \'admin\'`」這類大量賦值（mass assignment）攻擊。`z.strictObject` 則直接回錯誤，好處是客戶端打錯欄位名（`quantiy`）會立刻知道；壞處是客戶端多送一個新欄位就失敗，相容性較差（見 2-3）。對外的寫入端點兩種都有人用，同一個 API 內選一種就好。',
+        '驗證之前還有一關：body 的大小。zod 要先把整個 JSON 讀進記憶體才能檢查，有人送 500 MB 的 body，伺服器在驗證前就先吃不消。Hono 內建 `bodyLimit` middleware（`hono/body-limit`），超過大小直接拒絕，常見做法是回 413。',
+      ],
+    },
+    mistakes: [
+      { wrong: '只在前端表單驗證，後端相信送來的資料。', why: '任何人都能用 curl 繞過前端，送出負數數量或超長字串。', right: '後端對每個外部輸入都用 schema 驗證；前端驗證只是讓使用者早點看到錯誤。' },
+      { wrong: '驗證失敗時直接丟出 zod 的錯誤，變成 500。', why: '客戶端以為伺服器壞了，也不知道哪一欄要改。', right: '在 hook 裡轉成統一格式，`details` 列出每個欄位與原因，回 400 或 422。' },
+      { wrong: '查詢字串 `?limit=20` 用 `z.number()` 驗證。', why: '查詢字串永遠是字串，驗證永遠失敗。', right: '用 `z.coerce.number()`，並加上 `.min(1)`，否則空字串會變成 0。' },
+    ],
+    practice: [
+      { level: '深入思考', type: 'reveal', q: ['你的 API 有 `PATCH /api/v1/users/7` 讓使用者改暱稱和自我介紹。某天有人送了 `{"nickname":"阿明","role":"admin"}`，結果變成管理員。從驗證的角度說明哪裡出錯，以及怎麼修。'], answer: ['出錯的地方：程式把整個 body 直接合併進使用者資料（`Object.assign(user, body)` 或 `UPDATE users SET ...` 依 body 的鍵產生欄位），沒有限定「哪些欄位可以改」。這就是大量賦值。', '修法：寫一份只含可改欄位的 schema，例如 `z.object({ nickname: z.string().trim().min(1).max(30).optional(), bio: z.string().max(300).optional() })`。`role` 不在 schema 裡，會被丟掉；用 `z.strictObject` 則直接回 400，攻擊嘗試也會留在日誌裡。', '再加一層：改角色是另一個功能，應該是只有管理員能用的獨立端點（4-3 的功能層級授權）。驗證擋形狀，授權擋權限，兩道都要有。'] },
+    ],
+    keypoints: [
+      '所有外部輸入都在伺服器端用 schema 驗證，前端驗證不算數。',
+      '缺欄位、型別錯回 400，值不符規則回 422，`details` 列出每個欄位。',
+      '`z.object` 丟掉多的欄位；查詢字串用 `z.coerce`；body 先限制大小。',
+    ],
+    sources: ['m3-zod-api', 'm3-hono-validation', 'm3-owasp-input', 'm3-hono-bodylimit'],
+  },
+
+  '3-2': {
+    goals: [
+      '把 SQL 集中在資料存取層，路由只處理 HTTP',
+      '用 better-sqlite3 連上 SQLite，用 prepared statement 與參數綁定查詢',
+      '判斷什麼時候該從 SQLite 換到 PostgreSQL',
+    ],
+    analogy: {
+      text: ['餐廳裡，外場服務生接單、廚師做菜、倉管管食材。服務生不會自己衝進冷凍庫翻食材，換食材供應商時，也只有倉管的流程要改。', 'API 也照這樣分工：路由接請求、回狀態碼；商業邏輯決定規則；[[資料存取層]]是倉管，只有它知道資料放在哪、SQL 怎麼寫。'],
+      limit: ['小吃攤一個人包辦三個角色也能營業；很小的 API 把 SQL 寫在路由裡也能動。分層是為了長大之後好改、好測，不是第一天就非做不可。'],
+    },
+    model: {
+      svg: `<svg viewBox="0 0 560 330" role="img" aria-label="四層：路由讀參數、回狀態碼；服務層放訂單規則與交易；資料存取層是唯一寫 SQL 的地方；最下面是 SQLite 資料庫檔 shop.db。箭頭由上往下呼叫">
+        ${m3Marker('m3a3')}
+        ${m3Box(10, 20, 200, 56, 'm1', '路由', '')}
+        ${m3Box(10, 100, 200, 56, 'm4', '服務', '')}
+        ${m3Box(10, 180, 200, 56, 'm6', '資料存取層', '')}
+        ${m3Box(10, 260, 200, 56, 'm0', 'SQLite', '')}
+        ${m3Line('M110 76 V98', 'm3a3')}${m3Line('M110 156 V178', 'm3a3')}${m3Line('M110 236 V258', 'm3a3')}
+        <text x="230" y="54" font-size="18">讀參數、回狀態碼與 JSON</text>
+        <text x="230" y="134" font-size="18">訂單規則、交易（3-3）</text>
+        <text x="230" y="214" font-size="18">唯一寫 SQL 的地方</text>
+        <text x="230" y="294" font-size="18">shop.db 檔案</text>
+      </svg>`,
+      caption: '只往下呼叫，不往上。規則還很少時，服務層可以先省略，路由直接呼叫資料存取層。',
+    },
+    define: [
+      { term: '資料存取層', en: 'data access layer／repository', def: '專門跟資料庫說話的一層，只有它寫 SQL。', example: '`findOrder(id)`。' },
+    ],
+    examples: {
+      blocks: [
+        '前面幾課的訂單放在記憶體的 `Map`，重開伺服器就消失。這課換成 SQLite：整個資料庫是一個檔案，不用另外裝伺服器。SQL 本身見《資料庫與 SQL》，這裡專心在「後端程式怎麼接」。',
+        { type: 'table', head: ['選項', '狀態（2026-12）', '說明'], rows: [
+          ['`better-sqlite3` 13.2.0', '穩定，內附 SQLite 3.54.1', '同步 API，這本書用它；要 `npm install`，會下載預先編好的原生模組'],
+          ['`node:sqlite`', 'Node 26.14 是 Stability 1.2 Release candidate', '內建不用安裝；26.11 起類別改名 `Database`（`DatabaseSync` 保留為別名）'],
+          ['PostgreSQL（`pg` 套件）', '另一種資料庫伺服器', '多台伺服器共用資料、大量同時寫入時（見深入段落）'],
+        ], caption: '`node:sqlite` 轉成 Stable 之後，換過去只要改資料存取層。' },
+        { type: 'heading', id: 'worked', text: '完整範例：三個檔案、三層分工' },
+        { type: 'code', lang: 'bash', title: '安裝', code: 'npm install better-sqlite3 zod @hono/zod-validator' },
+        { type: 'code', lang: 'ts', title: 'src/db.ts：開連線、建表', code: M3_DB_TS },
+        { type: 'code', lang: 'ts', title: 'src/orders-repo.ts：資料存取層', code: M3_REPO_TS },
+        { type: 'code', lang: 'ts', title: 'src/app.ts：路由', code: M3_APP_TS },
+        { type: 'code', lang: 'bash', title: '實際輸出（← 後面是狀態碼）', code: M3_APP_RUN },
+        '三個重點。第一，連線在程式啟動時開一次，整個程式共用；`prepare` 也在模組載入時做一次，之後每個請求只是 `get` 或 `run`。第二，資料庫欄位是 `customer_id`（SQL 慣用 snake_case），資料存取層用 `AS customerId` 轉成 JSON 慣用的 camelCase，路由完全不知道資料表長什麼樣。',
+        '第三，`?` 是參數綁定：SQL 和值分開送給 SQLite，值永遠只會被當成值。最後一個請求把 `1 OR 1=1` 塞進網址，在 zod 那一站就被擋下；就算沒擋，綁定也讓它只是一個查不到的值。',
+        { type: 'widget', name: 'reqflow', props: {
+          title: '一個查詢請求穿過三層',
+          stations: ['路由：`GET /api/v1/orders/:id`', 'zod：`id` 是正整數', '資料存取層：`findOrder(id)`', 'SQLite：`SELECT … WHERE id = ?`', '路由：有找到嗎？'],
+          requests: [
+            { label: '存在的訂單', req: 'GET /api/v1/orders/1', stopAt: null, status: '200 OK', body: '{"id":1,"customerId":7,"status":"pending","total":860,…}', notes: ['', '`"1"` 轉成數字 1。', '路由只呼叫函式，不碰 SQL。', '預先準備好的語句，綁定 1。', '有資料，回 200。'] },
+            { label: '不存在', req: 'GET /api/v1/orders/99', stopAt: 4, status: '404 Not Found', body: '{"error":{"code":"NOT_FOUND","message":"找不到訂單 99","details":[]}}', notes: ['', '', '', '查詢成功，但沒有任何一列。', '`findOrder` 回 `undefined`，路由把它轉成 404。'] },
+            { label: '注入嘗試', req: 'GET /api/v1/orders/1%20OR%201=1', stopAt: 1, status: '400 Bad Request', body: '{"error":{"code":"VALIDATION_FAILED",…}}', notes: ['', '`"1 OR 1=1"` 轉不成整數，第一道就擋下。'] },
+          ],
+        } },
+        { type: 'svg', svg: `<svg viewBox="0 0 560 260" role="img" aria-label="拼字串與參數綁定的對照：把輸入 1 OR 1=1 直接拼進 SQL，條件變成 WHERE id = 1 OR 1=1，回傳所有訂單，資料外洩；用問號綁定，輸入只是一個值，查不到任何訂單">
+          ${m3Marker('m3a4')}
+          <text x="10" y="26" font-size="18" font-weight="900">拼字串：輸入變成 SQL 的一部分</text>
+          ${m3Box(10, 40, 250, 70, '', 'WHERE id = 1 OR 1=1', '1=1 永遠成立')}
+          ${m3Box(300, 40, 250, 70, 'm7', '回傳所有訂單', '資料外洩')}
+          ${m3Line('M260 75 H298', 'm3a4')}
+          <text x="10" y="156" font-size="18" font-weight="900">參數綁定：輸入只是一個值</text>
+          ${m3Box(10, 170, 250, 70, '', 'WHERE id = ?', '值另外送：1 OR 1=1')}
+          ${m3Box(300, 170, 250, 70, 'm3', '查不到', '沒有這個 id')}
+          ${m3Line('M260 205 H298', 'm3a4')}
+        </svg>`, caption: '原理見《資料庫與 SQL》6-1。後端這邊的規則只有一條：SQL 裡的每一個值都用 `?`。' },
+        { type: 'heading', id: 'deep', text: '深入：同步的資料庫呼叫，和什麼時候換 PostgreSQL' },
+        'better-sqlite3 是同步的：查詢執行時，Node 的事件迴圈停住，其他請求要等。SQLite 就在同一台機器上，一般查詢在毫秒以內（2-2 實測 0.003 到 9 毫秒），代價很小；但一個掃全表的慢查詢，會讓那段時間的所有請求一起變慢，所以索引（《資料庫與 SQL》）在這裡更重要。',
+        'SQLite 同一時間只有一個寫入者；開了 WAL 模式後讀和寫可以同時進行，寫入之間仍然排隊。單台伺服器、讀多寫少的服務用 SQLite 綽綽有餘。官方也明白建議不要讓多台機器透過網路磁碟共用同一個資料庫檔，那時就該換 PostgreSQL 這類資料庫伺服器。',
+        '換資料庫時，分層的好處才真正出現：只改 `db.ts` 和 `orders-repo.ts`，路由和服務一行都不用動。查詢建構器或 ORM（例如 Drizzle、Prisma）能少寫 SQL、自動推導型別；代價是多一層抽象，複雜查詢還是要看它產生的 SQL。',
+      ],
+    },
+    mistakes: [
+      { wrong: '用樣板字串把 `id` 直接拼進 SQL：`WHERE id = ${id}`。', why: '輸入會變成 SQL 的一部分，就是 SQL 注入。', right: '一律用 `?` 綁定：`db.prepare(\'… WHERE id = ?\').get(id)`。' },
+      { wrong: '每個請求都 `new Database()`，或每次都重新 `prepare` 同一句 SQL。', why: '開檔、編譯 SQL 都有成本，連線多了還可能互相等鎖。', right: '啟動時開一次連線，常用的語句在模組載入時 `prepare` 好重複使用。' },
+      { wrong: '路由直接回傳 `SELECT *` 的結果。', why: 'snake_case 欄位名外洩；之後資料表加了 `password_hash` 這種欄位，也會跟著被回傳。', right: '資料存取層明確列出要的欄位，並轉成 camelCase。' },
+    ],
+    practice: [
+      { level: '深入思考', type: 'reveal', q: ['流量變大，你把 API 從 1 台伺服器擴到 3 台，前面放負載平衡器，每台各自開自己的 `shop.db`。會發生什麼事？要改哪幾層？'], answer: ['每台伺服器有自己的資料庫檔，資料分成三份：在 A 下的單，下一個請求被分到 B 就查不到。這不是效能問題，而是資料不一致。', '把檔案放到網路磁碟讓三台共用也不行：SQLite 官方說明網路檔案系統的鎖與寫入順序不可靠，可能弄壞資料庫。正解是換成 PostgreSQL 這類資料庫伺服器，三台都連過去。', '要改的只有 `db.ts`（連線）與 `orders-repo.ts`（SQL 方言、同步改非同步）；路由與商業邏輯不動。同步改非同步會讓資料存取層的函式都變成 `async`，呼叫端要加 `await`，這是唯一往上擴散的改動。'] },
+    ],
+    keypoints: [
+      'SQL 只寫在資料存取層；路由處理 HTTP，資料存取層負責欄位對應。',
+      '連線開一次、語句先 `prepare`，所有值都用 `?` 綁定。',
+      'SQLite 適合單台伺服器；要多台共用資料時換 PostgreSQL，只改資料存取層。',
+    ],
+    sources: ['m3-better-sqlite3', 'm3-node-sqlite', 'm3-sqlite-wal', 'm3-sqlite-overnet'],
+  },
+
+  '3-3': {
+    goals: [
+      '說出「先讀再寫」為什麼在同時請求時會超賣',
+      '用條件式更新讓資料庫替你把關，並檢查 `changes`',
+      '用交易讓多個寫入一起成功或一起失敗，並知道交易裡不能 `await`',
+    ],
+    analogy: {
+      text: ['演唱會剩最後一張票。兩個售票員同時看系統顯示「剩 1 張」，各自賣給面前的客人，結果賣出兩張。這是[[競爭條件]]。', '解法一：同一時間只有一個人能拿著票本，其他人排隊，這是[[交易]]加鎖。解法二：撕票的那一刻才確認「票還在才撕」，撕不到就告訴客人賣完了，這是條件式更新。'],
+      limit: ['兩個售票員真的同時在動；Node.js 一次只跑一段 JavaScript。同一個程式裡，競爭只會發生在 `await` 的空檔，或多台伺服器、多個程式同時寫同一個資料庫時。'],
+    },
+    model: {
+      svg: `<svg viewBox="0 0 560 310" role="img" aria-label="遺失更新的時間線，由上往下：A 讀到庫存 1；B 也讀到庫存 1；A 寫入 0 並下單；B 也寫入 0 並下單。結果是 2 筆訂單、只有 1 雙鞋，超賣">
+        <text x="95" y="26" text-anchor="middle" font-size="18" font-weight="900">請求 A</text>
+        <text x="280" y="26" text-anchor="middle" font-size="18" font-weight="900">資料庫</text>
+        <text x="465" y="26" text-anchor="middle" font-size="18" font-weight="900">請求 B</text>
+        ${m3Box(10, 40, 170, 44, 'm2', '讀到 1', '')}
+        ${m3Box(200, 40, 160, 44, '', '庫存 1', '')}
+        ${m3Box(200, 94, 160, 44, '', '庫存 1', '')}
+        ${m3Box(380, 94, 170, 44, 'm2', '讀到 1', '')}
+        ${m3Box(10, 148, 170, 44, 'm4', '寫 0、下單', '')}
+        ${m3Box(200, 148, 160, 44, '', '庫存 0', '')}
+        ${m3Box(200, 202, 160, 44, 'm7', '庫存 0', '')}
+        ${m3Box(380, 202, 170, 44, 'm4', '寫 0、下單', '')}
+        <rect x="10" y="258" width="540" height="42" style="fill:var(--m7)" class="stroke-ink" stroke-width="3"/>
+        <text x="280" y="286" text-anchor="middle" font-size="19" font-weight="900" class="on-color">結果：2 筆訂單，只有 1 雙鞋</text>
+      </svg>`,
+      caption: '每一步單獨看都沒錯；錯在「讀」和「寫」之間有空檔，別人的寫入插進來了。',
+    },
+    define: [
+      { term: '競爭條件', en: 'race condition', def: '結果取決於操作的先後順序，某些順序會出錯。', example: '兩人同時買最後一件。' },
+      { term: '交易', en: 'transaction', def: '多個資料庫操作一起成功（COMMIT）或一起撤銷（ROLLBACK）。', example: '扣庫存＋建訂單。' },
+    ],
+    examples: {
+      blocks: [
+        { type: 'heading', id: 'anim', text: '動畫：兩個請求同時買最後一雙鞋' },
+        '先看「先讀再寫」怎麼超賣，再切到另外兩種寫法。注意上方的「訂單」數字，以及寫入鎖在誰手上。',
+        { type: 'widget', name: 'm3race', props: { stock: 1, title: '兩個請求同時買最後一雙鞋', modes: M3_RACE_MODES } },
+        '三種寫法的差別在「檢查」和「寫入」之間有沒有空檔。先讀再寫的空檔裡可以插進任何事；交易用鎖把空檔圍起來；條件式更新根本沒有空檔，檢查和寫入是同一句 SQL。',
+        { type: 'heading', id: 'worked', text: '完整範例：在本機重現超賣，再修好' },
+        '兩個購買函式都用 `Promise.all` 同時呼叫兩次，模擬兩個請求同時進來。`chargeCard` 等 20 毫秒，代表呼叫金流 API。',
+        { type: 'code', lang: 'ts', title: 'race.ts', code: M3_RACE_TS },
+        { type: 'code', lang: 'text', title: '實際輸出（node race.ts）', code: M3_RACE_RUN },
+        '修好的版本有兩層保護。`takeOne` 是條件式更新：`WHERE stock >= 1` 不成立時改到 0 列，`changes` 就是 0。`db.transaction(...)` 把扣庫存和建訂單包成一組，函式正常結束就 COMMIT、丟出錯誤就 ROLLBACK；`.immediate` 代表一開始就拿寫入鎖（`BEGIN IMMEDIATE`）。',
+        { type: 'svg', svg: `<svg viewBox="0 0 560 270" role="img" aria-label="兩種解法的對照。條件式更新：一句 UPDATE 同時檢查和扣減，看 changes 判斷成功，沒有鎖等待，適合單一欄位的扣減。交易加鎖：多個語句包在一起，同時只有一個寫入者，其他人排隊，適合要一起成功的多個寫入">
+          <rect x="10" y="10" width="260" height="50" style="fill:var(--m3)" class="stroke-ink" stroke-width="3"/>
+          <text x="140" y="42" text-anchor="middle" font-size="19" font-weight="900" class="on-color">條件式更新</text>
+          <rect x="10" y="60" width="260" height="200" class="fill-surface stroke-ink" stroke-width="3"/>
+          ${['一句 SQL 檢查＋扣減', '看 changes 判斷成敗', '不用等別人的鎖', '適合：扣庫存、扣點數'].map((t, i) => `<text x="26" y="${100 + i * 42}" font-size="18">${t}</text>`).join('')}
+          <rect x="290" y="10" width="260" height="50" style="fill:var(--m2)" class="stroke-ink" stroke-width="3"/>
+          <text x="420" y="42" text-anchor="middle" font-size="19" font-weight="900" class="on-color">交易＋鎖</text>
+          <rect x="290" y="60" width="260" height="200" class="fill-surface stroke-ink" stroke-width="3"/>
+          ${['多個語句包成一組', '全成功或全撤銷', '其他寫入要排隊', '適合：扣庫存＋建訂單'].map((t, i) => `<text x="306" y="${100 + i * 42}" font-size="18">${t}</text>`).join('')}
+        </svg>`, caption: '實務上常一起用：交易包住條件式更新，就像上面的 `reserve`。' },
+        { type: 'table', head: ['情況', '做法', '衝突時回'], rows: [
+          ['扣庫存、扣點數、搶座位', '條件式更新：`WHERE stock >= ?`，檢查 `changes`', '409 Conflict'],
+          ['扣庫存＋建訂單＋寫紀錄', '交易包住條件式更新', '409 Conflict'],
+          ['兩人同時編輯同一篇文章', '版本欄位：`WHERE id = ? AND version = ?`，成功就 `version + 1`', '409，或用 `If-Match` 標頭時回 412'],
+          ['同一個請求因網路重送', '冪等鍵（見 5-1）', '回第一次的結果'],
+        ], caption: '版本欄位的做法叫樂觀鎖（optimistic locking）：不先鎖，寫入時才確認沒人改過。' },
+        { type: 'heading', id: 'no-await', text: '交易裡不能 await' },
+        '付款要等外部 API，很自然會想把它放進交易裡：「付款成功才 COMMIT」。better-sqlite3 直接拒絕這種寫法：',
+        { type: 'code', lang: 'ts', title: 'async-txn.ts', code: M3_ASYNC_TS },
+        { type: 'code', lang: 'text', title: '實際輸出', code: 'Transaction function cannot return a promise' },
+        '原因是整個程式共用一條連線：交易開著的時候遇到 `await`，其他請求的 SQL 會插進這個交易，一起被 COMMIT 或 ROLLBACK。就算自己手動寫 `BEGIN` 繞過檢查，也會在付款的幾秒內鎖住整個資料庫的寫入。正確的順序是：交易內預留庫存 → 交易外付款 → 付款失敗就把庫存加回去（補償）。',
+        { type: 'heading', id: 'deep', text: '深入：SQLite 的寫入鎖與 PostgreSQL 的列鎖' },
+        'SQLite 的鎖是整個資料庫一把：`BEGIN IMMEDIATE` 一開始就拿寫入鎖，其他想寫的連線等待，超過 timeout（better-sqlite3 預設 5000 毫秒）就丟出 `SQLITE_BUSY`。普通的 `BEGIN` 是延遲取得鎖，先讀後寫時可能在中途才發現拿不到鎖，所以會寫入的交易一律用 IMMEDIATE。',
+        'PostgreSQL 的鎖細到每一列，兩筆不同商品的扣減可以同時進行。它的預設隔離等級是 Read Committed，先 `SELECT` 再 `UPDATE` 一樣會發生本課的超賣；要嘛用條件式更新，要嘛用 `SELECT … FOR UPDATE` 先鎖住那一列。換資料庫，規則不變。',
+        '條件式更新保證了正確，不保證速度。1 萬人同一秒搶 100 件商品，每個請求都要排隊拿寫入鎖，等太久的會逾時；這時要搭配速率限制（5-3）或把請求放進佇列（5-2），讓資料庫一次處理一部分。',
+      ],
+    },
+    mistakes: [
+      { wrong: '先 `SELECT` 庫存、在程式裡判斷夠不夠，再 `UPDATE` 成算好的數字。', why: '兩個請求可能都在對方寫入前讀到舊值，都判斷「夠」，結果超賣。', right: '寫成條件式更新 `SET stock = stock - 1 WHERE stock >= 1`，並檢查 `changes`。' },
+      { wrong: '在交易裡 `await` 金流 API，付款成功才 COMMIT。', why: '共用的連線會讓其他請求混進這個交易，而且付款期間整個資料庫的寫入都被卡住。', right: '交易內預留、交易外付款，失敗時用另一個交易把庫存加回去。' },
+      { wrong: '庫存不夠時回 500，或回 200 加上 `{ "ok": false }`。', why: '500 讓客戶端以為伺服器壞了而重試；200 讓客戶端以為成功。', right: '回 409 Conflict，錯誤格式的 `code` 寫 `OUT_OF_STOCK`。' },
+    ],
+    practice: [
+      { level: '深入思考', type: 'reveal', q: ['會員點數系統：`POST /api/v1/redemptions` 用 300 點兌換咖啡券。手機網路不穩，App 逾時後會自動重送一次。只用本課的條件式更新 `UPDATE members SET points = points - 300 WHERE id = ? AND points >= 300`，夠不夠？'], answer: ['它解決了「同時兌換導致點數變負」的競爭條件，但沒解決重送：第一次其實成功了，只是回應沒傳回 App；重送的請求是一個合法的新兌換，點數夠就會再扣 300。', '這是兩種不同的問題。競爭條件是「不同請求互相干擾」，用條件式更新或交易解；重送是「同一個請求被執行兩次」，要用冪等鍵（5-1）：App 每次兌換產生一個 id，伺服器在同一個交易裡先記錄這個 id，已經存在就直接回第一次的結果。', '最後的寫法：一個交易內，先 `INSERT` 冪等鍵（重複就回舊結果），再做條件式扣點，再建立咖啡券。三步一起成功或一起撤銷。'] },
+    ],
+    keypoints: [
+      '「先讀再寫」在讀和寫之間有空檔，同時進來的請求會互相覆蓋，造成超賣。',
+      '條件式更新把檢查和寫入合成一句，看 `changes` 判斷成敗；多個寫入用交易包起來。',
+      '交易裡不 `await`：交易內預留、交易外呼叫外部服務、失敗就補償；衝突回 409。',
+    ],
+    sources: ['m3-better-sqlite3', 'm3-sqlite-txn', 'm3-sqlite-wal', 'm3-pg-iso'],
+  },
+});
+</script>

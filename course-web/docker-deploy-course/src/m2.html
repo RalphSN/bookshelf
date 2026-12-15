@@ -1,0 +1,451 @@
+<script>
+/* ==========================================================================
+   模組 2：寫 Dockerfile
+   ========================================================================== */
+defineTerms({
+  'Dockerfile': { en: 'Dockerfile', def: '描述「怎麼做出一個 image」的文字檔：從哪個基底開始、複製哪些檔案、執行哪些指令、啟動時跑什麼。`docker build` 照著它一行一行做。', example: '`FROM node:26-slim` 開頭，`CMD ["node", "src/index.ts"]` 結尾。', lesson: '2-1' },
+  '基底 image': { en: 'base image', def: 'Dockerfile 第一行 `FROM` 指定的 image，你的 image 疊在它上面。通常選官方維護的語言或作業系統 image。', example: '`node:26-slim`、`postgres:19`、`alpine`。', lesson: '2-1' },
+  '層': { en: 'layer', def: 'image 由一層一層唯讀的檔案變更疊起來。`RUN`、`COPY`、`ADD` 這類改到檔案的指令會產生一層；同一層可以被很多 image 共用。', example: '`RUN npm ci` 這一層裝的是 node_modules。', lesson: '2-1' },
+  '建置快取': { en: 'build cache', def: 'Docker 建置時記住每一步的結果；下次同一步的輸入沒變就直接沿用。只要某一步變了，它和後面每一步都要重做。', example: '只改原始碼時，`npm ci` 那一層顯示 `CACHED`。', lesson: '2-2' },
+  '多階段建置': { en: 'multi-stage build', def: '一個 Dockerfile 裡有好幾個 `FROM`，每個 `FROM` 開始一個階段；最後的 image 只留最後一個階段，前面階段的東西要用 `COPY --from` 明確拿過來。', example: '建置階段裝編譯器，最後階段只放編譯好的程式。', lesson: '2-3' },
+});
+
+defineSources({
+  'm2-dockerfile-ref': { title: 'Docker Docs：Dockerfile reference（FROM、RUN、COPY、CMD、EXPOSE、HEALTHCHECK）', url: 'https://docs.docker.com/reference/dockerfile/' },
+  'm2-best-practices': { title: 'Docker Docs：Building best practices（基底 image、digest 固定、exec form）', url: 'https://docs.docker.com/build/building/best-practices/' },
+  'm2-context': { title: 'Docker Docs：Build context 與 .dockerignore', url: 'https://docs.docker.com/build/concepts/context/' },
+  'm2-node-hub': { title: 'Docker Hub：node 官方 image（tag 與 slim、alpine 變體）', url: 'https://hub.docker.com/_/node' },
+  'm2-node-bp': { title: 'nodejs/docker-node：Docker and Node.js Best Practices（node 使用者、CMD、PID 1）', url: 'https://github.com/nodejs/docker-node/blob/main/docs/BestPractices.md' },
+  'm2-cache': { title: 'Docker Docs：Docker build cache（一層變了，後面全部重建）', url: 'https://docs.docker.com/build/cache/' },
+  'm2-cache-opt': { title: 'Docker Docs：Optimize cache usage in builds（層的順序、cache mount）', url: 'https://docs.docker.com/build/cache/optimize/' },
+  'm2-multistage': { title: 'Docker Docs：Multi-stage builds（AS、COPY --from、--target）', url: 'https://docs.docker.com/build/building/multi-stage/' },
+  'm2-buildkit': { title: 'Docker Docs：BuildKit（預設 builder、略過用不到的階段）', url: 'https://docs.docker.com/build/buildkit/' },
+});
+
+/* 圖用的小工具：方框、箭頭 */
+function m2Box(x, y, w, h, color, title, sub, isMono) {
+  const look = color ? `style="fill:var(--${color})" class="stroke-ink"` : 'class="fill-surface stroke-ink"';
+  const ink = color ? ' on-color' : '';
+  const mono = isMono ? ' mono' : '';
+  const ty = sub ? y + h / 2 - 5 : y + h / 2 + 7;
+  return `<rect x="${x}" y="${y}" width="${w}" height="${h}" ${look} stroke-width="3"/>`
+    + `<text x="${x + w / 2}" y="${ty}" text-anchor="middle" font-size="18" font-weight="900" class="${(ink + mono).trim()}">${title}</text>`
+    + (sub ? `<text x="${x + w / 2}" y="${y + h / 2 + 20}" text-anchor="middle" font-size="18" class="${ink.trim()}">${sub}</text>` : '');
+}
+function m2Marker(id) {
+  return `<defs><marker id="${id}" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" class="fill-ink"/></marker></defs>`;
+}
+function m2Line(d, id) { return `<path d="${d}" class="stroke-ink" stroke-width="3" fill="none" marker-end="url(#${id})"/>`; }
+/* 一行程式碼的方框：左邊是程式碼，右邊可加短標籤 */
+function m2CodeRow(x, y, w, color, code, tag) {
+  const look = color ? `style="fill:var(--${color})" class="stroke-ink"` : 'class="fill-surface stroke-ink"';
+  const ink = color ? ' on-color' : '';
+  return `<rect x="${x}" y="${y}" width="${w}" height="40" ${look} stroke-width="3"/>`
+    + `<text x="${x + 10}" y="${y + 27}" font-size="18" class="mono${ink}">${code}</text>`
+    + (tag ? `<text x="${x + w - 10}" y="${y + 27}" text-anchor="end" font-size="18" font-weight="900" class="${ink.trim()}">${tag}</text>` : '');
+}
+
+const M2_DOCKERFILE_BASIC = `# syntax=docker/dockerfile:1
+# 《後端 API》0-3 的 hello-api 打包成 image
+FROM node:26-slim
+
+WORKDIR /app
+
+# 先複製套件清單，再安裝正式環境需要的套件
+COPY package.json package-lock.json ./
+RUN npm ci --omit=dev
+
+# 再複製原始碼
+COPY src ./src
+
+ENV NODE_ENV=production
+EXPOSE 3000
+USER node
+CMD ["node", "src/index.ts"]
+`;
+
+const M2_DOCKERIGNORE = `# .dockerignore：不送進建置的檔案
+node_modules
+.git
+.env
+.env.*
+npm-debug.log
+Dockerfile
+.dockerignore
+`;
+
+const M2_DOCKERFILE_BAD = `FROM node:26-slim
+WORKDIR /app
+COPY . .
+RUN npm ci --omit=dev
+CMD ["node", "src/index.ts"]
+`;
+
+const M2_DOCKERFILE_GOOD = `FROM node:26-slim
+WORKDIR /app
+COPY package.json package-lock.json ./
+RUN npm ci --omit=dev
+COPY src ./src
+CMD ["node", "src/index.ts"]
+`;
+
+const M2_DOCKERFILE_CACHEMOUNT = `# syntax=docker/dockerfile:1
+FROM node:26-slim
+WORKDIR /app
+COPY package.json package-lock.json ./
+# npm 的下載快取放在 cache mount：這一層重跑時，已下載過的套件不用再下載
+RUN --mount=type=cache,target=/root/.npm npm ci --omit=dev
+COPY src ./src
+CMD ["node", "src/index.ts"]
+`;
+
+const M2_DOCKERFILE_MULTI = `# syntax=docker/dockerfile:1
+
+# 階段 1：只裝正式環境的套件
+FROM node:26-slim AS deps
+WORKDIR /app
+COPY package.json package-lock.json ./
+RUN npm ci --omit=dev
+
+# 階段 2：裝全部套件（含 TypeScript），跑型別檢查
+FROM node:26-slim AS check
+WORKDIR /app
+COPY package.json package-lock.json ./
+RUN npm ci
+COPY tsconfig.json ./
+COPY src ./src
+RUN npm run typecheck
+
+# 階段 3：最後的 image，只拿需要的東西
+FROM node:26-slim AS runtime
+ENV NODE_ENV=production
+WORKDIR /app
+COPY package.json ./
+COPY --from=deps /app/node_modules ./node_modules
+# 從 check 階段拿原始碼：型別檢查沒過，這一步就拿不到
+COPY --from=check /app/src ./src
+USER node
+EXPOSE 3000
+CMD ["node", "src/index.ts"]
+`;
+
+const M2_GO_MULTI = `# syntax=docker/dockerfile:1
+FROM golang:1.26 AS build
+WORKDIR /src
+COPY main.go .
+RUN go build -o /bin/hello ./main.go
+
+FROM scratch
+COPY --from=build /bin/hello /bin/hello
+CMD ["/bin/hello"]
+`;
+
+/* 2-3 大小對比：基底 image 是 Docker Hub 顯示的壓縮後大小（amd64，2026-12-01 更新）；
+   node_modules 是本機 npm 安裝後的磁碟大小（2026-12-05 實測） */
+const M2_SIZE = { full: 446.1, slim: 86.8, alpine: 63.0, prodDeps: 2.7, devDeps: 34.3 };
+
+defineLessons({
+  '2-1': {
+    goals: [
+      '看懂 Dockerfile 每一行在做什麼，知道哪些行會產生一層',
+      '把《後端 API》的 hello-api 寫成 Dockerfile，用 docker build 建出 image',
+      '用 .dockerignore 擋掉 node_modules、.env 這類不該送進建置的檔案',
+    ],
+    analogy: {
+      text: ['[[Dockerfile]] 像一張食譜卡：第一行寫「用哪一種現成湯底」，後面每一行是一個步驟：加料、燉煮、最後寫「上桌時怎麼端」。', 'Docker 照著食譜一步一步做，每做完一步就拍一張快照存起來。這些快照疊在一起，就是一個 [[image]]；每一張快照叫做一[[層]]。'],
+      limit: ['真的煮菜時，同一張食譜每次煮出來都有點不同；Docker 只要輸入相同，就直接拿上次的快照（2-2）。但如果某一步是「去市場買最新的菜」（例如 `apt-get install` 不指定版本），隔一個月重建，拿到的東西就可能不一樣。'],
+    },
+    model: {
+      svg: `<svg viewBox="0 0 560 360" role="img" aria-label="Dockerfile 與 image 的層：左邊是 Dockerfile 的四行，FROM、COPY 套件清單、RUN npm ci、COPY src；右邊是 image，由基底層、套件清單層、node_modules 層、原始碼層依序疊起來，每一行對應一層">
+        ${m2Marker('m2a1')}
+        <text x="10" y="28" font-size="18" font-weight="900">Dockerfile</text>
+        <text x="330" y="28" font-size="18" font-weight="900">image（由上往下疊）</text>
+        ${m2CodeRow(10, 50, 270, '', 'FROM node:26-slim')}
+        ${m2CodeRow(10, 120, 270, '', 'COPY package*.json')}
+        ${m2CodeRow(10, 190, 270, '', 'RUN npm ci')}
+        ${m2CodeRow(10, 260, 270, '', 'COPY src ./src')}
+        ${m2Box(330, 50, 220, 40, 'm2', '基底層（Debian、Node）', '')}
+        ${m2Box(330, 120, 220, 40, 'm5', '套件清單', '')}
+        ${m2Box(330, 190, 220, 40, 'm4', 'node_modules', '')}
+        ${m2Box(330, 260, 220, 40, 'm3', '你的原始碼', '')}
+        ${m2Line('M280 70 H328', 'm2a1')}${m2Line('M280 140 H328', 'm2a1')}${m2Line('M280 210 H328', 'm2a1')}${m2Line('M280 280 H328', 'm2a1')}
+        <text x="280" y="340" text-anchor="middle" font-size="18">每一層只記錄「和上一層相比改了什麼」</text>
+      </svg>`,
+      caption: '`FROM` 帶進來的基底本身也是好幾層；你寫的每個改檔案的指令，再往上疊一層。',
+    },
+    define: [
+      { term: 'Dockerfile', en: 'Dockerfile', def: '描述怎麼做出 image 的文字檔，`docker build` 照它一行一行執行。', example: '`FROM`、`COPY`、`RUN`、`CMD`。' },
+      { term: '基底 image', en: 'base image', def: '`FROM` 指定的起點，你的 image 疊在它上面。', example: '`node:26-slim`。' },
+      { term: '層', en: 'layer', def: 'image 裡一層唯讀的檔案變更；改檔案的指令各產生一層。', example: '`RUN npm ci` 的 node_modules。' },
+    ],
+    examples: {
+      blocks: [
+        { type: 'heading', id: 'worked', text: '完整範例：把 hello-api 包成 image' },
+        '《後端 API》0-3 做了一個 Hono 伺服器：`src/index.ts` 在 port 3000 回應 `/api/v1/health`，用 Node.js 26 直接執行 `.ts`。現在把它包成 image，讓任何裝了 Docker 的電腦都能用同一個指令跑起來。',
+        '在專案根目錄（和 `package.json` 同一層）建一個名字就叫 `Dockerfile` 的檔案，沒有副檔名：',
+        { type: 'code', lang: 'dockerfile', title: 'Dockerfile', code: M2_DOCKERFILE_BASIC },
+        { type: 'table', head: ['指令', '做什麼', '產生有內容的層？'], rows: [
+          ['`FROM node:26-slim`', '從官方 node image 的 slim 變體開始：Debian 加上 Node.js 26，沒有多餘的工具', '帶進基底的那些層'],
+          ['`WORKDIR /app`', '之後的指令都在 `/app` 裡執行；資料夾不存在就建立', '只有建立資料夾'],
+          ['`COPY 來源 目的`', '把建置環境（下面會講）裡的檔案複製進 image', '會'],
+          ['`RUN 指令`', '在建置時執行一個 shell 指令，例如安裝套件', '會'],
+          ['`ENV 名稱=值`', '設定環境變數，建置和執行時都看得到', '不會，只改設定'],
+          ['`EXPOSE 3000`', '註記「這個程式聽 3000」，給讀的人看；**不會**真的開 port', '不會'],
+          ['`USER node`', '之後的指令與容器執行時用 `node` 這個非 root 使用者（見 7-3）', '不會'],
+          ['`CMD [...]`', '容器啟動時預設執行的指令；建置時不會執行', '不會'],
+        ], caption: '`RUN`、`COPY`、`ADD` 改的是檔案；其他指令改的是 image 的設定（metadata）。' },
+        '為什麼 `COPY` 分兩次？先只複製 `package.json` 和 `package-lock.json`，裝完套件後才複製原始碼。這樣改程式碼時，裝套件那一層不用重做；2-2 會用互動模擬看差多少。',
+        { type: 'code', lang: 'text', title: '.dockerignore（和 Dockerfile 放在同一層）', code: M2_DOCKERIGNORE },
+        { type: 'svg', svg: `<svg viewBox="0 0 560 320" role="img" aria-label="建置環境：專案資料夾裡有 src、package 檔案、node_modules、.git、.env；經過 .dockerignore 過濾後，只有 src、package 檔案送進 builder，node_modules、.git、.env 被擋下">
+          ${m2Marker('m2a2')}
+          <text x="10" y="28" font-size="18" font-weight="900">專案資料夾</text>
+          ${[['src/', ''], ['package*.json', ''], ['node_modules/', 'm7'], ['.git/', 'm7'], ['.env', 'm7']].map(([name, c], i) => m2CodeRow(10, 44 + i * 52, 170, c, name)).join('')}
+          ${m2Box(220, 124, 130, 84, 'm0', '.dockerignore', '過濾', true)}
+          <text x="390" y="28" font-size="18" font-weight="900">送進 builder</text>
+          ${m2CodeRow(390, 96, 160, 'm3', 'src/')}
+          ${m2CodeRow(390, 148, 160, 'm3', 'package*.json')}
+          <text x="390" y="246" font-size="18">紅色被擋下：</text>
+          <text x="390" y="274" font-size="18">不會進 image</text>
+          ${m2Line('M180 166 H218', 'm2a2')}${m2Line('M350 150 L388 120', 'm2a2')}${m2Line('M350 170 L388 168', 'm2a2')}
+        </svg>`, caption: '`docker build` 最後那個 `.` 是建置環境（build context）：這個資料夾的檔案先送給 builder，`COPY` 只拿得到這裡面的東西。' },
+        { type: 'unverified', body: ['本機沒有安裝 Docker，下面的指令依 Docker 官方文件撰寫，**未實跑**；Windows PowerShell 與 macOS 終端機的寫法相同。'] },
+        { type: 'widget', name: 'anatomy', props: { input: false, presets: [
+          { cmd: 'docker build -t hello-api:1.0 .', notes: { build: '子指令：照 Dockerfile 建出 image', '-t': '選項：替建出來的 image 取名字（tag）', 'hello-api:1.0': '參數：名稱 hello-api，tag 是 1.0', '.': '參數：建置環境就是目前這個資料夾' } },
+          { cmd: 'docker run --rm -p 3000:3000 hello-api:1.0', notes: { run: '子指令：用 image 建立並啟動容器', '--rm': '選項：容器停止後自動刪除', '-p': '選項：埠對應，主機的 port:容器的 port（1-2）', '3000:3000': '參數：主機 3000 轉到容器 3000', 'hello-api:1.0': '參數：要跑的 image' } },
+          { cmd: 'docker history hello-api:1.0', notes: { history: '子指令：列出 image 的每一層與建立它的指令', 'hello-api:1.0': '參數：要看的 image' } },
+        ] } },
+        '跑起來之後，另開一個終端機執行 `curl -i http://localhost:3000/api/v1/health`（Windows 打 `curl.exe`），應該和《後端 API》0-3 在本機跑時拿到一樣的回應。`docker history` 會列出每一層：`ENV`、`CMD` 這類只改設定的行，大小是 0。',
+        { type: 'heading', id: 'deep', text: '深入：CMD 的兩種寫法，與基底 image 怎麼選' },
+        '`CMD ["node", "src/index.ts"]` 是 exec form：Docker 直接執行 `node`。寫成 `CMD node src/index.ts`（shell form）時，會先啟動 `/bin/sh -c` 再由它啟動 node，`docker stop` 送出的停止訊號先到 sh，不一定傳得到 node，結果要等逾時才被強制結束。官方建議服務類的 image 一律用 exec form；node 官方的建議也是直接寫 `CMD ["node", ...]`，不要透過 `npm start`。',
+        { type: 'table', head: ['node 的變體', '裡面有什麼', '下載大小（amd64）', '適合'], rows: [
+          ['`node:26`（預設，Debian trixie）', '完整的 Debian 常用套件、編譯工具', '446.1 MB', '需要在建置時編譯原生套件；開發時當工具箱'],
+          ['`node:26-slim`', '只有跑 Node 需要的東西', '86.8 MB', '大多數正式環境的起點（本書預設）'],
+          ['`node:26-alpine`', 'Alpine Linux，用 musl 而不是 glibc', '63.0 MB', '要最小；但有些原生套件在 musl 上會出問題，要先測'],
+        ], caption: '大小是 Docker Hub 上的壓縮後大小，tag 在 2026-12-01 更新；解壓後在磁碟上會更大。' },
+        'tag 是會移動的：`node:26-slim` 下個月會指向 26 的新修補版。想要每次建出完全一樣的基底，可以固定 digest（`FROM node:26-slim@sha256:…`）；代價是安全更新不會自動進來，要搭配 Dependabot 之類的工具提醒你升級。',
+      ],
+    },
+    mistakes: [
+      { wrong: '沒有 `.dockerignore`，直接 `COPY . .`。', why: '本機的 `node_modules`（可能是 Windows 或 macOS 編出來的版本）、`.git`、甚至 `.env` 的密碼都會被複製進 image，推上 registry 後別人拉得到。', right: '先寫 `.dockerignore` 擋掉 `node_modules`、`.git`、`.env`；只 `COPY` 需要的檔案。' },
+      { wrong: '以為 `EXPOSE 3000` 就能從瀏覽器連到容器。', why: '`EXPOSE` 只是註記，不會在主機上開 port。', right: '執行時加 `-p 3000:3000` 做埠對應（1-2）；`EXPOSE` 留著當文件。' },
+      { wrong: '把 `CMD npm start` 寫成 shell form。', why: '停止訊號先到 sh 或 npm，不一定傳到 node；`docker stop` 要等逾時才強制結束，程式來不及收尾。', right: '寫 exec form：`CMD ["node", "src/index.ts"]`。' },
+    ],
+    practice: [
+      { level: '深入思考', type: 'reveal', q: ['同事的 Dockerfile 裡有一行 `RUN apt-get update`，下一行是 `RUN apt-get install -y curl`。三個月後他在 install 加了一個套件 `git`，建置卻在下載時出現 404。請推理原因，並說明怎麼改。'], answer: ['`RUN apt-get update` 這一行的指令文字沒變，所以建置時一直沿用三個月前的快取，套件清單是舊的。改了下一行之後，install 重新執行，卻拿舊清單裡的版本號去下載，那些版本已經從套件庫移除，於是 404。', '改法：把兩件事寫在同一個 `RUN`：`RUN apt-get update && apt-get install -y curl git`。這樣改套件清單時，update 一定會跟著重跑。這也是官方最佳實務的寫法；搭配 2-2 的快取規則就能看出原因。'] },
+    ],
+    keypoints: [
+      'Dockerfile 從 `FROM` 基底 image 開始，`COPY`、`RUN` 改檔案各產生一層，`CMD` 寫啟動指令。',
+      '`docker build -t 名稱:tag .` 的 `.` 是建置環境；用 `.dockerignore` 擋掉 node_modules、.git、.env。',
+      '`EXPOSE` 不開 port，`CMD` 用 exec form；正式環境從 `-slim` 變體開始。',
+    ],
+    sources: ['m2-dockerfile-ref', 'm2-context', 'm2-best-practices', 'm2-node-hub', 'm2-node-bp'],
+  },
+
+  '2-2': {
+    goals: [
+      '說出建置快取的規則：一層變了，它和後面全部重建',
+      '把「少變的放前面、常變的放後面」套用到自己的 Dockerfile',
+      '判斷什麼情況該用 `--no-cache` 或 cache mount',
+    ],
+    analogy: {
+      text: ['想像一疊疊好的積木塔。你想換第三塊，就得先把第三塊以上的全部拿下來，換完再一塊一塊疊回去；第一、二塊不用動。', 'image 的[[層]]也是這樣疊的。[[建置快取]]會記住每一塊；只要某一塊要換，它上面的每一塊都要重做，不管那些塊本身有沒有改。'],
+      limit: ['積木拿下來還能放回去；Docker 的層重做時是真的重新執行指令，例如重新下載全部套件，所以順序排錯，代價是每次建置多等好幾十秒，在 CI 上還要付錢（6-1）。'],
+    },
+    model: {
+      svg: `<svg viewBox="0 0 560 330" role="img" aria-label="同樣是改了原始碼，兩種順序的差別：左邊先 COPY 全部再 npm ci，COPY 和 npm ci 都要重建；右邊先 COPY 套件清單再 npm ci、最後 COPY src，只有最後一層重建">
+        <text x="10" y="28" font-size="18" font-weight="900">順序不好：改 src 也重裝套件</text>
+        ${m2CodeRow(10, 44, 260, 'm3', 'FROM node:26-slim', '快取')}
+        ${m2CodeRow(10, 94, 260, 'm3', 'WORKDIR /app', '快取')}
+        ${m2CodeRow(10, 144, 260, 'm7', 'COPY . .', '重建')}
+        ${m2CodeRow(10, 194, 260, 'm7', 'RUN npm ci', '重建')}
+        <text x="290" y="28" font-size="18" font-weight="900">順序好：只重做最後一層</text>
+        ${m2CodeRow(290, 44, 260, 'm3', 'FROM node:26-slim', '快取')}
+        ${m2CodeRow(290, 94, 260, 'm3', 'WORKDIR /app', '快取')}
+        ${m2CodeRow(290, 144, 260, 'm3', 'COPY package*', '快取')}
+        ${m2CodeRow(290, 194, 260, 'm3', 'RUN npm ci', '快取')}
+        ${m2CodeRow(290, 244, 260, 'm7', 'COPY src ./src', '重建')}
+        <text x="10" y="300" font-size="18">綠：沿用快取　紅：重新執行</text>
+      </svg>`,
+      caption: '兩邊都只改了 `src/index.ts`；差別只在 `COPY` 拆成兩次、套件安裝排在原始碼前面。',
+    },
+    define: [
+      { term: '建置快取', en: 'build cache', def: '建置時記住每一步的結果，輸入沒變就沿用；一步變了，後面全部重做。', example: '`CACHED`。' },
+    ],
+    examples: {
+      blocks: [
+        { type: 'heading', id: 'rule', text: 'Docker 怎麼判斷「這一步沒變」' },
+        { type: 'svg', svg: `<svg viewBox="0 0 560 300" role="img" aria-label="快取的判斷：上一層有沒有沿用快取、這一行指令文字、COPY 的話再加上被複製檔案的內容，三者都和上次一樣就沿用快取，任一個不同就重新執行，而且後面每一層都重新執行">
+          ${m2Marker('m2a3')}
+          ${m2Box(10, 20, 200, 64, 'm2', '上一層沿用快取？', '')}
+          ${m2Box(10, 104, 200, 64, 'm2', '指令文字一樣？', '')}
+          ${m2Box(10, 188, 200, 64, 'm2', 'COPY 的檔案', '內容一樣？')}
+          ${m2Box(280, 60, 270, 64, 'm3', '三個都是：CACHED', '直接拿上次的層')}
+          ${m2Box(280, 160, 270, 64, 'm7', '任一個不是：重建', '而且後面全部重建')}
+          ${m2Line('M210 52 L278 86', 'm2a3')}${m2Line('M210 136 L278 104', 'm2a3')}${m2Line('M210 220 L278 192', 'm2a3')}
+          <text x="280" y="280" text-anchor="middle" font-size="18">RUN 只比指令文字，不管外面世界變了沒</text>
+        </svg>`, caption: '`RUN npm ci` 的文字沒變，所以它重不重做，完全取決於上一層（套件清單）有沒有變。' },
+        '把規則套到 hello-api：第 3 行 `COPY package.json package-lock.json ./` 只看這兩個檔案的內容。改 `src/index.ts` 時它們沒變，所以這一層和下一層的 `npm ci` 都沿用快取，只有 `COPY src ./src` 重做。',
+        '下面的模擬器可以自己試。先選「順序不好」或「順序好」，再點任何一行（或上面的情境按鈕），代表「這一行或它複製的檔案變了」；按「播放」看建置一步一步跑。秒數是示意，實際時間看網路與套件數量。',
+        { type: 'widget', name: 'm2layers', props: {
+          title: '改了哪一行 Dockerfile，哪幾層要重建？',
+          variants: [
+            { label: '順序不好：先 COPY . .', lines: [
+              { code: 'FROM node:26-slim', sec: 8, layer: true, note: '`FROM` 變了（換 Node 版本），後面每一層都建立在新基底上，全部重做。' },
+              { code: 'WORKDIR /app', sec: 0, layer: true, note: '建立 `/app` 資料夾，幾乎不花時間。' },
+              { code: 'COPY . .', sec: 1, layer: true, note: '這一步比對**整個專案**的檔案內容：改任何一個檔案，連 README 都算，這一層就變了。' },
+              { code: 'RUN npm ci --omit=dev', sec: 20, layer: true, note: '上一層變了，所以 `npm ci` 一定重跑：重新下載、安裝全部套件。這是最慢的一步。' },
+              { code: 'CMD ["node", "src/index.ts"]', sec: 0, layer: false, note: '只寫入啟動設定，不產生檔案。' },
+            ], edits: [{ label: '改了 src/index.ts', line: 2 }, { label: '新增一個套件', line: 2 }, { label: '換 Node 版本', line: 0 }] },
+            { label: '順序好：套件先、原始碼後', lines: [
+              { code: 'FROM node:26-slim', sec: 8, layer: true, note: '`FROM` 變了，全部重做：升級 Node 版本時這是應該的。' },
+              { code: 'WORKDIR /app', sec: 0, layer: true, note: '建立 `/app` 資料夾。' },
+              { code: 'COPY package.json package-lock.json ./', sec: 1, layer: true, note: '只比對兩個套件檔。只有新增、升級套件時它才會變。' },
+              { code: 'RUN npm ci --omit=dev', sec: 20, layer: true, note: '只要套件檔沒變，這一步就是 `CACHED`，省下最慢的 20 秒。' },
+              { code: 'COPY src ./src', sec: 1, layer: true, note: '改程式碼時只有這一層和後面要重做。' },
+              { code: 'CMD ["node", "src/index.ts"]', sec: 0, layer: false, note: '只寫入啟動設定，不產生檔案。' },
+            ], edits: [{ label: '改了 src/index.ts', line: 4 }, { label: '新增一個套件', line: 2 }, { label: '換 Node 版本', line: 0 }] },
+          ],
+          start: { variant: 0, line: 2 },
+        } },
+        { type: 'unverified', body: ['模擬器的建置輸出是**示意**，格式參考 BuildKit 的輸出風格；本機沒有 Docker，未實跑。實際輸出會多出載入 Dockerfile、傳送建置環境、匯出 image 等步驟。'] },
+        { type: 'heading', id: 'invalidate', text: '還有哪些事會讓快取失效' },
+        '除了改 Dockerfile 的文字和被複製的檔案，下面幾種情況也會讓某一層和後面全部重做。前三種最常在「我明明什麼都沒改」的時候發生。',
+        { type: 'table', head: ['情況', '為什麼會重建', '怎麼避免'], rows: [
+          ['沒有 `.dockerignore`，`COPY . .` 把 `.git` 也帶進去', '每次 commit，`.git` 裡的檔案都會變，複製那一層跟著變', '`.dockerignore` 擋掉 `.git`、`node_modules`、日誌檔'],
+          ['建置時產生的檔案落在專案資料夾（測試報告、暫存檔）', '下一次建置時它們也在建置環境裡，被 `COPY . .` 帶進去', '一樣用 `.dockerignore` 擋掉，或改成只 `COPY src`'],
+          ['`--build-arg` 傳入的值不同', '用到這個 ARG 的第一個 `RUN` 開始，後面都重做', 'ARG 盡量放在需要它的那一行附近，不要放在最前面'],
+          ['`--pull` 拉到新版的基底', '`FROM` 變了，全部重做', '這是想要的效果；只在定期重建時加'],
+          ['換了一台電腦或 CI 的新機器', '快取存在 builder 本機，新機器上什麼都沒有', 'CI 設定快取匯出與匯入（6-1）'],
+        ], caption: '想看清楚哪一步沿用、哪一步重做：`docker build --progress=plain .` 會把每一步的完整輸出印出來，不折疊。' },
+        '判斷原則只有一條：**問自己「這一層的輸入是什麼」**。指令文字、被複製檔案的內容、上一層的結果，三樣都相同才會沿用；任何一樣不同，從這一層開始全部重做。',
+        { type: 'heading', id: 'compare', text: '兩種順序並排' },
+        { type: 'tabs', tabs: [
+          { label: '順序不好', body: [{ type: 'code', lang: 'dockerfile', title: 'Dockerfile（每次改程式都重裝套件）', code: M2_DOCKERFILE_BAD }] },
+          { label: '順序好', body: [{ type: 'code', lang: 'dockerfile', title: 'Dockerfile（改程式只重做最後一層）', code: M2_DOCKERFILE_GOOD }] },
+        ] },
+        { type: 'table', head: ['常變的程度', '放哪裡', '例子'], rows: [
+          ['幾個月才變', '最前面', '`FROM`、`apt-get install` 系統套件'],
+          ['幾週才變', '中間', '`COPY package*.json` ＋ `RUN npm ci`；Python 的 `requirements.txt` ＋ `pip install`'],
+          ['每天都變', '最後面', '`COPY src ./src`、設定檔'],
+        ], caption: '這個順序在任何語言都適用：先放「依賴清單 → 安裝」，最後才放原始碼。' },
+        { type: 'heading', id: 'deep', text: '深入：快取什麼時候會騙你，以及 cache mount' },
+        '`RUN` 只比對指令文字。`RUN apt-get install -y curl` 這行三個月沒改，就一直沿用三個月前裝的 curl，安全更新進不來。定期（例如每週在 CI）用 `docker build --no-cache` 或 `--pull` 重建，讓基底與系統套件更新；平常開發則照常用快取。',
+        '另一個取捨：`npm ci` 一旦要重跑，就得重新下載全部套件。BuildKit 的 cache mount 讓 npm 的下載快取留在 builder 裡，不進 image，下次重跑時只下載新的套件：',
+        { type: 'code', lang: 'dockerfile', title: 'Dockerfile（加上 cache mount）', code: M2_DOCKERFILE_CACHEMOUNT },
+        { type: 'table', head: ['做法', '解決什麼', '代價'], rows: [
+          ['調整層的順序', '改程式碼不重裝套件', '幾乎沒有，應該一律這樣做'],
+          ['cache mount（`RUN --mount=type=cache`）', '套件清單變了時，不必重新下載全部', '快取只在同一台 builder；CI 每次都是新機器時效果有限，要另外設定快取匯出'],
+          ['`--no-cache`、`--pull`', '強制拿最新的基底與系統套件', '這次建置最慢'],
+        ] },
+      ],
+    },
+    mistakes: [
+      { wrong: '`COPY . .` 寫在 `RUN npm ci` 前面。', why: '任何檔案一改（包含 README），複製那一層就變了，`npm ci` 跟著重跑，每次建置都重裝全部套件。', right: '先 `COPY package.json package-lock.json ./` → `RUN npm ci` → 最後 `COPY src ./src`。' },
+      { wrong: '`RUN apt-get update` 和 `RUN apt-get install` 分成兩行。', why: 'update 那行的文字不會變，永遠沿用舊快取；之後改 install 時拿舊清單下載，常常 404 或裝到舊版。', right: '寫成同一行：`RUN apt-get update && apt-get install -y 套件`。' },
+      { wrong: '以為「建置成功＝裡面的東西是最新的」。', why: '快取命中時，`RUN` 根本沒有執行，裡面是上次（可能幾個月前）裝的版本。', right: '定期用 `--no-cache --pull` 重建，或在 CI 排程每週重建一次。' },
+    ],
+    practice: [
+      { level: '深入思考', type: 'reveal', q: ['一個 Python 專案的 Dockerfile 是：`FROM python:3.14-slim`、`WORKDIR /app`、`COPY . .`、`RUN pip install -r requirements.txt`、`CMD ["python", "main.py"]`。團隊每天改 `main.py` 十幾次，每次建置都要 3 分鐘。請重新排列，並估計改 `main.py` 時哪幾步會重做。'], answer: ['問題在 `COPY . .`：改 `main.py` 讓這一層變了，於是 `pip install` 每次都重跑，3 分鐘大部分花在這裡。', '改成：`FROM` → `WORKDIR` → `COPY requirements.txt .` → `RUN pip install -r requirements.txt` → `COPY . .` → `CMD`，並加 `.dockerignore` 擋掉 `.venv`、`__pycache__`、`.git`。', '改 `main.py` 時：前四步都沿用快取，只有 `COPY . .` 重做（幾秒）。只有改 `requirements.txt` 時才會重裝套件。規則和 Node 完全一樣：依賴清單先、原始碼後。'] },
+    ],
+    keypoints: [
+      '一層變了，它和後面每一層都重建；前面的沿用快取。',
+      '少變的放前面、常變的放後面：套件清單 → 安裝 → 原始碼。',
+      '`RUN` 只比對指令文字；要拿最新的系統套件，定期用 `--no-cache --pull` 重建。',
+    ],
+    sources: ['m2-cache', 'm2-cache-opt', 'm2-best-practices'],
+  },
+
+  '2-3': {
+    goals: [
+      '說出多階段建置的運作方式：最後的 image 只有最後一個階段',
+      '用 `AS` 命名階段、用 `COPY --from` 只拿需要的檔案',
+      '比較單階段與多階段的 image 大小，知道省下的空間從哪裡來',
+    ],
+    analogy: {
+      text: ['做家具時，工廠裡有鋸台、砂紙、滿地木屑；送到客人家的只有那張椅子。沒有人會把鋸台一起搬去客廳。', '[[多階段建置]]就是把「工廠」和「客廳」分開：前面的階段裝編譯器、型別檢查器、測試工具；最後一個階段是乾淨的[[基底 image]]，只搬進做好的成品。'],
+      limit: ['搬家具是一次搬完；Docker 的「搬」要你一個一個寫 `COPY --from`，漏寫的檔案就不在最後的 image 裡，程式啟動時才會發現少東西。'],
+    },
+    model: {
+      svg: `<svg viewBox="0 0 560 340" role="img" aria-label="多階段建置：建置階段裡有 node 基底、全部套件包含 TypeScript、原始碼，跑完型別檢查；用 COPY --from 只把原始碼與正式套件搬到最後階段；最後的 image 只有 slim 基底、正式套件、原始碼；TypeScript 與 npm 快取留在建置階段，不進 image">
+        ${m2Marker('m2a4')}
+        <rect x="10" y="20" width="240" height="230" class="fill-surface stroke-ink" stroke-width="3" stroke-dasharray="8 6"/>
+        <text x="130" y="50" text-anchor="middle" font-size="18" font-weight="900">建置階段（丟掉）</text>
+        ${m2Box(30, 66, 200, 40, 'm2', 'node 基底', '')}
+        ${m2Box(30, 116, 200, 40, 'm4', 'TypeScript 等工具', '')}
+        ${m2Box(30, 166, 200, 40, 'm3', '原始碼＋正式套件', '')}
+        <text x="130" y="236" text-anchor="middle" font-size="18">npm 快取、暫存檔</text>
+        <rect x="310" y="20" width="240" height="230" class="fill-surface stroke-ink" stroke-width="4"/>
+        <text x="430" y="50" text-anchor="middle" font-size="18" font-weight="900">最後的 image</text>
+        ${m2Box(330, 66, 200, 40, 'm2', 'node:26-slim', '')}
+        ${m2Box(330, 166, 200, 40, 'm3', '原始碼＋正式套件', '')}
+        ${m2Line('M230 186 H328', 'm2a4')}
+        <text x="280" y="290" text-anchor="middle" font-size="18" font-weight="900" class="mono">COPY --from=建置階段</text>
+        <text x="280" y="320" text-anchor="middle" font-size="18">只搬你寫出來的檔案</text>
+      </svg>`,
+      caption: '最後的 image 只包含最後一個 `FROM` 之後的東西；前面的階段建完就不再需要。',
+    },
+    define: [
+      { term: '多階段建置', en: 'multi-stage build', def: '一個 Dockerfile 有多個 `FROM`；最後的 image 只留最後一個階段，其他階段的檔案用 `COPY --from` 拿。', example: '`FROM node:26-slim AS check`、`COPY --from=check`。' },
+    ],
+    examples: {
+      blocks: [
+        { type: 'heading', id: 'worked', text: '完整範例：型別檢查在建置階段，正式 image 不帶 TypeScript' },
+        'hello-api 執行時不需要 TypeScript：Node 26 直接去掉型別就跑（《後端 API》0-3）。但我們希望**型別檢查沒過就建不出 image**。型別檢查需要 `typescript` 與 `@types/node` 這些開發用套件，它們不該出現在正式的 image 裡。三個階段分工：',
+        { type: 'code', lang: 'dockerfile', title: 'Dockerfile（多階段）', code: M2_DOCKERFILE_MULTI },
+        { type: 'table', head: ['階段', '做什麼', '最後的 image 拿走什麼'], rows: [
+          ['`deps`', '`npm ci --omit=dev`：只裝正式套件', '`/app/node_modules`'],
+          ['`check`', '`npm ci` 裝全部套件，`npm run typecheck` 跑 `tsc --noEmit`', '`/app/src`（型別檢查過了才拿得到）'],
+          ['`runtime`', '從乾淨的 `node:26-slim` 開始，複製上面兩樣東西', '這就是最後的 image'],
+        ] },
+        '建置指令和單階段一樣：`docker build -t hello-api:1.1 .`。型別有錯時，`check` 階段的 `RUN npm run typecheck` 會失敗，整個建置停下來，不會產生 image。',
+        { type: 'unverified', body: ['Dockerfile 依官方文件的多階段寫法撰寫，本機沒有 Docker，**未實跑**。`npm ci` 與 `tsc --noEmit` 本身已在本機執行過。'] },
+        { type: 'heading', id: 'size', text: '大小差多少：四種建法' },
+        '點一條長條，看最後的 image 裡裝了什麼。基底大小取自 Docker Hub（壓縮後、amd64、2026-12-01 更新的 tag）；node_modules 是本機實際安裝後的磁碟大小。兩種量法不完全相同，看的是數量級。',
+        { type: 'widget', name: 'm2size', props: {
+          title: '同一個 hello-api，四種建法的最後 image',
+          builds: [
+            { label: '單階段・node:26', parts: [{ label: 'node:26 基底', mb: M2_SIZE.full, color: 'm2' }, { label: '正式套件', mb: M2_SIZE.prodDeps, color: 'm3' }, { label: '開發套件（TypeScript 等）', mb: M2_SIZE.devDeps, color: 'm7' }], inside: ['完整 Debian、編譯工具、git、curl', '`npm ci` 裝的全部套件，包含只在型別檢查用的 TypeScript 編譯器', '原始碼'], note: '最大的部分是基底本身，不是你的程式。' },
+            { label: '單階段・node:26-slim', parts: [{ label: 'node:26-slim 基底', mb: M2_SIZE.slim, color: 'm2' }, { label: '正式套件', mb: M2_SIZE.prodDeps, color: 'm3' }, { label: '開發套件（TypeScript 等）', mb: M2_SIZE.devDeps, color: 'm7' }], inside: ['只有跑 Node 需要的系統檔', '全部套件，開發套件佔了套件的九成以上', '原始碼'], note: '換成 slim 是最大的一步：少了約 360 MB。' },
+            { label: '多階段・slim', parts: [{ label: 'node:26-slim 基底', mb: M2_SIZE.slim, color: 'm2' }, { label: '正式套件', mb: M2_SIZE.prodDeps, color: 'm3' }], inside: ['slim 基底', '只有 `hono`、`@hono/node-server`', '原始碼（型別檢查過的）'], note: '開發套件留在 `check` 階段，再少約 34 MB；也少了攻擊面。' },
+            { label: '多階段・alpine', parts: [{ label: 'node:26-alpine 基底', mb: M2_SIZE.alpine, color: 'm2' }, { label: '正式套件', mb: M2_SIZE.prodDeps, color: 'm3' }], inside: ['Alpine 基底（musl libc）', '只有正式套件', '原始碼'], note: '再小約 24 MB；但要確認所有套件在 musl 上能跑。這個專案沒有原生套件，風險低。' },
+          ],
+          caption: '開發套件的 34.3 MB 主要是 TypeScript 7 依作業系統下載的編譯器執行檔（在 Windows 上量得 28 MB，Linux 版大小相近，未實測）。',
+        } },
+        { type: 'heading', id: 'deep', text: '深入：BuildKit 會跳過「沒人需要」的階段' },
+        '現在的預設 builder 是 BuildKit，它會分析階段之間的相依：最後的階段沒有用到的階段，直接不建。這很省時間，但有一個陷阱：如果 `runtime` 只 `COPY --from=deps`、原始碼直接從建置環境 `COPY src ./src`，`check` 階段就沒有人需要，**型別檢查根本不會跑**，建置照樣成功。',
+        { type: 'svg', svg: `<svg viewBox="0 0 560 300" role="img" aria-label="階段的相依：上面的寫法 runtime 從 deps 與 check 都拿檔案，所以三個階段都會建；下面的寫法 runtime 只從 deps 拿，check 階段沒人需要，BuildKit 直接跳過，型別檢查沒有執行">
+          ${m2Marker('m2a5')}
+          <text x="10" y="26" font-size="18" font-weight="900">runtime 從 check 拿 src：三個都建</text>
+          ${m2Box(10, 40, 140, 56, 'm3', 'deps', '', true)}
+          ${m2Box(10, 106, 140, 56, 'm3', 'check', '', true)}
+          ${m2Box(320, 70, 220, 60, 'm2', 'runtime', '', true)}
+          ${m2Line('M150 68 L318 92', 'm2a5')}${m2Line('M150 134 L318 110', 'm2a5')}
+          <text x="10" y="200" font-size="18" font-weight="900">runtime 只從 deps 拿：check 被跳過</text>
+          ${m2Box(10, 214, 140, 56, 'm3', 'deps', '', true)}
+          <rect x="170" y="214" width="130" height="56" class="fill-surface stroke-ink" stroke-width="3" stroke-dasharray="8 6"/>
+          <text x="235" y="249" text-anchor="middle" font-size="18" class="mono">check</text>
+          ${m2Box(320, 214, 220, 56, 'm7', 'runtime', '', true)}
+          ${m2Line('M150 242 H318', 'm2a5')}
+        </svg>`, caption: '虛線框是 BuildKit 不會建的階段。讓最後的階段從檢查階段拿一樣東西，就能把檢查變成必經之路。' },
+        '多階段建置在編譯式語言省最多。官方文件的 Go 範例：在 `golang:1.26` 裡編譯，最後階段 `FROM scratch`（完全空白的基底）只放一個執行檔，image 只比執行檔本身大一點。',
+        { type: 'code', lang: 'dockerfile', title: 'Dockerfile（官方文件的 Go 範例，略為簡化）', code: M2_GO_MULTI },
+        '取捨：最後的 image 越小，裡面能用來除錯的工具就越少，`scratch` 連 shell 都沒有，`docker exec` 進不去。常見做法是正式 image 保持精簡，需要除錯時另外用 `--target` 建一個帶工具的階段。更多縮小與安全的做法見 7-3。',
+      ],
+    },
+    mistakes: [
+      { wrong: '為了縮小 image，在同一個階段先 `RUN npm ci` 再另一行 `RUN rm -rf node_modules/typescript`。', why: '層只會往上疊：下一層刪掉檔案，上一層裡那份檔案還在，image 一點也沒變小。', right: '用多階段建置：工具裝在前面的階段，最後的階段根本不要有它們。' },
+      { wrong: '最後的階段漏了 `COPY --from`，或路徑寫錯。', why: '建置會成功，因為檔案缺少不是建置錯誤；容器啟動時才報 `Cannot find module`。', right: '建完立刻 `docker run` 一次並打健康檢查端點；CI 裡也要跑這一步（6-1）。' },
+      { wrong: '檢查用的階段沒有被最後的階段用到，以為型別檢查有跑。', why: 'BuildKit 會跳過最後的階段不需要的階段，檢查根本沒執行。', right: '讓最後的階段 `COPY --from=check` 拿至少一樣東西，或在 CI 另外用 `--target check` 建置。' },
+    ],
+    practice: [
+      { level: '深入思考', type: 'reveal', q: ['一個 React 前端用 `npm run build` 產生 `dist/` 靜態檔案，正式環境只需要一個網頁伺服器提供這些檔案。請設計多階段 Dockerfile 的階段與每個階段的基底，並說明最後的 image 裡有什麼、沒有什麼。'], answer: ['階段 1 `build`：`FROM node:26-slim AS build` → 複製套件清單 → `npm ci` → 複製原始碼 → `npm run build`，產生 `/app/dist`。這裡有 Node、全部套件、原始碼。', '階段 2：`FROM nginx:alpine`（或其他靜態檔伺服器）→ `COPY --from=build /app/dist /usr/share/nginx/html`。', '最後的 image 只有 nginx 與編譯好的 HTML、JS、CSS；沒有 Node.js、node_modules、原始碼。nginx:alpine 在 Docker Hub 上約 29 MB（壓縮後），比帶著 Node 的 image 小一個數量級，也不會把原始碼外流到正式環境。'] },
+    ],
+    keypoints: [
+      '每個 `FROM` 開始一個階段；最後的 image 只有最後一個階段。',
+      '用 `AS` 命名、`COPY --from` 只拿需要的檔案；在前一層刪檔案不會讓 image 變小。',
+      'BuildKit 會跳過沒人用到的階段：檢查階段要被最後的階段依賴，才保證會跑。',
+    ],
+    sources: ['m2-multistage', 'm2-buildkit', 'm2-node-hub', 'm2-best-practices'],
+  },
+});
+</script>

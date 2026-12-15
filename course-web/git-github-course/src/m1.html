@@ -1,0 +1,376 @@
+<script>
+/* ==========================================================================
+   模組 1：核心模型
+   ========================================================================== */
+defineTerms({
+  '工作區': { en: 'working tree', def: '你在檔案總管、編輯器裡看到並直接修改的那些檔案。改了不代表 Git 已經記下來。', example: '用 VS Code 存檔，改的是工作區。', lesson: '1-1' },
+  '暫存區': { en: 'staging area／index', def: '下一個 commit 的草稿：`git add` 把檔案目前的內容放進來，`git commit` 把整份草稿存成快照。', example: '`git add README.md` 之後，`git status -s` 第一欄出現 `M`。', lesson: '1-1' },
+  '快照': { en: 'snapshot', def: '某一刻所有被追蹤檔案的完整內容。每個 commit 存的是快照，不是「和上一版的差異」。', example: '回到任何 commit，都能直接拿到當時的整個專案。', lesson: '1-2' },
+  '雜湊': { en: 'hash', def: '把內容丟進固定公式算出的一串編號；內容相同，編號一定相同，改一個字整串就不同。Git 用它當每個 commit、每份檔案內容的名字。', example: '`06f25f6`（完整是 40 個十六進位字元）。', lesson: '1-2' },
+  'diff': { en: 'diff', def: '兩個版本之間逐行的差異：`-` 是被拿掉的行，`+` 是新加的行。Git 不存 diff，需要時才從兩份快照算出來。', example: '`git diff` 列出還沒 add 的修改。', lesson: '1-3' },
+});
+
+defineSources({
+  'm1-book-record': { title: 'Pro Git 2.2：Recording Changes to the Repository', url: 'https://git-scm.com/book/en/v2/Git-Basics-Recording-Changes-to-the-Repository' },
+  'm1-restore': { title: 'Git 文件：git-restore（--staged、--source）', url: 'https://git-scm.com/docs/git-restore' },
+  'm1-status': { title: 'Git 文件：git-status（Short Format 的 XY 兩欄）', url: 'https://git-scm.com/docs/git-status' },
+  'm1-book-objects': { title: 'Pro Git 10.2：Git Objects（blob、tree、commit 與 SHA-1）', url: 'https://git-scm.com/book/en/v2/Git-Internals-Git-Objects' },
+  'm1-hash-object': { title: 'Git 文件：git-hash-object', url: 'https://git-scm.com/docs/git-hash-object' },
+  'm1-hash-transition': { title: 'Git 文件：hash-function-transition（SHA-1 → SHA-256）', url: 'https://git-scm.com/docs/hash-function-transition' },
+  'm1-init': { title: 'Git 文件：git-init（--object-format，sha1 為預設）', url: 'https://git-scm.com/docs/git-init' },
+  'm1-commit-amend': { title: 'Git 文件：git-commit（--amend）', url: 'https://git-scm.com/docs/git-commit' },
+  'm1-log': { title: 'Git 文件：git-log', url: 'https://git-scm.com/docs/git-log' },
+  'm1-diff': { title: 'Git 文件：git-diff（--staged、--word-diff、--word-diff-regex）', url: 'https://git-scm.com/docs/git-diff' },
+  'm1-show': { title: 'Git 文件：git-show', url: 'https://git-scm.com/docs/git-show' },
+});
+
+/* 圖用的小工具：方框、箭頭 */
+function m1Box(x, y, w, h, color, lines, opt = {}) {
+  const look = color ? `style="fill:var(--${color})" class="stroke-ink"` : 'class="fill-surface stroke-ink"';
+  const ink = color ? 'on-color' : '';
+  const size = opt.size || 22;
+  const gap = size + 8;
+  const top = y + h / 2 - ((lines.length - 1) * gap) / 2 + size * 0.35;
+  return `<rect x="${x}" y="${y}" width="${w}" height="${h}" ${look} stroke-width="3"/>`
+    + lines.map((t, i) => `<text x="${x + w / 2}" y="${top + i * gap}" text-anchor="middle" font-size="${size}"${i === 0 ? ' font-weight="900"' : ''} class="${ink}${opt.mono ? ' mono' : ''}">${t}</text>`).join('');
+}
+function m1Marker(id) {
+  return `<defs><marker id="${id}" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" class="fill-ink"/></marker></defs>`;
+}
+function m1Line(d, id) { return `<path d="${d}" class="stroke-ink" stroke-width="3" fill="none" marker-end="url(#${id})"/>`; }
+
+/* 1-1 三個區域的逐步狀態：每一步都在暫存目錄用真的 git 跑過，status 是實際輸出 */
+const M1_ZONE_STEPS = [
+  { cmd: '（上一個 commit 之後，三區一致）', wd: { 'README.md': 'v1' }, idx: { 'README.md': 'v1' }, repo: { 'README.md': 'v1' }, status: '', note: '三個區域都是 v1：沒有任何待處理的修改。' },
+  { cmd: '（在編輯器把 README.md 改成 v2 並存檔）', wd: { 'README.md': 'v2' }, idx: { 'README.md': 'v1' }, repo: { 'README.md': 'v1' }, status: ' M README.md', note: '只有工作區變了。`M` 在**第二欄**：工作區和暫存區不同。' },
+  { cmd: 'git add README.md', wd: { 'README.md': 'v2' }, idx: { 'README.md': 'v2' }, repo: { 'README.md': 'v1' }, status: 'M  README.md', note: 'v2 從工作區複製到暫存區。`M` 移到**第一欄**：暫存區和最新 commit 不同。' },
+  { cmd: 'git commit -m "改 README"', wd: { 'README.md': 'v2' }, idx: { 'README.md': 'v2' }, repo: { 'README.md': 'v2' }, status: '', note: '暫存區整份存成新的 commit。三區又一致了。' },
+  { cmd: '（改 README.md 成 v3，另外新增 notes.txt）', wd: { 'README.md': 'v3', 'notes.txt': 'n1' }, idx: { 'README.md': 'v2' }, repo: { 'README.md': 'v2' }, status: ' M README.md\n?? notes.txt', note: '新檔案只在工作區，Git 還沒追蹤它，顯示 `??`。' },
+  { cmd: 'git add notes.txt', wd: { 'README.md': 'v3', 'notes.txt': 'n1' }, idx: { 'README.md': 'v2', 'notes.txt': 'n1' }, repo: { 'README.md': 'v2' }, status: ' M README.md\nA  notes.txt', note: '只 add 了 notes.txt。README 的 v3 還留在工作區，不會進下一個 commit。' },
+  { cmd: 'git restore README.md', wd: { 'README.md': 'v2', 'notes.txt': 'n1' }, idx: { 'README.md': 'v2', 'notes.txt': 'n1' }, repo: { 'README.md': 'v2' }, status: 'A  notes.txt', note: '反悔 v3：用**暫存區**的版本蓋掉工作區。v3 沒有存過，**救不回來**。' },
+  { cmd: 'git restore --staged notes.txt', wd: { 'README.md': 'v2', 'notes.txt': 'n1' }, idx: { 'README.md': 'v2' }, repo: { 'README.md': 'v2' }, status: '?? notes.txt', note: '把 notes.txt 拿出暫存區，用最新 commit 的狀態蓋回去（commit 裡沒有它，所以就消失）。工作區的檔案還在。' },
+  { cmd: 'git add . && git commit -m "加筆記"', wd: { 'README.md': 'v2', 'notes.txt': 'n1' }, idx: { 'README.md': 'v2', 'notes.txt': 'n1' }, repo: { 'README.md': 'v2', 'notes.txt': 'n1' }, status: '', note: '一次 add 全部再 commit：notes.txt 一路從工作區走到儲存庫。' },
+];
+
+/* 1-2 commit 圖：一路 commit，再用 --amend 換掉最後一個 */
+const M1_GRAPH_STEPS = [
+  { cmd: 'git commit -m "建立 README"', commits: [{ id: 'a1', parents: [] }], refs: { main: 'a1' }, head: 'main', note: '第一個 commit 沒有父 commit。' },
+  { cmd: 'git commit -m "加第二行"', commits: [{ id: 'a1', parents: [] }, { id: 'b2', parents: ['a1'] }], refs: { main: 'b2' }, head: 'main', note: 'b2 記下「我的上一個是 a1」；main 這張標籤移到 b2。' },
+  { cmd: 'git commit -m "加第三行"', commits: [{ id: 'a1', parents: [] }, { id: 'b2', parents: ['a1'] }, { id: 'c3', parents: ['b2'] }], refs: { main: 'c3' }, head: 'main', note: '每次 commit 都是：建立新點、指向舊點、標籤往前移。' },
+  { cmd: 'git commit --amend -m "加第三行（修正錯字）"', commits: [{ id: 'a1', parents: [] }, { id: 'b2', parents: ['a1'] }, { id: 'c3', parents: ['b2'] }, { id: 'c4', parents: ['b2'], lane: 1 }], refs: { main: 'c4' }, head: 'main', note: '--amend 不是修改 c3，而是做一個新的 c4（父 commit 一樣是 b2），把 main 移過去。c3 還在，只是沒有標籤指著它（4-2 教怎麼找回）。' },
+  { cmd: 'git commit -m "加第四行"', commits: [{ id: 'a1', parents: [] }, { id: 'b2', parents: ['a1'] }, { id: 'c3', parents: ['b2'] }, { id: 'c4', parents: ['b2'], lane: 1 }, { id: 'd5', parents: ['c4'], lane: 1 }], refs: { main: 'd5' }, head: 'main', note: '新的 commit 接在 c4 後面。`git log` 從 main 往回走：d5 → c4 → b2 → a1，看不到 c3。' },
+];
+
+/* 1-3 三個版本的購物清單與三種 diff 的實際輸出 */
+const M1_DIFF_OUT = {
+  wd_idx: 'diff --git a/list.txt b/list.txt\nindex d33427a..a76491c 100644\n--- a/list.txt\n+++ b/list.txt\n@@ -1,3 +1,3 @@\n-牛奶\n+豆漿\n 雞蛋\n 麵包',
+  idx_repo: 'diff --git a/list.txt b/list.txt\nindex 8f6c5f1..d33427a 100644\n--- a/list.txt\n+++ b/list.txt\n@@ -1,2 +1,3 @@\n 牛奶\n 雞蛋\n+麵包',
+  wd_repo: 'diff --git a/list.txt b/list.txt\nindex 8f6c5f1..a76491c 100644\n--- a/list.txt\n+++ b/list.txt\n@@ -1,2 +1,3 @@\n-牛奶\n+豆漿\n 雞蛋\n+麵包',
+};
+
+defineLessons({
+  '1-1': {
+    goals: [
+      '說出工作區、暫存區、儲存庫各放的是什麼',
+      '看懂 `git status -s` 兩欄代碼，判斷修改停在哪一區',
+      '用 `git restore` 與 `git restore --staged` 往回走，知道哪一個會丟資料',
+    ],
+    analogy: {
+      text: ['想像你在整理要寄給客戶的資料：桌上散著正在改的稿子（[[工作區]]），旁邊有一個「這次要寄」的資料夾（[[暫存區]]），寄出去的會在檔案櫃留一份副本（儲存庫）。', '改稿子不影響資料夾；把稿子影印一份放進資料夾才算決定要寄；寄出時整個資料夾一起封存。'],
+      limit: ['真的資料夾放進去就少一份；`git add` 是複製，工作區的檔案不會離開。另外，暫存區平常就裝著上一次 commit 的全部檔案，不是空的。'],
+    },
+    model: {
+      svg: `<svg viewBox="0 0 660 340" role="img" aria-label="三個區域由左到右是工作區、暫存區、儲存庫。git add 把工作區複製到暫存區，git commit 把暫存區存進儲存庫。往回的方向：git restore 用暫存區蓋回工作區，git restore --staged 用儲存庫蓋回暫存區">
+        ${m1Marker('m1a1')}
+        ${m1Box(10, 90, 160, 100, 'm2', ['工作區', '正在改的檔案'])}
+        ${m1Box(250, 90, 160, 100, 'm4', ['暫存區', '下一版的草稿'])}
+        ${m1Box(490, 90, 160, 100, 'm6', ['儲存庫', '已存的快照'])}
+        ${m1Line('M170 120 H246', 'm1a1')}${m1Line('M410 120 H486', 'm1a1')}
+        <text x="208" y="76" text-anchor="middle" font-size="22" class="mono">git add</text>
+        <text x="448" y="76" text-anchor="middle" font-size="22" class="mono">git commit</text>
+        ${m1Line('M300 190 V230 H90 V194', 'm1a1')}
+        <text x="195" y="262" text-anchor="middle" font-size="22" class="mono">git restore</text>
+        ${m1Line('M570 190 V290 H370 V194', 'm1a1')}
+        <text x="470" y="324" text-anchor="middle" font-size="22" class="mono">git restore --staged</text>
+      </svg>`,
+      caption: '往右是存檔，往左是反悔。`git restore` 會蓋掉工作區裡還沒存的修改。',
+    },
+    define: [
+      { term: '工作區', en: 'working tree', def: '你直接看到、直接修改的檔案。', example: '在編輯器按存檔。' },
+      { term: '暫存區', en: 'staging area／index', def: '下一個 commit 的草稿，`git add` 放進來，`git commit` 整份存走。', example: '`git add README.md`' },
+    ],
+    examples: {
+      blocks: [
+        '為什麼要多一個暫存區？因為一次工作常會順手改好幾件事。暫存區讓你挑出「同一件事」的檔案先存一個 commit，剩下的下一個 commit 再存，歷史才會一件事一筆。',
+        '職場的例子：你在修報表程式的 bug，順手把 README 的錯字也改了。用暫存區把兩件事分成兩個 commit，之後主管只想撤銷其中一件，就不會牽動另一件（4-1 的 revert）。',
+        '下面的動畫用一個真實的流程，看檔案的版本怎麼在三區之間移動。框起來的是這一步有變化的檔案，飛行方向就是複製的方向；下方是同一時刻 `git status -s` 的實際輸出。',
+        { type: 'widget', name: 'm1zones', props: { title: '改檔、add、commit、再反悔', steps: M1_ZONE_STEPS } },
+        '把動畫裡的流程濃縮成每天的節奏，每次 commit 前照這個順序走一遍：',
+        { type: 'list', items: [
+          '`git status -s`：看哪些檔案停在哪一區。',
+          '`git diff`：讀一遍還沒 add 的修改，確認都是要的。',
+          '`git add 檔名`：只放同一件事的檔案。',
+          '`git diff --staged`：確認即將存進去的內容（1-3）。',
+          '`git commit -m "一句話說明"`。',
+        ] },
+        { type: 'heading', id: 'xy', text: '讀懂 git status -s 的兩欄' },
+        { type: 'svg', svg: `<svg viewBox="0 0 640 240" role="img" aria-label="git status -s 每行開頭有兩個字元：第一欄比較暫存區與最新 commit，第二欄比較工作區與暫存區，後面接檔名">
+          <rect x="230" y="30" width="80" height="80" style="fill:var(--m4)" class="stroke-ink" stroke-width="3"/>
+          <text x="270" y="82" text-anchor="middle" font-size="34" font-weight="900" class="on-color mono">X</text>
+          <rect x="330" y="30" width="80" height="80" style="fill:var(--m2)" class="stroke-ink" stroke-width="3"/>
+          <text x="370" y="82" text-anchor="middle" font-size="34" font-weight="900" class="on-color mono">Y</text>
+          <text x="430" y="80" font-size="22" class="mono">README.md</text>
+          <path d="M270 110 V146" class="stroke-ink" stroke-width="3" data-free-ends="指向下方說明文字"/>
+          <text x="20" y="172" font-size="22">第 1 欄：暫存區 vs 最新 commit</text>
+          <path d="M370 110 V194" class="stroke-ink" stroke-width="3" data-free-ends="指向下方說明文字"/>
+          <text x="20" y="222" font-size="22">第 2 欄：工作區 vs 暫存區</text>
+        </svg>`, caption: '第一欄有字母＝已 add、等著 commit；第二欄有字母＝改了還沒 add。' },
+        { type: 'table', caption: '常見的組合', head: ['顯示', '意思', '下一步'], rows: [
+          ['`??`', '新檔案，Git 還沒追蹤', '`git add` 開始追蹤，或寫進 `.gitignore`'],
+          ['` M`', '改了，還沒 add', '`git add` 或 `git restore` 反悔'],
+          ['`M `', '已 add，等 commit', '`git commit`，或 `git restore --staged` 拿出來'],
+          ['`MM`', 'add 之後又改了一次', '再 `git add` 一次，否則 commit 只會存 add 當時的版本'],
+          ['`A `', '新檔案已 add', '`git commit`'],
+          ['` D`', '檔案被刪了，還沒 add', '`git add`（記下刪除）或 `git restore`（拿回來）'],
+        ] },
+        { type: 'table', caption: '往回走的指令，各動到哪一區', head: ['想做的事', '指令', '動到哪裡', '會不會丟資料'], rows: [
+          ['取消 add，修改留著', '`git restore --staged 檔名`', '暫存區', '不會'],
+          ['放棄工作區的修改', '`git restore 檔名`', '工作區', '**會**，沒 add 過的內容消失'],
+          ['拿回某個舊版本的檔案', '`git restore --source=HEAD~2 檔名`', '工作區', '會蓋掉目前工作區的內容'],
+          ['停止追蹤，但檔案留在電腦上', '`git rm --cached 檔名`', '暫存區', '不會；下次 commit 記成刪除'],
+        ] },
+        '最後一列常用在「不小心把設定檔 commit 進去」：執行之後狀態會同時出現 `D  config.local` 和 `?? config.local`，再把它寫進 `.gitignore`（7-1）。已經進歷史的內容仍查得到，含密碼的情況要看 8-1。',
+        { type: 'code', lang: 'bash', title: '只把同一件事的檔案放進一個 commit', code: '# 同時改了 README.md（文件）和 app.js（修 bug）\ngit add app.js\ngit commit -m "修正登入按鈕沒反應"\n\ngit add README.md\ngit commit -m "補上安裝說明"' },
+        { type: 'heading', id: 'deep', text: '深入：暫存區其實是一個檔案' },
+        '暫存區存在 `.git/index` 這個檔案裡，所以英文也叫 index。它記錄的是「每個被追蹤的檔案，下一個 commit 要用哪一份內容」，平常裝著上一個 commit 的全部檔案，不是只有你 add 的那幾個。',
+        '想親眼看暫存區裝了什麼，用 `git ls-files -s`：每一行是權限、內容的雜湊（1-2）、檔名。動畫最後一步之後，在真的儲存庫裡跑出來是這樣，兩個檔案都在，代表暫存區記著整份專案，而不是只記這次 add 的那個。',
+        { type: 'code', lang: 'text', title: '實際輸出：git ls-files -s', code: '100644 29ef827e8a45b1039d908884aae4490157bcb2b4 0\tREADME.md\n100644 3eac62ec484a0c75051647a9b46e74cc30e292bc 0\tnotes.txt' },
+        '這解釋了 `MM`：add 是把那一刻的內容複製進 index，之後再改工作區，index 裡仍是舊的那份。`git commit -a` 會自動 add 所有「已追蹤」的修改再 commit，方便但會跳過挑選這一步，而且不會加入 `??` 的新檔案。',
+        '暫存區還能只放一個檔案的一部分：`git add -p` 會一段一段問你要不要加入，適合同一個檔案裡混了兩件事的時候。',
+        '`git restore` 是 Git 2.23（2019 年）加入的指令，專門負責「把檔案還原」；之前同一件事要用 `git checkout -- 檔名`，網路上舊文章仍常見。兩者效果相同，新寫法比較不會和切換分支搞混。',
+      ],
+    },
+    mistakes: [
+      { wrong: '`git add` 之後繼續改同一個檔案，直接 commit。', why: 'commit 存的是暫存區裡 add 當時的版本，後來的修改不在裡面（`MM`）。', right: 'commit 前看 `git status -s`，第二欄有字母就再 add 一次。' },
+      { wrong: '想「取消 add」卻打成 `git restore 檔名`。', why: '少了 `--staged`，Git 會用暫存區蓋掉工作區，還沒存的修改直接消失。', right: '取消 add 用 `git restore --staged 檔名`；不確定時先 `git diff` 看會失去什麼。' },
+      { wrong: '以為暫存區一開始是空的，所以 commit 只會包含這次 add 的檔案。', why: '暫存區裝著所有被追蹤的檔案；commit 存的是整份專案的快照。', right: '把 commit 想成「暫存區此刻的完整樣子」，不是「這次 add 的清單」。' },
+    ],
+    practice: [
+      { level: '深入思考', type: 'reveal', q: ['`git status -s` 顯示 `MM app.js`。你想保留目前 add 進去的版本去 commit，但工作區裡後來的修改也不想丟，只是想留到下一個 commit。照順序要下哪些指令？每一步之後狀態是什麼？'], answer: ['第一步：直接 `git commit -m "..."`。commit 存的是暫存區那份，所以已 add 的版本進歷史；工作區的後續修改不受影響。', '之後 `git status -s` 會變成 ` M app.js`：第一欄清空（暫存區＝最新 commit），第二欄的 M 還在（工作區有新修改）。', '第二步：等那些修改完成，再 `git add app.js` 與 `git commit`。', '常見的錯誤想法：以為要先 `git restore` 或 `git stash` 才能 commit。其實暫存區本來就是為了「只存一部分」設計的，不需要動工作區。'] },
+      { level: '深入思考', type: 'reveal', q: ['你改了 `report.py` 一整個下午還沒 add，現在想「先看一下早上的版本長什麼樣」，但又不想失去下午的修改。有人建議 `git restore --source=HEAD report.py`。這樣做會發生什麼？請提出一個不會丟資料的做法。'], answer: ['會發生的事：`--source=HEAD` 用最新 commit 的版本蓋掉工作區，下午沒 add 過的修改直接消失，Git 也沒有存過它，找不回來。', '安全做法一：不動工作區，直接看舊版內容：`git show HEAD:report.py`，輸出到終端機或另存成別的檔名（`git show HEAD:report.py > report.morning.py`）。', '安全做法二：先 `git add report.py` 或 commit 一個暫時的版本，讓下午的修改有存檔點，再去還原；或用 stash 暫時收起來（4-3）。', '原則：任何會「蓋掉工作區」的指令（restore、checkout 檔案）之前，先確認工作區沒有你要的未存內容。'] },
+    ],
+    keypoints: [
+      '工作區是你在改的檔案，暫存區是下一個 commit 的草稿，儲存庫存著所有快照。',
+      '`git status -s` 第一欄看暫存區、第二欄看工作區；`??` 是還沒追蹤的新檔案。',
+      '`git restore --staged` 只是取消 add；`git restore` 會蓋掉沒存的修改，救不回來。',
+    ],
+    sources: ['m1-book-record', 'm1-status', 'm1-restore'],
+  },
+
+  '1-2': {
+    goals: [
+      '說出 commit 裡存了什麼：快照、作者、時間、說明、父 commit',
+      '解釋雜湊為什麼能當 commit 的名字，以及改一個字為什麼整串都變',
+      '把 commit 歷史想成一張「每個點指向上一個點」的圖',
+    ],
+    analogy: {
+      text: ['每個 commit 像一張拍立得：拍下那一刻整個專案的樣子，背面寫上日期、拍照的人、一句說明，還有「上一張是哪一張」。照片一拍好就不能再改，要改只能重拍一張新的。'],
+      limit: ['拍立得每張都是完整的一份；Git 的[[快照]]裡沒改過的檔案會直接指向舊的那份內容，不會重複存（0-1 的拉桿）。'],
+    },
+    model: {
+      svg: `<svg viewBox="0 0 640 270" role="img" aria-label="三個 commit 由左到右 a1、b2、c3，箭頭從新的指回舊的：c3 指向 b2，b2 指向 a1；main 標籤指著最新的 c3，HEAD 指著 main">
+        ${m1Marker('m1a2')}
+        ${[[100, 'a1', '快照 1'], [300, 'b2', '快照 2'], [500, 'c3', '快照 3']].map(([x, id, label]) => `<circle cx="${x}" cy="170" r="34" style="fill:var(--m2)" class="stroke-ink" stroke-width="4"/><text x="${x}" y="178" text-anchor="middle" font-size="22" font-weight="900" class="on-color mono">${id}</text><text x="${x}" y="244" text-anchor="middle" font-size="22">${label}</text>`).join('')}
+        ${m1Line('M466 170 H338', 'm1a2')}${m1Line('M266 170 H138', 'm1a2')}
+        ${m1Box(450, 50, 100, 44, 'm0', ['main'], { mono: true })}
+        ${m1Line('M500 94 V132', 'm1a2')}
+        ${m1Box(290, 50, 110, 44, '', ['HEAD'], { mono: true })}
+        ${m1Line('M400 72 H446', 'm1a2')}
+      </svg>`,
+      caption: '箭頭從新指向舊：每個 commit 只記得自己的上一個。main 是一張會往前移的標籤（2-1）。',
+    },
+    define: [
+      { term: '快照', en: 'snapshot', def: '某一刻所有被追蹤檔案的完整內容。', example: '任何一個 commit 都能還原出整個專案。' },
+      { term: '雜湊', en: 'hash', def: '由內容算出的固定長度編號；內容一樣編號就一樣，差一個字就完全不同。', example: '`06f25f6`' },
+    ],
+    examples: {
+      blocks: [
+        '一個 commit 到底長什麼樣？用 `git cat-file -p` 可以直接看。下面是 0-3 那個筆記儲存庫第二個 commit 的實際內容。',
+        { type: 'code', lang: 'text', title: 'git cat-file -p HEAD', code: 'tree 937cd71f80b30b91aa082ee11611a9e0da37d2a6\nparent ebaa654b841f75db3c44d787115518e89f0efa2a\nauthor Mei <mei@example.com> 1796380939 +0800\ncommitter Mei <mei@example.com> 1796380939 +0800\n\n加第二行' },
+        { type: 'table', caption: 'commit 裡的每一行', head: ['欄位', '意思'], rows: [
+          ['`tree`', '這一刻整個資料夾的清單（快照）'],
+          ['`parent`', '上一個 commit；第一個 commit 沒有，合併的 commit 有兩個（2-2）'],
+          ['`author`', '寫這份修改的人與時間（秒數＋時區）'],
+          ['`committer`', '把它存成 commit 的人與時間；平常和 author 相同，rebase、套用別人的修改時會不同'],
+          ['空一行之後', 'commit 訊息'],
+        ] },
+        { type: 'svg', svg: `<svg viewBox="0 0 660 360" role="img" aria-label="commit 06f25f6 裡有 tree、parent、author 與訊息；tree 937cd71 列出 README.md 對應到 blob 23913ac；blob 存的是檔案內容；parent 指向上一個 commit ebaa654">
+          ${m1Marker('m1a3')}
+          <rect x="10" y="20" width="300" height="190" style="fill:var(--m6)" class="stroke-ink" stroke-width="3"/>
+          <text x="26" y="56" font-size="22" font-weight="900" class="on-color mono">commit 06f25f6</text>
+          <text x="26" y="92" font-size="22" class="on-color mono">tree 937cd71</text>
+          <text x="26" y="126" font-size="22" class="on-color mono">parent ebaa654</text>
+          <text x="26" y="160" font-size="22" class="on-color mono">author Mei</text>
+          <text x="26" y="194" font-size="22" class="on-color">加第二行</text>
+          <rect x="380" y="20" width="270" height="110" style="fill:var(--m4)" class="stroke-ink" stroke-width="3"/>
+          <text x="396" y="56" font-size="22" font-weight="900" class="on-color mono">tree 937cd71</text>
+          <text x="396" y="100" font-size="22" class="on-color mono">README.md 23913ac</text>
+          <rect x="380" y="200" width="270" height="130" style="fill:var(--m2)" class="stroke-ink" stroke-width="3"/>
+          <text x="396" y="236" font-size="22" font-weight="900" class="on-color mono">blob 23913ac</text>
+          <text x="396" y="272" font-size="22" class="on-color"># 我的筆記</text>
+          <text x="396" y="306" font-size="22" class="on-color">第二行</text>
+          ${m1Line('M310 86 H376', 'm1a3')}
+          ${m1Line('M515 130 V196', 'm1a3')}
+          ${m1Line('M100 210 V270', 'm1a3')}
+          ${m1Box(10, 274, 300, 56, '', ['上一個 commit ebaa654'])}
+        </svg>`, caption: 'commit 指向 tree（資料夾清單），tree 指向 blob（檔案內容）；parent 串起歷史。' },
+        { type: 'code', lang: 'text', title: '往下一層：tree 與 blob 的實際內容', code: '$ git ls-tree HEAD\n100644 blob 23913aced26cf0a17240d4b2cbef5b004dd1be16\tREADME.md\n$ git cat-file -p 23913ac\n# 我的筆記\n第二行' },
+        '每個方框的名字都是用內容算出來的[[雜湊]]。檔案內容決定 blob 的雜湊，blob 的雜湊寫在 tree 裡，tree 的雜湊又寫在 commit 裡。所以只要任何一個檔案差一個字，往上每一層的雜湊都會跟著變。',
+        { type: 'widget', name: 'm1hash', props: { text: 'hello', newline: true } },
+        '平常看到的 7 碼是短雜湊，只要在這個儲存庫裡不重複，Git 就認得。物件多的大型專案，Git 會自動把預設顯示的長度加長（`core.abbrev` 預設 auto）。',
+        { type: 'table', caption: '有了快照之後，「回到過去」有好幾種方式', head: ['想做的事', '指令', '詳細在哪'], rows: [
+          ['只看某個舊版本的檔案內容', '`git show 06f25f6:README.md`', '本課'],
+          ['把某個檔案拿回舊版本', '`git restore --source=06f25f6 README.md`', '1-1'],
+          ['整個專案暫時回到舊版本看看', '`git switch --detach 06f25f6`', '模組 4'],
+          ['新增一個 commit 抵銷舊的修改', '`git revert 06f25f6`', '4-1'],
+        ] },
+        '這些方式都靠同一件事：每個 commit 都是完整快照，所以用雜湊指名，就能拿到那一刻的任何檔案。',
+        { type: 'heading', id: 'graph', text: 'commit 串成一張圖' },
+        '每個 commit 記著父 commit 的雜湊，於是歷史自然串成一張圖。按播放，看 commit 怎麼長出來，以及 `--amend` 為什麼其實是「換一個新的」。',
+        '圖裡的方向值得記住：箭頭從新的指向舊的。新 commit 知道自己的上一個是誰，舊 commit 卻不知道後來接了誰；所以 Git 總是從某張標籤出發，沿著 parent 往回走來列出歷史。',
+        { type: 'widget', name: 'gitgraph', props: { title: '連續 commit，再 amend 一次', steps: M1_GRAPH_STEPS } },
+        { type: 'code', lang: 'text', title: '在暫存目錄實際跑 amend 後的 git reflog', code: '67b8d12 HEAD@{0}: commit (amend): 改購物清單\n4172369 HEAD@{1}: commit: 改清單\ncfec1a1 HEAD@{2}: commit (initial): 購物清單' },
+        'amend 前後的雜湊不同（`4172369` → `67b8d12`），證明 Git 做了一個新的 commit。舊的那個仍記在 reflog 裡，4-2 會用它把「不見」的 commit 找回來。',
+        { type: 'heading', id: 'deep', text: '深入：為什麼 commit 不能改，以及 SHA-1 的現況' },
+        'commit 的雜湊是由「tree＋parent＋作者＋時間＋訊息」算出來的，改任何一項都會得到不同的雜湊，也就是不同的 commit。這個性質讓 Git 能確認歷史沒被偷偷改過：只要最新 commit 的雜湊一樣，它之前的整條歷史就一定一樣。',
+        '代價是：已經分享出去的 commit 不該再「改」。amend、rebase（2-4）都會產生新雜湊，別人手上的舊 commit 就和你的對不上。規則是：只改還沒 push 的 commit。',
+        'Git 預設用 SHA-1 算雜湊（40 個十六進位字元）；截至 Git 2.56 的文件，`git init --object-format` 可選 `sha256`，但預設仍是 `sha1`。SHA-1 在密碼學上已有碰撞攻擊，Git 加了偵測碰撞的版本並規劃逐步轉移到 SHA-256，日常使用不需要改設定。',
+      ],
+    },
+    mistakes: [
+      { wrong: '以為 commit 只存「這次改了什麼」，回到舊版要把差異一路倒推回去。', why: '每個 commit 都指向完整的快照，回到任何一點都是直接拿出那一份。', right: '把 commit 想成整個專案的照片；差異（diff）是需要時才算出來的（1-3）。' },
+      { wrong: '已經 push 的 commit 再用 `--amend` 修正訊息。', why: 'amend 產生新的雜湊，遠端和同事手上的是舊 commit，之後會分岔或要強制推送。', right: '只 amend 還沒 push 的 commit；已分享的錯誤用新 commit 修正，或用 revert（4-1）。' },
+      { wrong: '和別人溝通時只說「我最新那個 commit」。', why: '每個人的最新 commit 可能不同；只有雜湊能精確指出是哪一個。', right: '貼短雜湊（`git log --oneline` 的前 7 碼），對方用 `git show 06f25f6` 就能看到同一個。' },
+    ],
+    practice: [
+      { level: '深入思考', type: 'reveal', q: ['兩位同事在不同電腦上，各自對完全相同的檔案內容做了 `git add`。他們得到的 blob 雜湊會一樣嗎？如果接著各自 commit，commit 的雜湊會一樣嗎？為什麼？'], answer: ['blob 雜湊會一樣：blob 只由「blob＋長度＋內容」算出，不含檔名、時間或作者，相同內容在任何電腦都得到相同雜湊（可以用本課的雜湊元件驗證）。', 'tree 也會一樣，只要資料夾裡的檔名、權限和每個 blob 都相同。', 'commit 幾乎一定不一樣：commit 內容包含作者、email 與精確到秒的時間，以及 parent。兩人名字或時間只要差一點，雜湊就完全不同。', '推論：Git 用雜湊當名字，是「內容定址」；同樣的內容自動共用，不同的歷史自動分開。'] },
+      { level: '深入思考', type: 'reveal', q: ['有人說：「只要把某個舊 commit 裡的一個錯字改掉，再把雜湊改回原本的值，別人就發現不了。」用本課的結構說明為什麼做不到，以及「改掉舊 commit」實際上會牽動哪些 commit。'], answer: ['改錯字 → 那個檔案的 blob 內容不同 → blob 雜湊不同 → 寫著這個 blob 的 tree 內容不同 → tree 雜湊不同 → commit 內容（tree 那一行）不同 → commit 雜湊不同。雜湊是算出來的，不能自己指定。', '牽動範圍：這個舊 commit 之後的每一個 commit 都在 parent 欄寫著前一個的雜湊，所以全部都要重建，雜湊全部改變。', '結果：只要有人手上還有原本最新 commit 的雜湊，一比對就知道歷史被改過。這就是 rebase（2-4）會讓之後的 commit 全部換新雜湊的原因。'] },
+    ],
+    keypoints: [
+      '每個 commit 存一份完整快照，加上作者、時間、說明與父 commit 的雜湊。',
+      '雜湊由內容算出：內容一樣就一樣，差一個字整串都變，所以 commit 不能改，只能換新的。',
+      '父 commit 的連結讓歷史成為一張圖；分支名稱只是指向某個點的標籤。',
+    ],
+    sources: ['m1-book-objects', 'm1-hash-object', 'm1-commit-amend', 'm1-init', 'm1-hash-transition'],
+  },
+
+  '1-3': {
+    goals: [
+      '用 `git log` 的常用選項找出想看的 commit',
+      '分清楚 `git diff`、`git diff --staged`、`git diff HEAD` 各比哪兩區',
+      '看懂 diff 的輸出，包括 `@@` 那一行在說什麼',
+    ],
+    analogy: {
+      text: ['`git log` 像相簿的目錄：一行一張照片的日期與標題。`git show` 是打開某一張照片看細節。[[diff]] 則像「大家來找碴」：把兩張圖並排，圈出不一樣的地方。'],
+      limit: ['找碴遊戲的兩張圖是固定的；Git 的 diff 可以任選兩個點比，工作區、暫存區、任何一個 commit 都能拿來比。'],
+    },
+    model: {
+      svg: `<svg viewBox="0 0 660 340" role="img" aria-label="三種 diff：git diff 比工作區和暫存區；git diff --staged 比暫存區和最新 commit；git diff HEAD 比工作區和最新 commit">
+        ${m1Box(10, 130, 160, 90, 'm2', ['工作區'])}
+        ${m1Box(250, 130, 160, 90, 'm4', ['暫存區'])}
+        ${m1Box(490, 130, 160, 90, 'm6', ['最新 commit'])}
+        <path d="M90 130 C 90 96, 300 96, 300 130" fill="none" class="stroke-ink" stroke-width="3"/>
+        <text x="195" y="84" text-anchor="middle" font-size="22" class="mono">git diff</text>
+        <path d="M360 130 C 360 96, 570 96, 570 130" fill="none" class="stroke-ink" stroke-width="3"/>
+        <text x="465" y="84" text-anchor="middle" font-size="22" class="mono">git diff --staged</text>
+        <path d="M90 220 C 90 290, 570 290, 570 220" fill="none" class="stroke-ink" stroke-width="3"/>
+        <text x="330" y="326" text-anchor="middle" font-size="22" class="mono">git diff HEAD</text>
+      </svg>`,
+      caption: '`git diff`：還沒 add 的修改。`--staged`：下一個 commit 會存什麼。`HEAD`：兩者加起來。',
+    },
+    define: [
+      { term: 'diff', en: 'diff', def: '兩個版本逐行的差異，`-` 是拿掉的行，`+` 是加上的行。', example: '`git diff`' },
+    ],
+    examples: {
+      blocks: [
+        '先看歷史。下面是一個三個 commit 的購物清單儲存庫，所有輸出都是實際跑出來的。`git log` 的畫面很長時會進入分頁模式，按 {kbd:q} 離開。',
+        { type: 'widget', name: 'term', props: { shell: 'zsh', title: '查歷史', cwd: '~/shopping', steps: [
+          { cmd: 'git log --oneline', out: '1ac4cf1 (HEAD -> main) 牛奶改成豆漿\n0ece2e6 加麵包與週末計畫\n1f89dd0 建立購物清單', note: '一行一個 commit，最新的在最上面。' },
+          { cmd: 'git log --oneline --stat', out: '1ac4cf1 (HEAD -> main) 牛奶改成豆漿\n list.txt | 2 +-\n 1 file changed, 1 insertion(+), 1 deletion(-)\n0ece2e6 加麵包與週末計畫\n list.txt | 1 +\n plan.txt | 1 +\n 2 files changed, 2 insertions(+)\n1f89dd0 建立購物清單\n list.txt | 2 ++\n 1 file changed, 2 insertions(+)', note: '`--stat`：每個 commit 改了哪些檔案、各幾行。' },
+          { cmd: 'git log --oneline -- plan.txt', out: '0ece2e6 加麵包與週末計畫', note: '`-- 檔名`：只列出動過這個檔案的 commit。' },
+          { cmd: 'git log --oneline -S 麵包', out: '0ece2e6 加麵包與週末計畫', note: '`-S 文字`：找出「麵包」這個字出現或消失的那個 commit。找「這行是什麼時候加的」很好用。' },
+          { cmd: 'git show 0ece2e6 --stat', out: 'commit 0ece2e65bfecf63c62e0039207ac5c1d9755faf8\nAuthor: Mei <mei@example.com>\nDate:   Wed Dec 2 20:15:00 2026 +0800\n\n    加麵包與週末計畫\n\n list.txt | 1 +\n plan.txt | 1 +\n 2 files changed, 2 insertions(+)', note: '`git show`：一個 commit 的完整資訊；不加 `--stat` 會直接列出 diff。' },
+        ] } },
+        { type: 'table', caption: '常用的 log 選項速查', head: ['想做的事', '指令'], rows: [
+          ['一行一個 commit', '`git log --oneline`'],
+          ['看分支怎麼分岔與合併', '`git log --oneline --graph --all`'],
+          ['只看最近 5 個', '`git log -5`'],
+          ['某個檔案的歷史', '`git log -- 路徑`'],
+          ['某段文字何時出現', '`git log -S 文字`'],
+          ['某人的 commit、某天之後', '`git log --author=Mei --since=2026-12-01`'],
+          ['看某個 commit 的內容', '`git show <雜湊>`'],
+        ] },
+        { type: 'heading', id: 'scene', text: '情境：價格是哪一天被改掉的' },
+        '你負責的報價設定檔裡，某個方案的月費從 490 變成 590，但沒人記得是誰改的。用 `git log -S 590 -- pricing.yml` 找出「590」第一次出現的 commit，再用 `git show <雜湊>` 看那次改了什麼、訊息寫的原因。兩個指令就能回答「誰、哪天、為什麼」。',
+        { type: 'heading', id: 'format', text: '自訂 log 的格式' },
+        '`--oneline` 不夠用時，`--format` 可以自己決定每行顯示什麼。下面是同一個儲存庫的實際輸出，日期用 `--date=short` 只留年月日。',
+        { type: 'code', lang: 'text', title: '實際輸出', code: "$ git log --format='%h %ad %an %s' --date=short\n1ac4cf1 2026-12-03 Mei 牛奶改成豆漿\n0ece2e6 2026-12-02 Mei 加麵包與週末計畫\n1f89dd0 2026-12-01 Mei 建立購物清單" },
+        { type: 'table', caption: '常用的佔位符', head: ['寫法', '顯示'], rows: [
+          ['`%h`／`%H`', '短雜湊／完整雜湊'],
+          ['`%an`／`%ae`', '作者名字／作者 email'],
+          ['`%ad`', '作者時間（格式由 `--date` 決定）'],
+          ['`%s`', 'commit 訊息的第一行'],
+        ] },
+        '常用的組合可以設成別名，例如 `git config --global alias.lg "log --oneline --graph --all"`，之後打 `git lg` 就好。`--graph --all` 在模組 2 有了分支之後最有用：它會用文字畫出和本書 commit 圖同樣形狀的歷史。',
+        { type: 'heading', id: 'three-diffs', text: '三種 diff：比的是哪兩邊' },
+        '情境：清單在最新 commit 是「牛奶、雞蛋」；你加了「麵包」並 add；接著又把「牛奶」改成「豆漿」但還沒 add。三個區域現在各有一個版本，選不同的指令看看。',
+        { type: 'widget', name: 'm1diffpick', props: {
+          versions: { repo: ['牛奶', '雞蛋'], idx: ['牛奶', '雞蛋', '麵包'], wd: ['豆漿', '雞蛋', '麵包'] },
+          outputs: M1_DIFF_OUT,
+          notes: {
+            wd_idx: '只看到「牛奶→豆漿」：麵包已經 add 了，暫存區和工作區都有，所以不算差異。',
+            idx_repo: '只看到「+麵包」：這就是現在 commit 會存進去的內容。commit 前跑這個最準。',
+            wd_repo: '兩項改動都出現：從上一個 commit 到你眼前的檔案，總共改了什麼。',
+          },
+        } },
+        { type: 'heading', id: 'any-two', text: '比任意兩個 commit' },
+        '`HEAD` 是目前的 commit，`HEAD~1` 是它的上一個，`HEAD~2` 再上一個。diff 後面接兩個 commit，就是比那兩份快照；最後加 `-- 檔名` 可以只看一個檔案。',
+        { type: 'code', lang: 'text', title: '實際輸出：從第一個 commit 到現在，清單改了什麼', code: '$ git diff --stat HEAD~2 HEAD\n list.txt | 3 ++-\n plan.txt | 1 +\n 2 files changed, 3 insertions(+), 1 deletion(-)\n$ git diff HEAD~2 HEAD -- list.txt\n@@ -1,2 +1,3 @@\n-牛奶\n+豆漿\n 雞蛋\n+麵包' },
+        { type: 'table', caption: '縮短 diff 輸出的選項', head: ['選項', '顯示'], rows: [
+          ['`--stat`', '每個檔案改了幾行'],
+          ['`--name-only`', '只列出檔名'],
+          ['`-- 路徑`', '只看某個檔案或資料夾'],
+          ['`--word-diff-regex=.`', '逐字比較，適合中文段落'],
+        ] },
+        { type: 'svg', svg: `<svg viewBox="0 0 640 230" role="img" aria-label="diff 的區塊標頭 @@ -1,2 +1,3 @@：負一逗號二代表舊版從第 1 行開始共 2 行，正一逗號三代表新版從第 1 行開始共 3 行">
+          <text x="150" y="70" font-size="30" font-weight="900" class="mono">@@ -1,2 +1,3 @@</text>
+          <path d="M240 84 V124" class="stroke-ink" stroke-width="3" data-free-ends="指向下方說明文字"/>
+          <text x="20" y="152" font-size="22">-1,2：舊版第 1 行起，共 2 行</text>
+          <path d="M330 84 V178" class="stroke-ink" stroke-width="3" data-free-ends="指向下方說明文字"/>
+          <text x="300" y="206" font-size="22">+1,3：新版第 1 行起，共 3 行</text>
+        </svg>`, caption: '一個檔案可能有好幾個 `@@` 區塊，每塊前後會附 3 行沒變的內容當定位。' },
+        { type: 'heading', id: 'deep', text: '深入：diff 是算出來的，中文要逐字比' },
+        'Git 不存 diff，只存快照；每次你下 diff，它才拿兩份內容逐行比對，找出最少的增刪組合。所以同一個修改，換一種演算法（`--diff-algorithm=histogram`）可能顯示得不一樣，但兩份檔案的內容本身不受影響。',
+        'diff 以「行」為單位，改一個字整行都會顯示成一刪一加。`--word-diff` 用空白切詞，對沒有空格的中文沒用；中文改用 `--word-diff-regex=.` 逐字比，實測「今天」改成「明天」會顯示成 `[-今-]{+明+}天下午三點開會`。',
+        '圖片、Word 這類二進位檔，diff 只會說 `Binary files differ`。這也是 0-1 說 Git 最適合純文字的原因。',
+        '不想在終端機讀 diff，也可以用 VS Code：左側「原始檔控制」面板列出所有修改過的檔案，點一下就會左右並排顯示差異，左邊是舊、右邊是新，比的是哪兩邊和本課的三種 diff 相同。',
+      ],
+    },
+    mistakes: [
+      { wrong: 'add 之後跑 `git diff` 看到沒有輸出，以為什麼都沒改。', why: '`git diff` 只比工作區和暫存區；已 add 的修改兩邊一樣，所以不顯示。', right: 'commit 前用 `git diff --staged` 確認要存的內容。' },
+      { wrong: '`git log` 跑完畫面卡住，以為當機，直接關掉終端機。', why: '輸出比一頁長時，Git 會用分頁程式（less）顯示，等你翻頁。', right: '按 {kbd:q} 離開；只想看幾筆就加 `-5` 或 `--oneline`。' },
+      { wrong: '把 `-` 讀成「這行有問題」、`+` 讀成「這行是對的」。', why: '符號只表示方向：舊版有、新版沒有是 `-`，反過來是 `+`，和對錯無關。', right: '先確認比的是哪兩邊（左舊右新），再讀符號。' },
+    ],
+    practice: [
+      { level: '深入思考', type: 'reveal', q: ['同事說：「我 commit 前都跑 `git diff`，沒看到東西就代表沒問題。」某天他 commit 進去的內容和他以為的不一樣。請推想可能發生了什麼，並建議他改成哪個檢查步驟。'], answer: ['可能情況一：他早就 `git add` 了某些修改，`git diff` 只比工作區和暫存區，已 add 的部分兩邊一樣所以看不到，但它們會進 commit。', '可能情況二：狀態是 `MM`，add 之後又改了；`git diff` 顯示的是後來的修改，他以為會一起存，實際上 commit 只存了 add 當時的版本。', '建議：commit 前跑 `git status -s` 看兩欄，再跑 `git diff --staged` 確認「真正要存的內容」；想一次看到全部就用 `git diff HEAD`。'] },
+      { level: '深入思考', type: 'reveal', q: ['網站從某天開始首頁標題顯示錯誤，但這段期間有 40 個 commit，你不知道是哪一個造成的。只用本課教過的 log、show、diff，設計一個找出元凶的步驟，並說明它在什麼情況下會失效。'], answer: ['步驟一：先縮小檔案範圍。標題寫在 `index.html`，跑 `git log --oneline -- index.html`，40 個 commit 可能只剩 5 個動過它。', '步驟二：用錯誤的標題文字找：`git log -S "錯誤的標題"`，直接得到那段文字第一次出現的 commit；再 `git show <雜湊>` 確認改了什麼、訊息寫了什麼。', '步驟三：如果標題是程式組出來的、原始碼裡找不到那串字，就改成比較兩個時間點：`git diff <正常那天的雜湊> HEAD -- 相關檔案`，從差異裡找線索。', '失效情況：問題不是由某一行文字造成，而是多個檔案互相影響（例如設定和程式各改一點）。這時要一個一個 commit 實際跑起來測，Git 有 `git bisect` 用二分法自動做這件事（本書不展開，用法見官方文件 git-bisect）。'] },
+    ],
+    keypoints: [
+      '`git log --oneline` 看目錄，`-- 檔名`、`-S 文字` 縮小範圍，`git show` 看單一 commit。',
+      '`git diff` 看沒 add 的，`--staged` 看要 commit 的，`HEAD` 看全部。',
+      'diff 是從兩份快照算出來的；中文用 `--word-diff-regex=.` 逐字比。',
+    ],
+    sources: ['m1-log', 'm1-diff', 'm1-show'],
+  },
+});
+</script>

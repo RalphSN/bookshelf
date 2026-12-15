@@ -1,0 +1,418 @@
+
+<script>
+/* ==========================================================================
+   模組 8：速查與一頁地圖
+   ========================================================================== */
+defineSources({
+  'm8-cli': { title: 'Docker Docs：docker CLI reference', url: 'https://docs.docker.com/reference/cli/docker/' },
+  'm8-run': { title: 'Docker Docs：docker container run', url: 'https://docs.docker.com/reference/cli/docker/container/run/' },
+  'm8-build': { title: 'Docker Docs：docker buildx build', url: 'https://docs.docker.com/reference/cli/docker/buildx/build/' },
+  'm8-history': { title: 'Docker Docs：docker image history', url: 'https://docs.docker.com/reference/cli/docker/image/history/' },
+  'm8-tag': { title: 'Docker Docs：docker image tag', url: 'https://docs.docker.com/reference/cli/docker/image/tag/' },
+  'm8-compose-cli': { title: 'Docker Docs：docker compose', url: 'https://docs.docker.com/reference/cli/docker/compose/' },
+  'm8-compose-up': { title: 'Docker Docs：docker compose up', url: 'https://docs.docker.com/reference/cli/docker/compose/up/' },
+  'm8-compose-down': { title: 'Docker Docs：docker compose down', url: 'https://docs.docker.com/reference/cli/docker/compose/down/' },
+  'm8-system-df': { title: 'Docker Docs：docker system df', url: 'https://docs.docker.com/reference/cli/docker/system/df/' },
+  'm8-system-prune': { title: 'Docker Docs：docker system prune', url: 'https://docs.docker.com/reference/cli/docker/system/prune/' },
+  'm8-volume-prune': { title: 'Docker Docs：docker volume prune', url: 'https://docs.docker.com/reference/cli/docker/volume/prune/' },
+  'm8-scout-cves': { title: 'Docker Docs：docker scout cves', url: 'https://docs.docker.com/reference/cli/docker/scout/cves/' },
+  'm8-dockerfile': { title: 'Docker Docs：Dockerfile reference', url: 'https://docs.docker.com/reference/dockerfile/' },
+  'm8-compose-file': { title: 'Docker Docs：Compose file reference', url: 'https://docs.docker.com/reference/compose-file/' },
+  'm8-ghcr': { title: 'GitHub Docs：Working with the Container registry', url: 'https://docs.github.com/en/packages/working-with-a-github-packages-registry/working-with-the-container-registry' },
+});
+
+/* 8-1 的 shell 差異對照：rosetta 元件的資料 */
+const M8_SHELL_TASKS = [
+  {
+    label: '掛載目前資料夾',
+    pwsh: 'docker run --rm -v "${PWD}:/app" alpine ls /app',
+    bash: 'docker run --rm -v "$(pwd):/app" alpine ls /app',
+    cmd: 'docker run --rm -v "%cd%:/app" alpine ls /app',
+    note: '三種 shell 取得「目前資料夾」的寫法不同，docker 的部分完全一樣。Docker Engine 23 起 `-v` 也接受相對路徑，例如 `-v ./site:/app`（3-1）。',
+  },
+  {
+    label: '長指令換行',
+    pwsh: 'docker run -d `\n  -p 8080:80 `\n  --name web `\n  nginx',
+    bash: 'docker run -d \\\n  -p 8080:80 \\\n  --name web \\\n  nginx',
+    cmd: 'docker run -d ^\n  -p 8080:80 ^\n  --name web ^\n  nginx',
+    note: '續行符號必須是該行最後一個字元，後面多一個空白就會斷掉。照抄網路上的 bash 範例到 PowerShell 時，最常壞在這裡。',
+  },
+  {
+    label: '把主機的環境變數傳進去',
+    pwsh: 'docker run --rm -e API_KEY myapp:dev',
+    bash: 'docker run --rm -e API_KEY myapp:dev',
+    cmd: 'docker run --rm -e API_KEY myapp:dev',
+    note: '`-e` 後面只寫名稱、不寫值，docker 會從目前 shell 讀取同名變數；金鑰的值不會出現在指令紀錄裡（4-1）。',
+  },
+  {
+    label: '用 token 登入 GHCR',
+    pwsh: '$env:CR_PAT | docker login ghcr.io -u USERNAME --password-stdin',
+    bash: 'echo "$CR_PAT" | docker login ghcr.io -u USERNAME --password-stdin',
+    cmd: 'echo %CR_PAT%| docker login ghcr.io -u USERNAME --password-stdin',
+    note: 'token 從環境變數經管線送進去，不寫在指令上（6-1）。cmd 的 `%CR_PAT%` 和 `|` 之間不能留空白，不然空白會變成密碼的一部分。',
+  },
+];
+
+defineLessons({
+  '8-1': {
+    layout: 'reference',
+    minutes: 12,
+    sources: ['m8-cli', 'm8-run', 'm8-build', 'm8-history', 'm8-tag', 'm8-compose-cli', 'm8-compose-up', 'm8-compose-down', 'm8-system-df', 'm8-system-prune', 'm8-volume-prune', 'm8-scout-cves', 'm8-dockerfile', 'm8-compose-file', 'm8-ghcr'],
+    blocks: [
+      '這一頁是查閱用的速查表，不用從頭讀。每一列都標了出處單元，忘記為什麼要這樣寫，就回去看那一課。',
+      { type: 'unverified', body: ['本書撰寫的電腦沒有安裝 Docker，這一頁的指令依 Docker 與 GitHub 官方文件撰寫，**未實跑**。實際可用的旗標以你電腦上的 `docker 子指令 --help` 為準。'] },
+      { type: 'svg', svg: `<svg viewBox="0 0 560 360" role="img" aria-label="Docker 指令圍繞的幾種東西：Dockerfile 用 build 建出 image，image 用 run 跑成 container；image 用 push 和 pull 在 registry 上下傳；container 用 -v 或 --mount 掛上 volume；compose.yaml 把 container、volume、network 寫在一起">
+        <g font-size="18" font-weight="900">
+          <rect x="10" y="20" width="130" height="70" style="fill:var(--m2)" class="stroke-ink" stroke-width="4"/>
+          <text x="75" y="52" text-anchor="middle" class="on-color mono">Dockerfile</text>
+          <rect x="215" y="20" width="130" height="70" style="fill:var(--m3)" class="stroke-ink" stroke-width="4"/>
+          <text x="280" y="52" text-anchor="middle" class="on-color mono">image</text>
+          <rect x="420" y="20" width="130" height="70" style="fill:var(--m0)" class="stroke-ink" stroke-width="4"/>
+          <text x="485" y="52" text-anchor="middle" class="on-color mono">container</text>
+          <rect x="215" y="200" width="130" height="70" style="fill:var(--m4)" class="stroke-ink" stroke-width="4"/>
+          <text x="280" y="232" text-anchor="middle" class="on-color mono">registry</text>
+          <rect x="420" y="200" width="130" height="70" style="fill:var(--m5)" class="stroke-ink" stroke-width="4"/>
+          <text x="485" y="232" text-anchor="middle" class="on-color mono">volume</text>
+        </g>
+        <g font-size="15">
+          <text x="75" y="76" text-anchor="middle" class="on-color">2-1</text>
+          <text x="280" y="76" text-anchor="middle" class="on-color">1-1</text>
+          <text x="485" y="76" text-anchor="middle" class="on-color">1-2</text>
+          <text x="280" y="256" text-anchor="middle" class="on-color">6-1</text>
+          <text x="485" y="256" text-anchor="middle" class="on-color">3-1</text>
+        </g>
+        <g class="stroke-ink" stroke-width="4">
+          <path d="M140 55 H205"/><path d="M345 55 H410"/>
+          <path d="M280 100 V190"/><path d="M485 90 V200"/>
+        </g>
+        <g class="fill-ink">
+          <polygon points="215,55 203,48 203,62"/><polygon points="420,55 408,48 408,62"/>
+          <polygon points="280,90 273,102 287,102"/><polygon points="280,200 273,188 287,188"/>
+        </g>
+        <g font-size="15" class="mono">
+          <text x="177" y="44" text-anchor="middle">build</text>
+          <text x="382" y="44" text-anchor="middle">run</text>
+          <text x="292" y="150">push／pull</text>
+          <text x="474" y="150" text-anchor="end">-v／--mount</text>
+        </g>
+        <rect x="10" y="296" width="540" height="50" class="fill-surface stroke-ink" stroke-width="4"/>
+        <text x="280" y="327" text-anchor="middle" font-size="16">compose.yaml 把 container、volume、network 寫在一起（3-3）</text>
+      </svg>`, caption: '幾乎每個 docker 指令都在操作這五種東西之一；先認出指令在動哪一種，再查下面的表。' },
+      { type: 'svg', svg: `<svg viewBox="0 0 560 310" role="img" aria-label="容器的生命週期：created 已建立，用 docker start 變成 running 執行中；docker stop 或程式結束變成 exited 已停止；重啟策略可以把 exited 拉回 running；docker rm 把 exited 變成 removed 已刪除。docker run 等於 create 加 start">
+        <g>
+          <rect x="20" y="30" width="180" height="60" style="fill:var(--m6)" class="stroke-ink" stroke-width="4"/>
+          <rect x="360" y="30" width="180" height="60" style="fill:var(--m3)" class="stroke-ink" stroke-width="4"/>
+          <rect x="360" y="210" width="180" height="60" style="fill:var(--m4)" class="stroke-ink" stroke-width="4"/>
+          <rect x="20" y="210" width="180" height="60" style="fill:var(--neutral)" class="stroke-ink" stroke-width="4"/>
+        </g>
+        <g font-size="19" font-weight="900" class="on-color mono" text-anchor="middle">
+          <text x="110" y="58">created</text><text x="450" y="58">running</text>
+          <text x="450" y="238">exited</text><text x="110" y="238">removed</text>
+        </g>
+        <g font-size="15" class="on-color" text-anchor="middle">
+          <text x="110" y="80">已建立</text><text x="450" y="80">執行中</text>
+          <text x="450" y="260">已停止</text><text x="110" y="260">已刪除</text>
+        </g>
+        <g class="stroke-ink" stroke-width="4" fill="none">
+          <path d="M200 60 H350"/><path d="M450 90 V200"/><path d="M360 240 H210"/>
+          <path d="M540 240 H552 V60 H550"/>
+        </g>
+        <g class="fill-ink">
+          <polygon points="360,60 348,53 348,67"/><polygon points="450,210 443,198 457,198"/>
+          <polygon points="200,240 212,233 212,247"/><polygon points="540,60 552,53 552,67"/>
+        </g>
+        <g font-size="15">
+          <text x="280" y="50" text-anchor="middle" class="mono">docker start</text>
+          <text x="440" y="140" text-anchor="end">docker stop</text>
+          <text x="440" y="162" text-anchor="end">或程式結束</text>
+          <text x="462" y="140">重啟策略</text>
+          <text x="462" y="162">4-2</text>
+          <text x="280" y="230" text-anchor="middle" class="mono">docker rm</text>
+          <text x="280" y="298" text-anchor="middle">docker run＝create＋start（1-2）；清理見 1-3</text>
+        </g>
+      </svg>`, caption: '容器停止不等於刪除：`docker ps` 看不到的容器，`docker ps -a` 可能還在。' },
+
+      { type: 'heading', id: 'anatomy', text: '拆解器：看懂一行 docker 指令' },
+      '點上面的範例，或貼上你在教學、README、AI 回覆裡看到的 docker 指令。docker 的文法是「程式＋子指令＋選項＋參數」，和其他 CLI 一樣（見《終端機指令》第 1 模組）。',
+      { type: 'widget', name: 'anatomy', props: { presets: [
+        { cmd: 'docker run -d -p 8080:80 --name web nginx', notes: { '-d': '在背景執行（detach），終端機馬上回來', '-p': '埠對應，後面接「主機埠:容器埠」', '8080:80': '-p 的值，主機的 8080 轉到容器的 80', '--name': '替容器取名字，之後用名字操作', web: '--name 的值，容器名稱', nginx: '要跑的 image 名稱，沒寫 tag 等於 latest' } },
+        { cmd: 'docker build -t myapp:dev .', notes: { build: '照 Dockerfile 建出 image', '-t': '替 image 取名字與 tag', 'myapp:dev': '-t 的值，名稱 myapp、tag 是 dev', '.': '建置內容（build context），目前資料夾' } },
+        { cmd: 'docker exec -it web sh', notes: { exec: '在執行中的容器裡再跑一個程式', web: '要進去的容器名稱', sh: '在容器裡執行的程式，這裡是 shell' } },
+        { cmd: 'docker compose up -d --build', notes: { compose: '子指令，交給 Compose 處理', up: '動作，建立並啟動 compose.yaml 裡的服務', '-d': '在背景執行', '--build': '啟動前先重新建置 image' } },
+        { cmd: 'docker logs -f --since 10m web', notes: { logs: '看容器的輸出', '-f': '持續跟著看新輸出（follow），Ctrl+C 離開', '--since': '只看某個時間點之後', '10m': '--since 的值，最近 10 分鐘', web: '容器名稱' } },
+      ] } },
+
+      { type: 'heading', id: 'run', text: '跑與看' },
+      { type: 'table', caption: '容器的日常操作', head: ['任務', '指令', '出處'], rows: [
+        ['確認安裝成功', '`docker version`', '0-3'],
+        ['跑第一個容器', '`docker run hello-world`', '0-3'],
+        ['下載 image', '`docker pull 名稱:tag`', '1-1'],
+        ['列出 image', '`docker image ls`', '1-1'],
+        ['列出容器（含已停止）', '`docker ps -a`', '1-1'],
+        ['背景執行、對應埠、取名', '`docker run -d -p 8080:80 --name web nginx`', '1-2'],
+        ['帶環境變數', '`docker run -e TZ=Asia/Taipei …`', '1-2'],
+        ['看日誌', '`docker logs -f web`', '1-3'],
+        ['進到容器裡', '`docker exec -it web sh`', '1-3'],
+        ['停止、刪除', '`docker stop web` → `docker rm web`', '1-3'],
+        ['用完自動刪除', '`docker run --rm …`', '1-3'],
+      ] },
+
+      { type: 'heading', id: 'build', text: '建置 image' },
+      { type: 'table', caption: '建 image 與看分層', head: ['任務', '指令', '出處'], rows: [
+        ['照 Dockerfile 建 image', '`docker build -t myapp:dev .`', '2-1'],
+        ['看每一層多大、哪一行產生的', '`docker image history myapp:dev`', '2-2'],
+        ['不用快取，全部重建', '`docker build --no-cache -t myapp:dev .`', '2-2'],
+        ['只建到某個階段', '`docker build --target build -t myapp:build .`', '2-3'],
+      ] },
+      { type: 'table', caption: 'Dockerfile 常用指令', head: ['指令', '做什麼', '出處'], rows: [
+        ['`FROM`', '從哪個基底 image 開始', '2-1'],
+        ['`WORKDIR`', '之後指令的工作資料夾', '2-1'],
+        ['`COPY`', '把建置內容裡的檔案複製進 image', '2-1'],
+        ['`RUN`', '建置時執行指令，結果變成新的一層', '2-1'],
+        ['`CMD`', '容器啟動時預設執行的程式', '2-1'],
+        ['`.dockerignore`', '不送進建置內容的檔案（`.env`、`.git`、`node_modules`）', '2-2'],
+        ['`FROM … AS build`、`COPY --from=build`', '多階段：只把成品帶進最終 image', '2-3'],
+        ['`HEALTHCHECK`', '定期檢查服務是否真的能用', '4-2'],
+        ['`USER`', '改用非 root 使用者執行', '7-3'],
+      ] },
+
+      { type: 'heading', id: 'data', text: '資料與網路' },
+      { type: 'table', caption: 'volume、bind mount、網路', head: ['任務', '指令', '出處'], rows: [
+        ['建立 volume', '`docker volume create appdata`', '3-1'],
+        ['把 volume 掛進容器', '`docker run -v appdata:/data …`', '3-1'],
+        ['把本機資料夾掛進容器（bind mount）', '`docker run -v ./site:/usr/share/nginx/html nginx`', '3-1'],
+        ['列出 volume', '`docker volume ls`', '3-1'],
+        ['建立網路', '`docker network create appnet`', '3-2'],
+        ['讓容器加入網路', '`docker run --network appnet --name api …`', '3-2'],
+      ] },
+
+      { type: 'heading', id: 'compose', text: 'Compose' },
+      { type: 'table', caption: 'docker compose 子指令', head: ['任務', '指令', '出處'], rows: [
+        ['啟動整組服務', '`docker compose up -d`', '3-3'],
+        ['改了程式碼：重建再啟動', '`docker compose up -d --build`', '3-3'],
+        ['看各服務狀態', '`docker compose ps`', '3-3'],
+        ['看某個服務的日誌', '`docker compose logs -f 服務名`', '3-3'],
+        ['看合併後的最終設定', '`docker compose config`', '3-3'],
+        ['停止並移除容器與網路（volume 保留）', '`docker compose down`', '3-3'],
+        ['啟動後等到服務健康才回來', '`docker compose up -d --wait`', '6-2'],
+        ['拉新版 image 再重啟', '`docker compose pull` → `docker compose up -d`', '7-2'],
+      ] },
+      { type: 'table', caption: 'compose.yaml 常用鍵', head: ['鍵', '做什麼', '出處'], rows: [
+        ['`services`、`image`、`build`', '列出服務；用現成 image 或自己建', '3-3'],
+        ['`ports`', '埠對應，同 `-p`', '3-3'],
+        ['`volumes`（服務內與最上層）', '掛載與宣告具名 volume', '3-1'],
+        ['`networks`', '服務加入哪些網路；不寫就共用一個預設網路', '3-2'],
+        ['`environment`、`env_file`', '設定從外面傳入', '4-1'],
+        ['`secrets`', '把秘密當檔案掛進容器', '4-1'],
+        ['`healthcheck`', '服務的健康檢查', '4-2'],
+        ['`depends_on` 加 `condition: service_healthy`', '等依賴的服務健康後才啟動', '4-2'],
+        ['`restart`', '重啟策略', '4-2'],
+      ] },
+      { type: 'code', lang: 'yaml', title: 'compose.yaml 骨架（示意，依官方文件撰寫，未實跑）', code: `services:
+  web:
+    build: .
+    ports:
+      - "8080:3000"
+    env_file: .env
+    depends_on:
+      db:
+        condition: service_healthy
+    restart: unless-stopped
+  db:
+    image: postgres:17
+    env_file: .env
+    volumes:
+      - dbdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      interval: 10s
+      retries: 5
+    restart: unless-stopped
+volumes:
+  dbdata:` },
+      '這個骨架把 3-1、3-3、4-1、4-2 的鍵放在一起：`db` 沒有 `ports`，所以資料庫只在 Compose 的內部網路可以連（3-2）。`.env` 放 `POSTGRES_PASSWORD` 等設定，而且要列在 `.gitignore`（4-1）。',
+
+      { type: 'heading', id: 'ship', text: '設定、發布與維運' },
+      { type: 'table', caption: '上線前後會用到的指令', head: ['任務', '指令', '出處'], rows: [
+        ['從檔案讀環境變數', '`docker run --env-file .env …`', '4-1'],
+        ['設定重啟策略', '`docker run --restart unless-stopped …`', '4-2'],
+        ['看健康狀態', '`docker ps`（STATUS 欄顯示 healthy／unhealthy）', '4-2'],
+        ['登入 GHCR', '`echo "$CR_PAT" | docker login ghcr.io -u USERNAME --password-stdin`', '6-1'],
+        ['加上 registry 路徑的 tag', '`docker tag myapp:dev ghcr.io/帳號/myapp:1.0.0`', '6-1'],
+        ['推到 registry', '`docker push ghcr.io/帳號/myapp:1.0.0`', '6-1'],
+        ['回滾', 'compose.yaml 的 image tag 改回上一版 → `docker compose up -d`', '6-2'],
+        ['即時資源用量', '`docker stats`', '7-1'],
+        ['只看最近一小時的日誌', '`docker logs --since 1h web`', '7-1'],
+        ['掃描 image 弱點', '`docker scout cves myapp:dev`', '7-3'],
+        ['以非 root 身分執行', 'Dockerfile 的 `USER`，或 `docker run --user 1000:1000 …`', '7-3'],
+      ] },
+
+      { type: 'heading', id: 'shells', text: '同一個 docker 指令，在不同 shell 怎麼寫' },
+      'docker 本身在 Windows 與 macOS 用法相同，差別只在 shell 的部分：取得目前資料夾、續行符號、讀變數。切換下面的任務看對照。',
+      { type: 'widget', name: 'rosetta', props: { tasks: M8_SHELL_TASKS } },
+
+      { type: 'heading', id: 'clean', text: '清理' },
+      { type: 'table', caption: '先看再清', head: ['任務', '指令', '出處'], rows: [
+        ['看 image、容器、volume、快取各佔多少空間', '`docker system df`', '1-3'],
+        ['清掉停止的容器、沒用的網路、懸空 image、建置快取', '`docker system prune`', '1-3'],
+        ['清掉所有沒被容器使用的 image', '`docker image prune -a`', '1-3'],
+        ['列出沒被使用的 volume（清之前先看）', '`docker volume ls -f dangling=true`', '3-1'],
+      ] },
+      { type: 'heading', id: 'deep-prune', text: '深入：清理指令到底刪了什麼' },
+      '幾個清理指令的範圍很接近，差別都在 volume。依官方文件整理如下：',
+      { type: 'table', caption: '刪什麼、不刪什麼（依 Docker 官方 CLI 參考）', head: ['指令', '會刪', '不會刪'], rows: [
+        ['`docker system prune`', '停止的容器、沒用的網路、懸空 image、沒用的建置快取', '所有 volume'],
+        ['`docker system prune -a`', '上面全部＋所有沒被容器使用的 image', '所有 volume'],
+        ['`docker system prune --volumes`', '上面全部＋沒用的匿名 volume', '具名 volume'],
+        ['`docker volume prune`', '沒用的匿名 volume', '具名 volume'],
+        ['`docker volume prune -a`', '**所有沒被使用的 volume，包含具名的**', '—'],
+        ['`docker compose down`', '服務的容器、Compose 建的網路', '所有 volume'],
+        ['`docker compose down -v`', '上面全部＋compose.yaml 宣告的具名 volume 與匿名 volume', '—'],
+        ['`docker run --rm`', '容器結束後刪掉容器與它的匿名 volume', '具名 volume、bind mount 的資料'],
+      ] },
+      '「沒用的 volume」指目前沒有容器掛著它。所以先 `docker compose down` 再跑 `docker volume prune -a`，資料庫的 volume 會被當成沒用而刪掉；這兩步分開看都很正常，合起來就是資料遺失。',
+      { type: 'heading', id: 'danger', text: '停下來的字樣' },
+      { type: 'callout', variant: 'danger', title: '看到這些就停下來看一遍', body: [
+        '`docker compose down -v`、`docker volume prune -a`、`docker volume rm`：會刪資料，先備份（7-2）。',
+        '`docker system prune -a`：下次啟動要重新下載與建置所有 image。',
+        '`docker rm -f`：不等程式收尾就強制刪除執行中的容器。',
+        '`--privileged`、`-v /:/host`、掛載 `docker.sock`：容器幾乎等於拿到主機的控制權（7-3）。',
+        '`-p 5432:5432` 這類把資料庫埠對外公開的寫法：在伺服器上要先確認防火牆（3-2、5-2）。',
+      ] },
+    ],
+  },
+
+  '8-2': {
+    layout: 'reference',
+    minutes: 10,
+    sources: ['m8-cli', 'm8-dockerfile', 'm8-compose-file', 'm8-ghcr'],
+    blocks: [
+      '這一頁把整本書收成一張地圖：每個模組的核心觀念、最值得養成的一個習慣、上線前的檢查清單、出問題時先看哪裡，以及哪些內容會過時。細節都在標出的課號裡。',
+      { type: 'svg', svg: `<svg viewBox="0 0 560 330" role="img" aria-label="全書架構：由下往上五層，模組 0 到 1 跑起第一個容器，模組 2 寫 Dockerfile 打包，模組 3 到 4 資料、網路與設定，模組 5 到 6 部署與 CI/CD，模組 7 維運；右側模組 8 速查與地圖貫穿全部">
+        <rect x="20" y="266" width="380" height="52" style="fill:var(--m0)" class="stroke-ink" stroke-width="4"/><text x="38" y="299" font-size="18" font-weight="900" class="on-color">模組 0–1｜跑起來：image 與容器</text>
+        <rect x="20" y="206" width="380" height="52" style="fill:var(--m2)" class="stroke-ink" stroke-width="4"/><text x="38" y="239" font-size="18" font-weight="900" class="on-color">模組 2｜打包：寫 Dockerfile</text>
+        <rect x="20" y="146" width="380" height="52" style="fill:var(--m3)" class="stroke-ink" stroke-width="4"/><text x="38" y="179" font-size="18" font-weight="900" class="on-color">模組 3–4｜組合：資料、網路、設定</text>
+        <rect x="20" y="86" width="380" height="52" style="fill:var(--m5)" class="stroke-ink" stroke-width="4"/><text x="38" y="119" font-size="18" font-weight="900" class="on-color">模組 5–6｜上線：部署與 CI/CD</text>
+        <rect x="20" y="26" width="380" height="52" style="fill:var(--m7)" class="stroke-ink" stroke-width="4"/><text x="38" y="59" font-size="18" font-weight="900" class="on-color">模組 7｜維運：監控、備份、安全</text>
+        <rect x="420" y="26" width="120" height="292" style="fill:var(--m8)" class="stroke-ink" stroke-width="4"/>
+        <text x="480" y="148" text-anchor="middle" font-size="20" font-weight="900" class="on-color">模組 8</text>
+        <text x="480" y="178" text-anchor="middle" font-size="17" class="on-color">速查與地圖</text>
+        <text x="480" y="204" text-anchor="middle" font-size="17" class="on-color">隨時回來查</text>
+      </svg>`, caption: '由下往上蓋：分不清 image 與容器，Dockerfile 和 Compose 都只能照抄；維運則是上線之後每一天的事。' },
+
+      { type: 'heading', id: 'map', text: '全書一頁地圖' },
+      { type: 'table', caption: '每個模組最重要的一件事', head: ['模組', '核心觀念', '最值得養成的一個習慣'], rows: [
+        ['0 起點（0-1～0-3）', '容器把程式和它需要的環境一起打包；容器共用主機的核心，比虛擬機輕', '聽到「我電腦上可以跑」，先問兩邊的環境差在哪裡'],
+        ['1 image 與容器（1-1～1-3）', 'image 是唯讀的模具，容器是跑起來的成品；刪容器不會刪 image', '容器一律取名字；出問題先看 `docker logs`'],
+        ['2 Dockerfile（2-1～2-3）', '一行一層，改到某一層，之後的層全部重建；多階段把建置工具留在外面', '變動少的放上面：先複製相依清單，再複製程式碼'],
+        ['3 資料、網路、Compose（3-1～3-3）', '容器可以丟，資料放 volume；服務用名稱互相找到；Compose 把整組寫成檔案', '整組服務寫進 compose.yaml，不靠記憶打長指令'],
+        ['4 設定、健康、自架（4-1～4-3）', '設定與秘密從外面傳入；健康檢查判斷「真的能服務」；重啟策略把掛掉的拉回來', '秘密不進 image；每個服務都配健康檢查'],
+        ['5 部署（5-1～5-3）', 'VPS 自己管、PaaS 幫你管、Serverless 按用量；反向代理負責 HTTPS', '對外只開 80 與 443，其他埠留在內部'],
+        ['6 CI/CD（6-1～6-2）', '每次 push 自動建 image、推到 registry；部署就是換一個 tag', 'image 用可以追溯的 tag，回滾就是換回上一個 tag'],
+        ['7 維運（7-1～7-3）', '看得到（監控、日誌）、救得回（備份、更新）、守得住（非 root、掃描、最小 image）', '備份要實際還原過一次才算數'],
+        ['8 速查與地圖（8-1～8-2）', '指令、Dockerfile、compose.yaml 的對照表', '忘了就回 8-1 查，清理前先看「深入」那張表'],
+      ] },
+
+      { type: 'svg', svg: `<svg viewBox="0 0 560 370" role="img" aria-label="從程式碼到線上服務的八步：Dockerfile（2-1）、本機建置（2-2、2-3）、Compose 跑整組（3-3）、CI 建 image（6-1）、部署（5-2、5-3、6-2）、HTTPS（5-2）、監控日誌（7-1）、備份更新（7-2）；部署出事時改回上一個 image tag 重新部署（6-2）">
+        <g class="stroke-ink" stroke-width="4">
+          <rect x="10" y="30" width="120" height="80" style="fill:var(--m2)"/>
+          <rect x="150" y="30" width="120" height="80" style="fill:var(--m2)"/>
+          <rect x="290" y="30" width="120" height="80" style="fill:var(--m3)"/>
+          <rect x="430" y="30" width="120" height="80" style="fill:var(--m6)"/>
+          <rect x="430" y="170" width="120" height="80" style="fill:var(--m5)"/>
+          <rect x="290" y="170" width="120" height="80" style="fill:var(--m5)"/>
+          <rect x="150" y="170" width="120" height="80" style="fill:var(--m7)"/>
+          <rect x="10" y="170" width="120" height="80" style="fill:var(--m7)"/>
+        </g>
+        <g font-size="16" font-weight="900" class="on-color" text-anchor="middle">
+          <text x="70" y="64" class="mono">Dockerfile</text><text x="210" y="64">本機建置</text>
+          <text x="350" y="64" class="mono">Compose</text><text x="490" y="64">CI 建 image</text>
+          <text x="490" y="204">部署</text><text x="350" y="204">HTTPS</text>
+          <text x="210" y="204">監控日誌</text><text x="70" y="204">備份更新</text>
+        </g>
+        <g font-size="14" class="on-color" text-anchor="middle">
+          <text x="70" y="90">2-1</text><text x="210" y="90">2-2・2-3</text>
+          <text x="350" y="90">3-3</text><text x="490" y="90">6-1</text>
+          <text x="490" y="230">5-2・5-3・6-2</text><text x="350" y="230">5-2</text>
+          <text x="210" y="230">7-1</text><text x="70" y="230">7-2</text>
+        </g>
+        <g class="stroke-ink" stroke-width="4">
+          <path d="M130 70 H142"/><path d="M270 70 H282"/><path d="M410 70 H422"/>
+          <path d="M490 110 V162"/>
+          <path d="M430 210 H418"/><path d="M290 210 H278"/><path d="M150 210 H138"/>
+        </g>
+        <g class="fill-ink">
+          <polygon points="150,70 140,64 140,76"/><polygon points="290,70 280,64 280,76"/><polygon points="430,70 420,64 420,76"/>
+          <polygon points="490,170 484,160 496,160"/>
+          <polygon points="410,210 420,204 420,216"/><polygon points="270,210 280,204 280,216"/><polygon points="130,210 140,204 140,216"/>
+        </g>
+        <path d="M490 250 V290" class="stroke-ink" stroke-width="4" stroke-dasharray="8 6"/>
+        <rect x="10" y="290" width="540" height="60" style="fill:var(--danger-soft)" class="stroke-ink" stroke-width="4"/>
+        <text x="280" y="326" text-anchor="middle" font-size="16" class="on-color">出事時：改回上一個 image tag 重新部署（6-2）</text>
+      </svg>`, caption: '整本書就是這條路：上面一排在你的電腦與 CI 上，下面一排在伺服器上。虛線是回頭的路，部署前就要知道怎麼走。' },
+
+      { type: 'heading', id: 'choose', text: '該選哪一種部署方式' },
+      { type: 'table', caption: '細節與目前的方案、價格見 5-1、5-3', head: ['你的情況', '先考慮', '出處'], rows: [
+        ['想要最少維護、推上去就上線', 'PaaS', '5-3'],
+        ['要跑整組 compose（例如自架 n8n＋資料庫）、想完全掌控', 'VPS＋反向代理', '4-3、5-2'],
+        ['請求很少、一陣一陣的，按次計費比較划算', 'Serverless', '5-1'],
+        ['還不確定', '先用 5-1 的地圖對照自己的需求', '5-1'],
+      ] },
+
+      { type: 'heading', id: 'checklist', text: '上線前檢查' },
+      '每次部署新服務前，從上到下走一遍。勾選狀態會存在這台電腦的瀏覽器裡。',
+      { type: 'widget', name: 'checklist', props: { key: 'm8-golive', items: [
+        'image 用固定的 tag（版本號或 commit），不用 `latest`（6-1）',
+        '密碼與金鑰從環境變數或 secrets 傳入，沒有寫進 Dockerfile 或 image（4-1）',
+        '`.env` 列在 `.gitignore` 與 `.dockerignore`，沒有進 git、沒有進建置內容（2-2、4-1）',
+        '用多階段建置，最終 image 不含編譯工具與原始碼以外的雜物（2-3）',
+        '容器以非 root 使用者執行，image 掃描過弱點（7-3）',
+        '資料放在 volume：`docker compose down` 再 `up`，資料還在（3-1）',
+        '每個服務都有健康檢查與重啟策略（4-2）',
+        '資料庫等內部服務沒有對外開埠，只在 Docker 網路裡互連（3-2）',
+        '對外只開 80 與 443，經反向代理走 HTTPS（5-2）',
+        '知道日誌在哪裡看、資源用量怎麼看（7-1）',
+        '備份過一次，而且實際還原過一次（7-2）',
+        '寫下回滾步驟：上一個可用的 tag 是哪一個（6-2）',
+      ] } },
+
+      { type: 'heading', id: 'debug', text: '出問題時先看哪裡' },
+      { type: 'table', caption: '症狀 → 第一步', head: ['症狀', '先做什麼', '出處'], rows: [
+        ['容器一啟動就消失', '`docker ps -a` 看狀態，再 `docker logs 名稱` 看最後的錯誤', '1-3'],
+        ['瀏覽器連不到服務', '`docker ps` 看 PORTS 欄；確認 `-p 主機埠:容器埠` 沒寫反', '1-2'],
+        ['容器之間連不到', '用服務名稱當主機名稱，不用 `localhost`', '3-2'],
+        ['改了程式碼，跑起來還是舊的', '重建 image：`docker compose up -d --build`', '3-3'],
+        ['每次 build 都很慢', '檢查 Dockerfile 順序，是不是太早 `COPY` 了整個專案', '2-2'],
+        ['image 很大', '改用多階段建置與較小的基底 image', '2-3'],
+        ['重啟後資料不見', '確認有掛 volume，而且沒有跑過 `down -v`', '3-1'],
+        ['服務一直重啟', '看健康檢查結果與日誌，找出真正的錯誤', '4-2'],
+        ['HTTPS 憑證申請失敗', '確認網域已指向伺服器、80 與 443 有開', '5-2'],
+        ['新版上線後壞了', '先回滾到上一個 tag，再慢慢查', '6-2'],
+        ['硬碟快滿了', '`docker system df` 看用量，對照 8-1 的清理表再清', '1-3、8-1'],
+      ] },
+
+      { type: 'heading', id: 'books', text: '和其他書的連結' },
+      { type: 'table', caption: '需要時再去讀，這本書不重教', head: ['主題', '去哪裡讀', '和這本的關係'], rows: [
+        ['看懂與拆解指令', '《終端機指令》', '8-1 的拆解器與 shell 對照'],
+        ['n8n 工作流、監控、秘密管理', '《自動化》5-2、7-3、8-1', '4-3 自架 n8n、7-1、4-1'],
+        ['PostgreSQL、備份與權限', '《資料庫與 SQL》7-1、7-3', '3-3 的資料庫服務、7-2 備份'],
+        ['環境變數與啟動檢查', '《後端 API 實作》7-1', '4-1 設定從外面傳入'],
+        ['GitHub Actions', '《Git 與 GitHub》第 6 模組', '6-1、6-2 的 workflow'],
+      ] },
+
+      { type: 'heading', id: 'outdated', text: '會過時的內容與更新方式' },
+      'image、容器、分層、volume、反向代理這些觀念多年沒變，學一次就能一直用。會變的集中在下面這張表，每一列都寫了怎麼自己確認最新狀態。',
+      { type: 'table', caption: '本書內容查證到 2026-12-05（建議下次查證：2027-03）', head: ['內容', '為什麼會變', '怎麼確認最新'], rows: [
+        ['Docker Desktop 的授權與價格（0-3）', '方案與付費門檻由 Docker 公司調整', 'docker.com 的 Pricing 頁與 Docker Subscription Service Agreement'],
+        ['安裝需求與替代品（0-3）', 'Windows、macOS 版本與 WSL 2 的需求會跟著更新', 'Docker Docs 的 Install 頁；各替代品官網'],
+        ['基底 image 的版本 tag（2-1）', '語言與作業系統有新版、舊版停止支援', 'Docker Hub 上該官方 image 的頁面'],
+        ['Docker Hub 拉取限制', '次數與帳號類型的規則會調整', 'Docker Docs 的 Docker Hub usage 頁'],
+        ['PaaS 的免費方案與價格（5-3）', '各平台常調整方案', '各平台官網的 Pricing 頁'],
+        ['GitHub Actions 的 action 版本（6-1）', 'action 會出新的主版本', 'GitHub Marketplace 上該 action 的頁面'],
+        ['CLI 的預設行為（例如清理的範圍）', '新版 Docker 可能改預設值', '`docker 子指令 --help` 與官方 CLI 參考'],
+      ] },
+      { type: 'timely', body: ['課文裡的版本號、價格、免費額度都是查證當下的狀態，照做前先用上表的方法確認一次。'] },
+    ],
+  },
+});
+</script>
