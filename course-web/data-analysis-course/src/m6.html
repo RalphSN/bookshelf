@@ -1,0 +1,311 @@
+<script>
+/* ==========================================================================
+   模組 6：時間序列
+   ========================================================================== */
+defineTerms({
+  '時間序列': { en: 'time series', def: '依時間先後排好的一串觀測值，例如每天的捷運人次、每小時的用電量。分析時，順序本身就是資訊，不能隨意打亂。', example: '索引是 DatetimeIndex 的 Series。', lesson: '6-1' },
+  '重取樣': { en: 'resampling', def: '把時間序列改成另一種時間間隔：把細的資料點依時間切成等長的桶再彙總（降頻，例如日 → 週），或把粗的資料補成細的（升頻）。pandas 用 `.resample()`。', example: "`s.resample('W').sum()`：每天 → 每週合計。", lesson: '6-1' },
+  '移動平均': { en: 'moving average', def: '用一個固定長度的視窗沿著時間往前滑，每一格都取視窗內的平均，讓短期的起伏變平、趨勢浮出來。pandas 用 `.rolling(n).mean()`。', example: '7 天移動平均：每一天的值是「含當天在內往前 7 天」的平均。', lesson: '6-2' },
+  '季節性': { en: 'seasonality', def: '以固定週期重複出現的起伏，例如每週末人次較少、每年夏天用電較高。週期是已知、固定的，和不規則的景氣循環不同。', example: '捷運週末人次比平日少約四分之一。', lesson: '6-2' },
+});
+
+defineSources({
+  'm6-pd-ts': { title: 'pandas 文件：Time series / date functionality（DatetimeIndex、resample）', url: 'https://pandas.pydata.org/docs/user_guide/timeseries.html' },
+  'm6-pd-alias': { title: 'pandas 文件：Offset aliases（ME、MS、W、h 等頻率代碼）', url: 'https://pandas.pydata.org/docs/user_guide/timeseries.html#offset-aliases' },
+  'm6-pd-resample': { title: 'pandas 文件：DataFrame.resample（closed、label 參數）', url: 'https://pandas.pydata.org/docs/reference/api/pandas.DataFrame.resample.html' },
+  'm6-pd-3': { title: 'pandas 文件：What’s new in 3.0.0', url: 'https://pandas.pydata.org/docs/whatsnew/v3.0.0.html' },
+  'm6-pd-window': { title: 'pandas 文件：Windowing operations（rolling、center、min_periods）', url: 'https://pandas.pydata.org/docs/user_guide/window.html' },
+  'm6-sm-decomp': { title: 'statsmodels 文件：seasonal_decompose', url: 'https://www.statsmodels.org/stable/generated/statsmodels.tsa.seasonal.seasonal_decompose.html' },
+  'm6-fpp': { title: 'Hyndman & Athanasopoulos：Forecasting: Principles and Practice, 3rd ed.（第 3 章 時間序列分解）', url: 'https://otexts.com/fpp3/decomposition.html' },
+});
+
+function m6Marker(id) {
+  return `<defs><marker id="${id}" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" class="fill-ink"/></marker></defs>`;
+}
+
+/* 6-1 動畫資料：2026-11 每天的捷運人次（萬人次，模擬資料；和 pyrun 範例同一個亂數種子） */
+const M6_NOV = [150, 207, 203, 200, 202, 199, 150, 158, 202, 201, 208, 207, 206, 144, 150, 209, 197, 202, 194, 197, 139, 149, 197, 207, 206, 204, 190, 147, 150, 206];
+/* 6-2 動畫資料：2026-09-07（一）起 21 天 */
+const M6_SEP = [190, 197, 197, 188, 189, 138, 144, 191, 195, 183, 200, 192, 146, 142, 191, 196, 198, 193, 193, 148, 140];
+
+const M6_NOV_PY = `import numpy as np
+import pandas as pd
+
+rng = np.random.default_rng(7)
+days = pd.date_range('2026-11-01', '2026-11-30', freq='D')
+weekend = days.day_of_week >= 5            # 一 = 0 … 日 = 6
+riders = np.where(weekend, 150, 205) + rng.normal(0, 6, len(days))
+s = pd.Series(riders.round(0).astype(int), index=days, name='riders_10k')
+print(s.head(3))
+print(s.index.dtype, s.index.freqstr)
+
+weekly = s.resample('W').agg(['sum', 'mean', 'count'])
+print(weekly.round(1))
+print(s.resample('MS').sum())
+print(s.loc['2026-11-09':'2026-11-15'].sum())`;
+
+/* 6-1 心智模型：前 15 天 → 3 個週桶 → 3 個值 */
+const M6_X = (i) => 40 + i * 38;
+const M6_MODEL_SVG = (() => {
+  const vals = M6_NOV.slice(0, 15);
+  const buckets = [[0, 0], [1, 7], [8, 14]];
+  const sums = buckets.map(([a, b]) => vals.slice(a, b + 1).reduce((s, v) => s + v, 0));
+  const labels = ['11-01', '11-08', '11-15'];
+  const barH = (v) => (v / 1319) * 88;
+  let s = '<text x="20" y="28" font-size="20" font-weight="900">1　每天一個點（索引是日期）</text>';
+  vals.forEach((v, i) => {
+    s += `<circle cx="${M6_X(i)}" cy="60" r="9" style="fill:var(--m2)" class="stroke-ink" stroke-width="2"/>`;
+    if ([0, 7, 14].includes(i)) s += `<text x="${M6_X(i)}" y="94" text-anchor="middle" font-size="20">${i + 1}</text>`;
+  });
+  s += '<text x="20" y="128" font-size="20" font-weight="900" class="mono">2　resample(\'W\')：切成週桶</text>';
+  buckets.forEach(([a, b], k) => {
+    const x1 = M6_X(a) - 17;
+    const x2 = M6_X(b) + 17;
+    s += `<rect x="${x1}" y="140" width="${x2 - x1}" height="40" style="fill:var(--m6)" class="stroke-ink" stroke-width="3"/>`;
+    if (k) s += `<text x="${(x1 + x2) / 2}" y="167" text-anchor="middle" font-size="20" font-weight="900" class="on-color">${M6_X(a) === M6_X(1) ? '11-02～11-08' : '11-09～11-15'}</text>`;
+  });
+  s += '<text x="20" y="216" font-size="20" font-weight="900" class="mono">3　.sum()：每桶一個值</text>';
+  buckets.forEach(([a, b], k) => {
+    const cx = (M6_X(a) + M6_X(b)) / 2;
+    const h = barH(sums[k]);
+    s += `<rect x="${cx - 16}" y="${350 - h}" width="32" height="${h}" style="fill:var(--m6)" class="stroke-ink" stroke-width="3"/>`
+      + `<text x="${cx + (k ? 0 : 26)}" y="${350 - h - 10}" text-anchor="${k ? 'middle' : 'start'}" font-size="20" font-weight="900">${sums[k]}</text>`
+      + `<text x="${Math.max(cx, 36)}" y="376" text-anchor="middle" font-size="20">${labels[k]}</text>`;
+  });
+  s += '<line x1="12" x2="636" y1="350" y2="350" class="stroke-ink" stroke-width="3"/>';
+  return `<svg viewBox="0 0 650 386" role="img" aria-label="重取樣三步：上排是 11 月 1 日到 15 日每天一個點；中排用週日當分界切成三個週桶，第一桶只有 11 月 1 日一天；下排每桶加總成一個值，分別是 150、1319、1318，第一桶因為只有一天而特別小">${s}</svg>`;
+})();
+
+/* 6-1 第二張圖：月桶的標籤放在哪一天 */
+const M6_LABEL_SVG = `<svg viewBox="0 0 640 230" role="img" aria-label="同一個 11 月的桶，三種頻率代碼的標籤位置不同：MS 標在 11 月 1 日，也就是桶的左端；ME 標在 11 月 30 日，也就是右端；W 的週桶標在每週的星期日，也是右端">
+  ${m6Marker('m6a1')}
+  <rect x="80" y="70" width="480" height="56" style="fill:var(--m6)" class="stroke-ink" stroke-width="3"/>
+  <text x="320" y="106" text-anchor="middle" font-size="22" font-weight="900" class="on-color">2026 年 11 月：30 天一桶</text>
+  <text x="80" y="32" text-anchor="middle" font-size="20" font-weight="900" class="mono">'MS'</text>
+  <text x="80" y="58" text-anchor="middle" font-size="20">11-01</text>
+  <text x="560" y="32" text-anchor="middle" font-size="20" font-weight="900" class="mono">'ME'</text>
+  <text x="560" y="58" text-anchor="middle" font-size="20">11-30</text>
+  <path d="M80 140 V180 M560 140 V180" class="stroke-ink" stroke-width="3"/>
+  <text x="90" y="174" font-size="20">左端：月初</text>
+  <text x="550" y="174" text-anchor="end" font-size="20">右端：月底</text>
+  <text x="320" y="216" text-anchor="middle" font-size="20">'W'（= 'W-SUN'）的週桶也標在右端：星期日</text>
+</svg>`;
+
+const M6_ROLL_PY = `import numpy as np
+import pandas as pd
+import matplotlib.pyplot as plt
+
+rng = np.random.default_rng(11)
+days = pd.date_range('2026-09-07', periods=56, freq='D')   # 8 週，從星期一開始
+weekend = days.day_of_week >= 5
+trend = np.linspace(190, 202, len(days))
+riders = trend - np.where(weekend, 50, 0) + rng.normal(0, 5, len(days))
+s = pd.Series(riders.round(0), index=days, name='riders_10k')
+
+ma7 = s.rolling(7).mean()
+print(ma7.head(8).round(1))
+print('NaN count:', ma7.isna().sum())
+print(s.groupby(s.index.day_name()).mean().round(1).sort_values())
+
+fig, ax = plt.subplots(figsize=(8, 3.5))
+s.plot(ax=ax, alpha=0.4, label='daily')
+ma7.plot(ax=ax, linewidth=2.5, label='7-day mean')
+s.rolling(7, center=True).mean().plot(ax=ax, linestyle='--', label='7-day mean (center)')
+ax.set_ylabel('10k riders')
+ax.set_ylim(130, 225)
+ax.legend(loc='upper left', ncols=3, fontsize=8)
+fig.tight_layout()`;
+
+const M6_DECOMP_PY = `from statsmodels.tsa.seasonal import seasonal_decompose
+
+parts = seasonal_decompose(s, model='additive', period=7)
+print(parts.seasonal.head(7).round(1))     # 每個星期幾比平均高或低多少
+parts.plot()`;
+
+/* 6-2 心智模型：原始 = 趨勢 + 季節性 + 雜訊（示意） */
+const M6_DECOMP_SVG = (() => {
+  const n = 56;
+  const x = (i) => 150 + (i * 470) / (n - 1);
+  const noise = (i) => 6 * Math.sin(i * 2.7) * Math.cos(i * 1.3);
+  const trend = (i) => 190 + (12 * i) / (n - 1);
+  const season = (i) => ((i % 7) >= 5 ? -35.7 : 14.3);
+  const rows = [
+    ['原始資料', (i) => trend(i) + season(i) + noise(i), 'm2'],
+    ['＝ 趨勢', trend, 'm1'],
+    ['＋ 季節性', season, 'm4'],
+    ['＋ 雜訊', noise, 'm5'],
+  ];
+  return `<svg viewBox="0 0 640 380" role="img" aria-label="時間序列分解示意：原始資料等於緩慢上升的趨勢，加上每週重複一次、週末往下掉的季節性，再加上沒有規律的雜訊">
+    ${rows.map(([label, f, color], r) => {
+      const top = 14 + r * 92;
+      const vals = Array.from({ length: n }, (_, i) => f(i));
+      const lo = Math.min(...vals);
+      const hi = Math.max(...vals);
+      const y = (v) => top + 66 - ((v - lo) / (hi - lo || 1)) * 60;
+      const d = vals.map((v, i) => `${i ? 'L' : 'M'}${x(i).toFixed(1)} ${y(v).toFixed(1)}`).join(' ');
+      return `<rect x="140" y="${top}" width="490" height="78" class="fill-surface stroke-ink" stroke-width="2"/>`
+        + `<text x="10" y="${top + 46}" font-size="22" font-weight="900">${label}</text>`
+        + `<path d="${d}" fill="none" class="stroke-ink" stroke-width="6" stroke-linejoin="round"/><path d="${d}" fill="none" style="stroke:var(--${color})" stroke-width="3" stroke-linejoin="round"/>`;
+    }).join('')}
+  </svg>`;
+})();
+
+/* 6-2 第二張圖：結果放在視窗的哪一天 */
+const M6_ALIGN_SVG = (() => {
+  const cell = (i, y, isOn, isOut) => `<rect x="${30 + i * 66}" y="${y}" width="58" height="46" ${isOut ? 'class="fill-ink"' : isOn ? 'style="fill:var(--m0)" class="stroke-ink"' : 'class="fill-surface stroke-ink"'} stroke-width="2"/>`
+    + `<text x="${59 + i * 66}" y="${y + 31}" text-anchor="middle" font-size="20"${isOut ? ' class="fill-bg"' : ''}>${['一', '二', '三', '四', '五', '六', '日', '一', '二'][i]}</text>`;
+  let s = '<text x="30" y="30" font-size="20" font-weight="900" class="mono">rolling(7)：結果放在視窗最後一天</text>';
+  for (let i = 0; i < 9; i += 1) s += cell(i, 44, i <= 6, i === 6);
+  s += '<text x="30" y="140" font-size="20" font-weight="900" class="mono">rolling(7, center=True)：放在正中間</text>';
+  for (let i = 0; i < 9; i += 1) s += cell(i, 154, i <= 6, i === 3);
+  s += '<text x="30" y="236" font-size="20">黃色＝視窗涵蓋的 7 天，黑色＝結果寫在哪一天</text>';
+  return `<svg viewBox="0 0 640 250" role="img" aria-label="同一個從星期一到星期日的 7 天視窗：預設的 rolling(7) 把平均值寫在最後一天星期日；center=True 把平均值寫在正中間的星期四">${s}</svg>`;
+})();
+
+defineLessons({
+  '6-1': {
+    goals: [
+      '把日期欄轉成 DatetimeIndex，用字串切出一段時間',
+      "用 `resample('W')`、`resample('MS')` 把每天的資料彙總成每週、每月",
+      '看出邊界上不完整的時間桶，並用 count 檢查',
+    ],
+    analogy: {
+      text: ['[[重取樣]]像把一個月的發票依週分進信封：每張發票（每天的資料點）依日期放進對應的信封，最後每個信封寫上一個數字，例如合計金額。', '信封怎麼切（每週、每月）、信封上寫哪一天（週一還是週日）、寫合計還是平均，都要事先決定。'],
+      limit: ['真的信封裡少了幾張你會發現；pandas 的時間桶就算只裝了一天，也照樣算出一個合計，不會提醒你。所以重取樣後要另外看每桶有幾筆。'],
+    },
+    model: { svg: M6_MODEL_SVG, caption: "重取樣就是依時間的 groupby：先切桶，再對每桶做彙總。`'W'` 以星期日為一週的結尾，11 月 1 日剛好是星期日，所以自己成了一桶。" },
+    define: [
+      { term: '時間序列', en: 'time series', def: '依時間先後排好的一串觀測值，順序本身就是資訊。', example: '每天的捷運人次。' },
+      { term: '重取樣', en: 'resampling', def: '把時間序列改成另一種時間間隔，例如每天 → 每週，切桶後彙總。', example: "`s.resample('W').sum()`" },
+    ],
+    examples: {
+      blocks: [
+        '情境：你拿到 2026 年 11 月每天的捷運人次（單位萬人次，模擬資料），主管要「每週的總人次」。這是一份[[時間序列]]：每一列對應一天，前後順序有意義。',
+        'pandas 處理時間序列的前提是讓索引變成日期型別（DatetimeIndex）。從 CSV 讀進來的日期是文字，要先轉型（2-2）：`pd.read_csv(..., parse_dates=["date"], index_col="date")`，或讀完再 `df["date"] = pd.to_datetime(df["date"])`、`df = df.set_index("date")`。',
+        { type: 'table', head: ['想做的事', '寫法', '說明'], rows: [
+          ['選一段時間', "`s.loc['2026-11-09':'2026-11-15']`", '字串切片，兩端都包含'],
+          ['選整個月', "`s.loc['2026-11']`", '只寫到月，自動選整月'],
+          ['取出星期幾', '`s.index.day_of_week`', '一 = 0 … 日 = 6；舊寫法 `dayofweek` 在 pandas 3.1 會出現即將移除的警告'],
+          ['每週合計', "`s.resample('W').sum()`", "`'W'` = 週日結尾，標籤是週日"],
+          ['每月合計', "`s.resample('MS').sum()`", '標籤是月初；`ME` 的標籤是月底'],
+          ['每小時', "`s.resample('h').mean()`", '小寫 `h`；大寫 `H` 在 pandas 3 已不能用'],
+        ] },
+        { type: 'heading', id: 'anim', text: '一步一步看資料點裝進時間桶' },
+        '按「下一步」或「播放」，每一步把一天的資料點裝進它所屬的週桶。切換 `.sum()`、`.mean()`、`.count()`，看同一組桶算出來的數字有什麼不同。',
+        { type: 'widget', name: 'm6resample', props: { title: "s.resample('W')：11 月每天的捷運人次（萬）", startISO: '2026-11-01', values: M6_NOV } },
+        '裝完以後，`.sum()` 的第一桶只有 150、最後一桶只有 206，因為它們各只有一天；中間四桶都是 7 天，約 1,300。畫成長條圖，讀者會以為 11 月初和月底的運量崩跌。',
+        { type: 'heading', id: 'run', text: '自己跑一次' },
+        { type: 'widget', name: 'pyrun', props: {
+          title: '每天 → 每週、每月',
+          packages: ['pandas'],
+          code: M6_NOV_PY,
+          note: "預期輸出：週桶 sum 依序是 150、1319、1318、1287、1301、206，count 是 1、7、7、7、7、1；月合計 5581；11-09～11-15 合計 1318，和週桶 11-15 那列一樣。把 `'W'` 改成 `'W-MON'`，看分界和標籤怎麼變。",
+        } },
+        { type: 'heading', id: 'agg', text: '每一桶要用哪種彙總' },
+        '同樣是「每天 → 每週」，彙總方式取決於數字的意思。人次、營業額、用電度數可以相加，用 `sum`；氣溫、股價、匯率不能相加，加總後沒有意義。',
+        { type: 'table', head: ['資料', '彙總', '原因'], rows: [
+          ['捷運人次、營業額、用電度數', '`.sum()`', '量可以累加，一週的總量就是每天相加'],
+          ['氣溫、濕度、空氣品質指數', '`.mean()`', '狀態不能相加；一週的代表值取平均'],
+          ['每日最高溫', '`.max()`', '要的是「這週最熱的一天」'],
+          ['股價、匯率', '`.last()` 或 `.ohlc()`', '收盤價取最後一筆；`ohlc` 一次給開盤、最高、最低、收盤'],
+          ['任何資料（檢查用）', '`.count()`', '確認每一桶裝了幾筆，抓出不完整的桶'],
+        ] },
+        '反方向的升頻（例如每月 → 每天）用 `s.resample("D").asfreq()`，新冒出來的日期是 NaN；要補值再接 `.ffill()`（沿用上一筆）或 `.interpolate()`（線性內插）。升頻只是換格式，不會憑空多出資訊，補出來的值要在圖上標清楚。',
+        { type: 'svg', svg: M6_LABEL_SVG, caption: "標籤只是「這桶叫什麼名字」，不影響裝了哪些天；但和別的表合併時，標籤不一致就對不起來。" },
+        { type: 'heading', id: 'deep', text: '深入：桶的邊界、標籤與 pandas 3 的變化' },
+        "`resample` 有兩個控制邊界的參數：`closed` 決定分界那一刻屬於左邊還是右邊的桶，`label` 決定用哪一端當標籤。`'W'`、`'ME'` 這類以期末為準的頻率，預設 `closed='right'`、`label='right'`；`'MS'`、`'D'`、`'h'` 預設 `closed='left'`、`label='left'`。每天一筆的資料很少碰到差別，但每 5 分鐘一筆的感測資料，00:00 那一筆屬於前一天還是後一天，就會決定日合計。",
+        '不完整的桶有三種處理：報告裡標出「11-01、12-06 只有 1 天」；用 `.mean()` 取代 `.sum()`，比較的就是「每天平均」；或先把資料裁成完整的週再重取樣。用 `.agg(["sum", "count"])` 一起算，是最便宜的檢查。',
+        { type: 'legacy', rows: [
+          ["`resample('M')`、`'Q'`、`'Y'`（月底、季底、年底）", "pandas 2.2 起改名 `'ME'`、`'QE'`、`'YE'`；pandas 3 舊代碼直接報錯 `Invalid frequency: M`"],
+          ["`resample('H')`、`'T'`、`'S'`（小時、分、秒）", "改成小寫 `'h'`、`'min'`、`'s'`；pandas 3 大寫 `'H'` 報錯"],
+          ['`to_datetime` 預設奈秒精度 `datetime64[ns]`', 'pandas 3 起從字串或 date_range 建立時預設微秒 `datetime64[us]`（本課範例印出的 dtype）'],
+        ], note: '2026-12-10 用 pandas 3.0.2（與瀏覽器版相同）與 3.1.2 實測：`M`、`H` 都報錯，`ME`、`MS`、`W`、`h` 正常。網路上舊範例的 `M` 要改成 `ME` 或 `MS`。' },
+      ],
+    },
+    mistakes: [
+      { wrong: "日期還是文字欄就呼叫 `df.resample('W')`。", why: 'resample 需要日期型別的索引（或用 `on=` 指定日期欄），否則會報 `Only valid with DatetimeIndex...` 的 TypeError。', right: "讀檔時 `parse_dates=['date']`，再 `set_index('date')`；或 `df.resample('W', on='date')`。" },
+      { wrong: "週合計畫成長條圖，第一週和最後一週看起來大跌。", why: '邊界的桶只裝了部分天數，合計自然比較小，這不是真的下降。', right: "一起算 `count`；不完整的桶標出來、裁掉，或改用每天平均（`.mean()`）比較。" },
+      { wrong: "照網路上的舊範例寫 `resample('M')`。", why: "pandas 3 已移除 `M`（月底），會直接報錯；改名是為了和 `MS`（月初）區分清楚。", right: "月底用 `'ME'`、月初用 `'MS'`；小時用小寫 `'h'`。" },
+    ],
+    practice: [
+      { level: '深入思考', type: 'reveal', q: ['電表每 15 分鐘記錄一次「這 15 分鐘的用電度數」，時間戳記是區間的結束時間（00:15 代表 00:00～00:15）。你要算每天的總用電量。直接 `resample("D").sum()` 會出什麼問題？要怎麼改？'], answer: ["`'D'` 預設 `closed='left'`、`label='left'`：桶是 [00:00, 24:00)。戳記 00:00 的那一筆其實是前一天 23:45～24:00 的用電，卻被算進當天；當天 23:45～24:00 的用電（戳記為隔天 00:00）則跑到隔天。", "改法一：`resample('D', closed='right', label='left')`，讓 (00:00, 24:00] 屬於同一天，標籤仍用當天日期。改法二：先把索引往前移 15 分鐘（`s.index - pd.Timedelta('15min')`）改成區間起點，再用預設的 `resample('D')`。", "驗證：每天應該剛好 96 筆，`.agg(['sum', 'count'])` 看 count 是否都是 96；第一天和最後一天若不是 96 筆，就是不完整的桶。"] },
+    ],
+    keypoints: [
+      '時間序列的前提是 DatetimeIndex；有了它就能用字串切時間、用 resample 換間隔。',
+      "`resample` 是依時間的 groupby：`'W'` 週日結尾、`'MS'` 月初、`'ME'` 月底、`'h'` 小時。",
+      '邊界的桶常常不完整：一起算 count，不要把半桶當成下跌。',
+    ],
+    sources: ['m6-pd-ts', 'm6-pd-alias', 'm6-pd-resample', 'm6-pd-3'],
+  },
+
+  '6-2': {
+    goals: [
+      '用 `rolling(7).mean()` 算移動平均，說出開頭為什麼是 NaN',
+      '分辨預設（結果在視窗最後一天）與 `center=True` 的差別與用途',
+      '用星期幾的平均看出季節性，並知道 7 天視窗剛好把週循環抹平',
+    ],
+    analogy: {
+      text: ['[[移動平均]]像用一個 7 格的取景框沿著月曆往右滑：每滑一格，就把框裡 7 天的數字平均一次，寫在框的最後一天。', '週末人次少、平日多是固定重複的[[季節性]]。取景框剛好 7 格時，每個框裡永遠有 5 個平日和 2 個週末，週末的低谷就被平均掉了。'],
+      limit: ['取景框只是把資料變平，不會告訴你為什麼變平：它也會把真的突發事件（颱風停駛一天）一起抹淡、往後拖。看到移動平均下降，要回原始資料確認是哪一天造成的。'],
+    },
+    model: { svg: M6_DECOMP_SVG, caption: '把一條時間序列拆成三部分來看：緩慢的趨勢、固定週期的季節性、剩下的雜訊。移動平均的目的是把後兩者壓掉，讓趨勢浮出來。' },
+    define: [
+      { term: '移動平均', en: 'moving average', def: '固定長度的視窗沿時間滑動，每格取視窗內平均。', example: '`s.rolling(7).mean()`' },
+      { term: '季節性', en: 'seasonality', def: '以固定週期重複的起伏。', example: '每週末人次較少；每年夏天用電較高。' },
+    ],
+    examples: {
+      blocks: [
+        '情境：捷運公司想知道「9、10 月運量是不是在成長」。每天的數字上下跳 50 萬人次，幾乎都是週末造成的；要看出成長，得先把週的起伏拿掉。',
+        { type: 'heading', id: 'anim', text: '看視窗怎麼滑' },
+        '下面是 9 月 7 日（星期一）起 21 天的資料，藍圓點是平日、橘方塊是週末。先用 `rolling(7)` 播放一次，再切到 `rolling(3)` 與 `center=True` 比較。',
+        { type: 'widget', name: 'm6rolling', props: { title: 'rolling(n).mean()：捷運每天人次（萬）', startISO: '2026-09-07', values: M6_SEP, windows: [3, 7], yMin: 120, yMax: 210, unit: '萬' } },
+        '三件事：第一，`rolling(7)` 的前 6 天是 NaN，因為視窗還裝不滿 7 天。第二，`rolling(3)` 的線仍然每週掉一次，3 天的視窗遇到週末時有 2 天是週末，平均被拉低；`rolling(7)` 的線幾乎是平的，在 175～181 之間緩慢上升。第三，`center=True` 讓結果對齊視窗中間，開頭和結尾各有 3 天是 NaN。',
+        { type: 'svg', svg: M6_ALIGN_SVG, caption: '預設的寫法只用「今天和以前」的資料，適合每天更新的報表；置中的寫法用到未來 3 天，只適合事後回頭看。' },
+        { type: 'heading', id: 'run', text: '完整範例：8 週的運量' },
+        { type: 'widget', name: 'pyrun', props: {
+          title: 'rolling(7) 與星期幾的平均',
+          packages: ['pandas', 'matplotlib'],
+          code: M6_ROLL_PY,
+          note: '預期輸出：前 6 天 NaN（`NaN count: 6`），第 7 天起 177.6、177.7；星期日平均 145.6、星期六 147.8，平日在 193～198 之間。圖上細線每週掉一次，粗線（7 天平均）平穩上升，虛線（置中）比粗線早 3 天反應。',
+        } },
+        '讀這張圖的順序：先看粗線的方向回答「有沒有成長」，8 週大約從 178 升到 189 萬；再看細線和粗線的距離，週末那幾天離粗線最遠，那就是季節性；最後看有沒有哪一天特別偏離自己的星期幾，那才是值得追查的事件。只看細線，很容易把每週一的反彈誤認為「回升」。',
+        '最後一段 `groupby(s.index.day_name()).mean()` 是看季節性最直接的方法：週六日比平日少約 48 萬人次。這個差距就是要被 7 天視窗抹掉的部分；視窗長度要等於週期（或週期的整數倍），季節性才會完全平均掉。',
+        { type: 'table', head: ['資料的週期', '建議的視窗', '原因'], rows: [
+          ['每天一筆，有週循環（運量、營業額）', '`rolling(7)`', '每個視窗剛好一整週'],
+          ['每小時一筆，有日夜循環（用電、氣溫）', "`rolling(24)` 或 `rolling('24h')`", '每個視窗剛好一整天'],
+          ['每月一筆，有年循環（觀光人數）', '`rolling(12)`', '每個視窗剛好一整年'],
+          ['沒有明顯週期，只想去雜訊', '由小到大試幾個', '越長越平滑，但越慢反應'],
+        ] },
+        { type: 'heading', id: 'vs', text: '移動平均和重取樣差在哪' },
+        '兩者都在「把時間上的資料合併起來」，但輸出完全不同。重取樣（6-1）把 30 天變成 6 週，列數變少；移動平均把 30 天變成 30 天，每一天換成它附近幾天的平均。',
+        { type: 'table', head: ['', "`resample('W').mean()`", '`rolling(7).mean()`'], rows: [
+          ['輸出列數', '變少：每桶一列', '不變：每天一列'],
+          ['視窗', '固定的格子，彼此不重疊', '每天往右滑一格，前後重疊 6 天'],
+          ['開頭', '第一桶可能不完整', '前 6 天是 NaN'],
+          ['適合', '週報、月報的表格與長條圖', '每日折線圖上看趨勢'],
+        ] },
+        'rolling 不只能算平均：`rolling(7).sum()` 是近 7 天合計（疫情期間常見的「近七日」數字），`rolling(28).max()` 是近四週最高，`rolling(7).std()` 看波動是否變大。另一個常見的變形是 `ewm(span=7).mean()`（指數加權移動平均），越近的日子權重越大，反應比 rolling 快，開頭也不會是 NaN。',
+        { type: 'heading', id: 'deep', text: '深入：延遲、缺日與正式的季節分解' },
+        '延遲：預設的 `rolling(7)` 寫在視窗最後一天，代表的其實是 3 天前左右的水準。資料在某天突然上升，平均線要過幾天才跟上；所以在即時監控裡，移動平均比較適合確認趨勢，不適合發現突發事件。事後分析可以用 `center=True` 消除延遲，代價是最後 3 天沒有值。',
+        "缺日：`rolling(7)` 數的是「7 列」，不是「7 天」。資料中間少了一天（例如系統當機沒記錄），視窗就會跨到 8 天。日期索引可以改用 `rolling('7D')`，以時間長度為準；它預設 `min_periods=1`，開頭不會是 NaN，但前幾天只有 1、2 筆在平均，要自己決定要不要保留。",
+        { type: 'code', lang: 'python', title: '正式的季節分解（本機執行：uv add statsmodels）', code: M6_DECOMP_PY },
+        'statsmodels 的 `seasonal_decompose` 用的正是置中的移動平均估趨勢，再把每個星期幾的平均偏差當成季節性，剩下的就是雜訊，對應上面心智模型的三層。它假設季節性每週都一樣；週末效果逐年變化的資料，可以改用 STL（`statsmodels.tsa.seasonal.STL`）。需要更進一步的預測方法，見《機器學習基礎》。',
+      ],
+    },
+    mistakes: [
+      { wrong: '有週循環的每日資料用 `rolling(3)` 或 `rolling(5)` 平滑。', why: '視窗不是週期的整數倍，週末進出視窗時平均線仍會規律地上下跳，看起來像真的起伏。', right: '每日資料用 `rolling(7)`，每小時資料用 24，每月資料用 12。' },
+      { wrong: '每天更新的儀表板用 `center=True`。', why: '置中的平均要用到未來 3 天，最新 3 天永遠是 NaN；補資料後數字還會改變。', right: '即時報表用預設（結果在最後一天）；事後分析才用置中。' },
+      { wrong: '資料有缺日，仍用 `rolling(7)`，以為是 7 天平均。', why: '`rolling(7)` 數的是 7 列，缺一天就變成 8 天的平均。', right: "日期索引用 `rolling('7D')`；或先 `asfreq('D')` 補齊日期，讓缺的天明確變成 NaN。" },
+    ],
+    practice: [
+      { level: '深入思考', type: 'reveal', q: ['某連鎖餐廳每天營業額有週循環，另外每年農曆過年那週特別高。你用 `rolling(7).mean()` 畫了兩年的趨勢，發現每年 1～2 月都有一個「峰」，而且兩年的峰不在同一週。這代表什麼？要怎麼把它從趨勢裡分出來？'], answer: ['7 天視窗只抹掉週期 7 天的起伏，抹不掉每年一次的過年效應；而且農曆過年在國曆上的日期每年不同，所以峰的位置會移動，它不是固定週期，不能用一般的季節分解處理。', '做法：建一欄「是否在過年期間」的標記（依每年的農曆日期），先估計過年那幾天比一般同星期幾高多少，再把這部分扣掉後看趨勢；或在比較年增率時拿「過年週對過年週」比較。', '一般原則：固定週期（週、日夜）用視窗長度或季節分解處理；日期會移動的節日要另外建特徵。這也是預測模型常加「節日」特徵的原因（見《機器學習基礎》）。'] },
+    ],
+    keypoints: [
+      '`rolling(n).mean()` 每格取視窗內平均；前 n−1 格是 NaN，結果預設寫在視窗最後一天。',
+      '視窗長度等於季節週期（每日資料用 7），季節性才會被完全平均掉。',
+      '移動平均有延遲；即時報表用預設，事後分析才用 `center=True`，缺日時改用 `rolling("7D")`。',
+    ],
+    sources: ['m6-pd-window', 'm6-pd-ts', 'm6-sm-decomp', 'm6-fpp'],
+  },
+});
+</script>

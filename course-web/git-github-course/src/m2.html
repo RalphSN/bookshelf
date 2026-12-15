@@ -1,0 +1,523 @@
+<script>
+/* ==========================================================================
+   模組 2：分支與合併
+   指令示範與 commit 圖都在暫存目錄用 Git 2.47 實際跑過；commit id 縮寫成 2–3 個字元
+   ========================================================================== */
+defineTerms({
+  '分支': { en: 'branch', def: '一張指向某個 commit 的標籤，存成 `.git/refs/heads/` 底下的一個小檔案。在分支上 commit 時，標籤自動移到新 commit。', example: '`git switch -c feat` 建一張叫 feat 的標籤並切過去。', lesson: '2-1' },
+  'HEAD': { en: 'HEAD', def: '「你現在在哪裡」的標記。平常指向一個分支名稱，下一個 commit 會接在那個分支後面，並帶著它往前移。', example: '`.git/HEAD` 的內容是 `ref: refs/heads/main`。', lesson: '2-1' },
+  'fast-forward': { en: 'fast-forward', def: '合併時，如果目前分支的最新 commit 就是對方的祖先，Git 只把標籤往前移到對方的位置，不產生新 commit。', example: '`git merge feat` 印出 `Fast-forward`。', lesson: '2-2' },
+  '合併節點': { en: 'merge commit', def: '有兩個 parent 的 commit，記錄「這兩條歷史在這裡會合」。兩邊都有新 commit，或加了 `--no-ff` 時才會產生。', example: '`Merge made by the \'ort\' strategy.`', lesson: '2-2' },
+  '衝突': { en: 'merge conflict', def: '兩邊從共同祖先之後，都改了同一段內容（同一行或相鄰的行），Git 無法替你決定留哪一邊，於是停下來在檔案裡插入衝突標記，等你處理。', example: '`CONFLICT (content): Merge conflict in meeting.md`', lesson: '2-3' },
+  'rebase': { en: 'rebase', def: '把一串 commit 拆下來，一個一個重新套用到另一個基底上。內容相同，但 parent 變了，所以每個 commit 都會拿到新的雜湊。', example: '`git rebase main`：把目前分支的 commit 重放到 main 的最新 commit 後面。', lesson: '2-4' },
+});
+
+defineSources({
+  'm2-book-branch': { title: 'Pro Git 3.1：Branches in a Nutshell', url: 'https://git-scm.com/book/en/v2/Git-Branching-Branches-in-a-Nutshell' },
+  'm2-switch': { title: 'Git 文件：git-switch', url: 'https://git-scm.com/docs/git-switch' },
+  'm2-branch': { title: 'Git 文件：git-branch', url: 'https://git-scm.com/docs/git-branch' },
+  'm2-breaking': { title: 'Git 文件：BreakingChanges（Git 3.0 預計的變更）', url: 'https://git-scm.com/docs/BreakingChanges' },
+  'm2-downloads': { title: 'git-scm.com：Downloads（最新版本）', url: 'https://git-scm.com/downloads' },
+  'm2-book-merge': { title: 'Pro Git 3.2：Basic Branching and Merging', url: 'https://git-scm.com/book/en/v2/Git-Branching-Basic-Branching-and-Merging' },
+  'm2-merge': { title: 'Git 文件：git-merge（--ff、--no-ff、--ff-only、ort、merge.conflictStyle）', url: 'https://git-scm.com/docs/git-merge' },
+  'm2-gh-234': { title: 'GitHub Blog：Highlights from Git 2.34（ort 成為預設合併策略）', url: 'https://github.blog/open-source/git/highlights-from-git-2-34/' },
+  'm2-gh-235': { title: 'GitHub Blog：Highlights from Git 2.35（zdiff3）', url: 'https://github.blog/open-source/git/highlights-from-git-2-35/' },
+  'm2-gh-merge': { title: 'GitHub Docs：About merge methods on GitHub', url: 'https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/configuring-pull-request-merges/about-merge-methods-on-github' },
+  'm2-book-rebase': { title: 'Pro Git 3.6：Rebasing（The Perils of Rebasing）', url: 'https://git-scm.com/book/en/v2/Git-Branching-Rebasing' },
+  'm2-rebase': { title: 'Git 文件：git-rebase（RECOVERING FROM UPSTREAM REBASE、--update-refs）', url: 'https://git-scm.com/docs/git-rebase' },
+  'm2-push': { title: 'Git 文件：git-push（--force-with-lease、--force-if-includes）', url: 'https://git-scm.com/docs/git-push' },
+});
+
+/* 圖用的小工具：方框、箭頭、commit 圓點 */
+function m2Box(x, y, w, h, color, title, sub) {
+  const look = color ? `style="fill:var(--${color})" class="stroke-ink"` : 'class="fill-surface stroke-ink"';
+  const ink = color ? ' class="on-color"' : '';
+  const ty = sub ? y + h / 2 - 4 : y + h / 2 + 7;
+  return `<rect x="${x}" y="${y}" width="${w}" height="${h}" ${look} stroke-width="3"/>`
+    + `<text x="${x + w / 2}" y="${ty}" text-anchor="middle" font-size="19" font-weight="900"${ink}>${title}</text>`
+    + (sub ? `<text x="${x + w / 2}" y="${y + h / 2 + 20}" text-anchor="middle" font-size="18"${ink}>${sub}</text>` : '');
+}
+function m2Marker(id) {
+  return `<defs><marker id="${id}" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" class="fill-ink"/></marker></defs>`;
+}
+function m2Line(d, id) { return `<path d="${d}" class="stroke-ink" stroke-width="3" fill="none"${id ? ` marker-end="url(#${id})"` : ''}/>`; }
+function m2Dot(x, y, text, color, isGhost) {
+  const look = isGhost ? 'class="fill-surface stroke-ink" stroke-dasharray="6 5"' : `style="fill:var(--${color})" class="stroke-ink"`;
+  return `<circle cx="${x}" cy="${y}" r="26" ${look} stroke-width="3"/><text x="${x}" y="${y + 6}" text-anchor="middle" font-size="18" font-weight="900" class="mono${isGhost ? '' : ' on-color'}">${text}</text>`;
+}
+/* gitgraph 的 commit 資料 */
+function m2C(id, parents, lane, label) {
+  const commit = { id, parents };
+  if (lane) commit.lane = lane;
+  if (label) commit.label = label;
+  return commit;
+}
+
+/* 2-1：開分支、各自 commit、試著刪分支 */
+const M2_BRANCH_STEPS = [
+  { cmd: 'git commit -m "關於頁"', commits: [m2C('a1', []), m2C('b2', ['a1'])], refs: { main: 'b2' }, head: 'main', note: '起點：main 指向 b2，HEAD 指向 main。' },
+  { cmd: 'git switch -c feat', commits: [m2C('a1', []), m2C('b2', ['a1'])], refs: { main: 'b2', feat: 'b2' }, head: 'feat', note: '沒有新 commit，只多了一張標籤 feat，HEAD 改指向它。磁碟上只多了一個 41 位元組的檔案。' },
+  { cmd: 'git commit -m "登入頁"', commits: [m2C('a1', []), m2C('b2', ['a1']), m2C('f3', ['b2'], 1)], refs: { main: 'b2', feat: 'f3' }, head: 'feat', note: 'HEAD 指著 feat，所以是 feat 跟著新 commit 往前移；main 留在原地。' },
+  { cmd: 'git switch main', commits: [m2C('a1', []), m2C('b2', ['a1']), m2C('f3', ['b2'], 1)], refs: { main: 'b2', feat: 'f3' }, head: 'main', note: 'HEAD 回到 main，工作區換成 b2 的快照：`login.html` 從資料夾消失，它還好好地在 f3 裡。' },
+  { cmd: 'git commit -am "修錯字"', commits: [m2C('a1', []), m2C('b2', ['a1']), m2C('f3', ['b2'], 1), m2C('c4', ['b2'])], refs: { main: 'c4', feat: 'f3' }, head: 'main', note: '兩條線從 b2 分岔：main 和 feat 各有一個對方沒有的 commit。下一課要把它們合起來。' },
+  { cmd: 'git branch -d feat', commits: [m2C('a1', []), m2C('b2', ['a1']), m2C('f3', ['b2'], 1), m2C('c4', ['b2'])], refs: { main: 'c4', feat: 'f3' }, head: 'main', note: '被拒絕：`error: the branch \'feat\' is not fully merged`。f3 只有 feat 這張標籤指著，Git 不讓你隨手撕掉。' },
+];
+
+/* 2-2：同一個起點，兩種合併 */
+const M2_FF_START = [m2C('a1', []), m2C('b2', ['a1']), m2C('f3', ['b2']), m2C('f4', ['f3'])];
+const M2_FF_STEPS = [
+  { cmd: 'git log --oneline --graph --all', commits: M2_FF_START, refs: { main: 'b2', feat: 'f4' }, head: 'feat', note: 'feat 從 b2 長出 f3、f4；main 之後沒有新 commit。main 落後，但和 feat 在同一條線上。' },
+  { cmd: 'git switch main', commits: M2_FF_START, refs: { main: 'b2', feat: 'f4' }, head: 'main', note: '合併永遠是「把別的分支併進目前所在的分支」，所以先回到 main。' },
+  { cmd: 'git merge feat', commits: M2_FF_START, refs: { main: 'f4', feat: 'f4' }, head: 'main', note: '輸出 `Fast-forward`：main 標籤直接移到 f4，圖上一個新點都沒有。' },
+];
+const M2_NOFF_START = [m2C('a1', []), m2C('b2', ['a1']), m2C('f3', ['b2'], 1), m2C('f4', ['f3'], 1)];
+const M2_NOFF_STEPS = [
+  { cmd: 'git switch main', commits: M2_NOFF_START, refs: { main: 'b2', feat: 'f4' }, head: 'main', note: '同樣的起點。這裡把 feat 畫在下面一排只是為了看清楚，歷史和另一個分頁完全相同。' },
+  { cmd: 'git merge --no-ff feat', commits: [...M2_NOFF_START, m2C('m5', ['b2', 'f4'])], refs: { main: 'm5', feat: 'f4' }, head: 'main', note: '輸出 `Merge made by the \'ort\' strategy.`。新的 m5 有兩個 parent：b2 與 f4。歷史上留下「這兩個 commit 是一起進來的」。' },
+];
+/* 2-2：兩邊都有新 commit */
+const M2_DIVERGE_START = [m2C('a1', []), m2C('b2', ['a1']), m2C('f3', ['b2'], 1), m2C('f4', ['f3'], 1), m2C('c5', ['b2'])];
+const M2_DIVERGE_STEPS = [
+  { cmd: 'git commit -am "修錯字"', commits: M2_DIVERGE_START, refs: { main: 'c5', feat: 'f4' }, head: 'main', note: 'main 多了 c5。現在 main 不再是 feat 的祖先，兩條線分岔了。' },
+  { cmd: 'git merge --ff-only feat', commits: M2_DIVERGE_START, refs: { main: 'c5', feat: 'f4' }, head: 'main', note: '`fatal: Not possible to fast-forward, aborting.`：要求「只能 fast-forward」時，Git 拒絕，什麼都不改。' },
+  { cmd: 'git merge feat', commits: [...M2_DIVERGE_START, m2C('m6', ['c5', 'f4'])], refs: { main: 'm6', feat: 'f4' }, head: 'main', note: '不加選項，Git 自動做三方合併，產生合併節點 m6。這種情況不加 `--no-ff` 也一定有合併節點。' },
+];
+
+/* 2-3：衝突 */
+const M2_CONFLICT_GRAPH = [
+  { cmd: 'git commit -m "週會資訊"', commits: [m2C('a1', [])], refs: { main: 'a1' }, head: 'main', note: '`meeting.md` 第 2 行是「時間：週二 10:00」。' },
+  { cmd: 'git switch -c time && git commit -am "改到週三"', commits: [m2C('a1', []), m2C('t2', ['a1'], 1)], refs: { main: 'a1', time: 't2' }, head: 'time', note: '同事在 time 分支把第 2 行改成「週三 14:00」。' },
+  { cmd: 'git switch main && git commit -am "提早半小時"', commits: [m2C('a1', []), m2C('t2', ['a1'], 1), m2C('p3', ['a1'])], refs: { main: 'p3', time: 't2' }, head: 'main', note: '你在 main 把同一行改成「週二 09:30」。' },
+  { cmd: 'git merge time', commits: [m2C('a1', []), m2C('t2', ['a1'], 1), m2C('p3', ['a1'])], refs: { main: 'p3', time: 't2' }, head: 'main', note: '衝突：圖上**還沒有**合併節點。Git 停在「合併中」，`.git/MERGE_HEAD` 記著 t2，等你把檔案改好。' },
+  { cmd: 'git add meeting.md && git commit --no-edit', commits: [m2C('a1', []), m2C('t2', ['a1'], 1), m2C('p3', ['a1']), m2C('m4', ['p3', 't2'])], refs: { main: 'm4', time: 't2' }, head: 'main', note: '你 commit 的那一刻才產生合併節點 m4，內容是你決定的版本。' },
+];
+const M2_FILE_BEFORE = [{ t: '# 週會' }, { t: '時間：週二 09:30' }, { t: '地點：3F 會議室' }];
+const M2_FILE_CONFLICT = [
+  { t: '# 週會' },
+  { t: '<<<<<<< HEAD', k: 'mark' },
+  { t: '時間：週二 09:30', k: 'ours' },
+  { t: '=======', k: 'mark' },
+  { t: '時間：週三 14:00', k: 'theirs' },
+  { t: '>>>>>>> time', k: 'mark' },
+  { t: '地點：3F 會議室' },
+];
+const M2_FILE_FIXED = [{ t: '# 週會' }, { t: '時間：週三 09:30', k: 'fixed' }, { t: '地點：3F 會議室' }];
+const M2_CONFLICT_STEPS = [
+  { cmd: 'cat meeting.md', state: '狀態：main，乾淨', lines: M2_FILE_BEFORE, note: '合併前，你的 main 版本。' },
+  { cmd: 'git merge time', out: 'Auto-merging meeting.md\nCONFLICT (content): Merge conflict in meeting.md\nAutomatic merge failed; fix conflicts and then commit the result.', state: '狀態：合併中', lines: M2_FILE_CONFLICT, note: '第 1、3 行兩邊都沒改，照常保留。第 2 行兩邊都改了，Git 把兩個版本都寫進檔案，用三行標記圍起來。' },
+  { cmd: 'git status', out: 'On branch main\nYou have unmerged paths.\n  (fix conflicts and run "git commit")\n  (use "git merge --abort" to abort the merge)\n\nUnmerged paths:\n  (use "git add <file>..." to mark resolution)\n\tboth modified:   meeting.md', state: '狀態：合併中（meeting.md 未解決）', lines: M2_FILE_CONFLICT, note: '`both modified` 就是衝突的檔案。後悔可以 `git merge --abort`，回到合併前。' },
+  { cmd: '（在編輯器裡改檔案）', state: '狀態：合併中（meeting.md 未解決）', lines: M2_FILE_FIXED, note: '和同事討論後：日期用週三，時間用 09:30。三行標記全部刪掉。這一行是新寫的，兩邊都不是。' },
+  { cmd: 'git add meeting.md', out: 'On branch main\nAll conflicts fixed but you are still merging.\n  (use "git commit" to conclude merge)', state: '狀態：合併中（已標記為解決）', lines: M2_FILE_FIXED, note: '`git add` 在這裡的意思是「這個檔案我處理好了」。Git 不檢查你改得對不對。' },
+  { cmd: 'git commit --no-edit', out: '[main 9ff302b] Merge branch \'time\'', state: '狀態：main，合併完成', lines: M2_FILE_FIXED, note: '產生合併節點，合併結束。`--no-edit` 直接用預設訊息 `Merge branch \'time\'`。' },
+];
+
+/* 2-4：rebase 一個一個重放 */
+const M2_RB_BASE = [m2C('a1', []), m2C('b2', ['a1']), m2C('f1', ['b2'], 1), m2C('f2', ['f1'], 1), m2C('c3', ['b2'])];
+const M2_RB_F1 = m2C('f1x', ['c3'], 0, "f1'");
+const M2_RB_F2 = m2C('f2x', ['f1x'], 0, "f2'");
+const M2_REBASE_STEPS = [
+  { cmd: 'git switch feat', commits: M2_RB_BASE, refs: { main: 'c3', feat: 'f2' }, head: 'feat', note: 'feat 有 f1、f2；main 之後多了 c3。和 2-2 分岔的情況一樣。' },
+  { cmd: 'git rebase main　# Rebasing (1/2)', commits: [...M2_RB_BASE, M2_RB_F1], refs: { main: 'c3', feat: 'f2' }, head: '', note: 'Git 先跳到 c3（這段期間 HEAD 不在任何分支上），再把 f1 的改動套上去，做出新的 f1\'。改動一樣，parent 從 b2 換成 c3。' },
+  { cmd: 'git rebase main　# Rebasing (2/2)', commits: [...M2_RB_BASE, M2_RB_F1, M2_RB_F2], refs: { main: 'c3', feat: 'f2' }, head: '', note: '接著把 f2 套到 f1\' 後面，做出 f2\'。一次一個，照原本的順序。' },
+  { cmd: 'git rebase main　# Successfully rebased', commits: [...M2_RB_BASE, M2_RB_F1, M2_RB_F2], refs: { main: 'c3', feat: 'f2x' }, head: 'feat', note: '最後把 feat 標籤搬到 f2\'。原本的 f1、f2 還在儲存庫裡，只是沒有標籤指著它們；reflog 找得回來（4-2）。' },
+  { cmd: 'git switch main && git merge feat', commits: [...M2_RB_BASE, M2_RB_F1, M2_RB_F2], refs: { main: 'f2x', feat: 'f2x' }, head: 'main', note: '現在 main 是 feat 的祖先，合併變成 fast-forward：一條直線，沒有合併節點。' },
+];
+/* 2-4：已推上遠端的分支被 rebase（push 被拒與重複 commit 都是實際結果） */
+const M2_SHARED_BASE = [m2C('a1', []), m2C('u1', ['a1'], 1), m2C('u2', ['u1'], 1)];
+const M2_SHARED_NEW = [...M2_SHARED_BASE, m2C('c2', ['a1']), m2C('u1x', ['c2'], 0, "u1'"), m2C('u2x', ['u1x'], 0, "u2'")];
+const M2_SHARED_STEPS = [
+  { cmd: 'git push -u origin ui', commits: M2_SHARED_BASE, refs: { main: 'a1', ui: 'u2', 'origin/ui': 'u2' }, head: 'ui', note: 'ui 的兩個 commit 推上遠端。`origin/ui` 是你這台電腦記得的「遠端的 ui 在哪」（3-1）。同事可能已經拿去用。' },
+  { cmd: 'git switch main && git commit -am "修錯字"', commits: [...M2_SHARED_BASE, m2C('c2', ['a1'])], refs: { main: 'c2', ui: 'u2', 'origin/ui': 'u2' }, head: 'main', note: 'main 往前走了一步。' },
+  { cmd: 'git switch ui && git rebase main', commits: M2_SHARED_NEW, refs: { main: 'c2', ui: 'u2x', 'origin/ui': 'u2' }, head: 'ui', note: '本機的 ui 換成新的 u1\'、u2\'；遠端的 ui 還是舊的 u2。`git status -sb` 顯示 `ahead 3, behind 2`。' },
+  { cmd: 'git push', commits: M2_SHARED_NEW, refs: { main: 'c2', ui: 'u2x', 'origin/ui': 'u2' }, head: 'ui', note: '`! [rejected] ui -> ui (non-fast-forward)`：遠端的 u2 不在你的新歷史裡，一般 push 只接受 fast-forward。' },
+  { cmd: 'git pull --no-rebase', commits: [...M2_SHARED_NEW, m2C('mm', ['u2x', 'u2'])], refs: { main: 'c2', ui: 'mm', 'origin/ui': 'u2' }, head: 'ui', note: '照提示 pull 的結果：新舊兩份合在一起。`git log` 裡「按鈕」「配色」各出現兩次，改動相同、雜湊不同。' },
+];
+
+/* 2-2 用的實際輸出 */
+const M2_FF_OUT = `$ git switch main
+$ git merge feat
+Updating 1abfe5b..7d251e3
+Fast-forward
+ login.html | 2 ++
+ 1 file changed, 2 insertions(+)
+ create mode 100644 login.html
+$ git log --oneline --graph
+* 7d251e3 登入頁樣式
+* 57191fd 登入頁
+* 1abfe5b 關於頁
+* f535321 首頁`;
+const M2_NOFF_OUT = `$ git merge --no-ff feat -m "Merge branch 'feat'"
+Merge made by the 'ort' strategy.
+ login.html | 2 ++
+ 1 file changed, 2 insertions(+)
+ create mode 100644 login.html
+$ git log --oneline --graph
+*   6113dcd Merge branch 'feat'
+|\\
+| * 221bd52 登入頁樣式
+| * 23b331f 登入頁
+|/
+* 92eab4e 關於頁
+* 2dde8ab 首頁
+$ git cat-file -p HEAD
+tree 050bb2c53a267ea8840cd6b5e9ccb57f29381b7d
+parent 92eab4e892358dc6390b001f0e6d90f7c2b5593b
+parent 221bd523c7edd70e11abf50bc30375a468afe0bb
+author demo <demo@example.com> 1796916854 +0800`;
+
+defineLessons({
+  '2-1': {
+    goals: [
+      '說出分支和 HEAD 在磁碟上是什麼：兩個很小的文字檔',
+      '用 `git switch -c`、`git switch`、`git branch` 開分支、切換、查看',
+      '判斷一個分支能不能安全刪除，知道刪掉的是標籤不是 commit',
+    ],
+    analogy: {
+      text: ['一本書夾了好幾張便利貼：「我讀到這」「老師說考到這」。便利貼不是書的內容，只是標出某一頁。Git 的[[分支]]就是這種便利貼，貼在某個 [[commit]] 上。', '[[HEAD]] 是你手上正拿著的那一張。你每寫完一頁新的（新 commit），手上那張便利貼就跟著貼到新頁；其他便利貼不動。'],
+      limit: ['真的便利貼要你自己移動；分支標籤在你 commit 時由 Git 自動往前移，而且只移 HEAD 指著的那一張。另外，書頁只有一條順序，commit 卻可以從同一頁分岔出兩條路。'],
+    },
+    model: {
+      svg: `<svg viewBox="0 0 560 320" role="img" aria-label="分支與 HEAD 的關係：三個 commit a1、b2、c3 用箭頭從新指向舊；main 標籤指向 b2，feat 標籤指向 c3，HEAD 指向 feat 這張標籤">
+        ${m2Marker('m2a1')}
+        <text x="20" y="44" font-size="18" font-weight="900">HEAD 指向分支</text>
+        <text x="20" y="74" font-size="18" font-weight="900">分支指向 commit</text>
+        ${m2Dot(90, 230, 'a1', 'm2')}${m2Dot(230, 230, 'b2', 'm2')}${m2Dot(370, 230, 'c3', 'm2')}
+        ${m2Line('M344 230 H260', 'm2a1')}${m2Line('M204 230 H120', 'm2a1')}
+        <rect x="170" y="120" width="120" height="44" class="fill-surface stroke-ink" stroke-width="3"/>
+        <text x="230" y="149" text-anchor="middle" font-size="19" font-weight="900" class="mono">main</text>
+        <rect x="310" y="120" width="120" height="44" class="fill-surface stroke-ink" stroke-width="3"/>
+        <text x="370" y="149" text-anchor="middle" font-size="19" font-weight="900" class="mono">feat</text>
+        <rect x="310" y="30" width="120" height="44" style="fill:var(--m0)" class="stroke-ink" stroke-width="3"/>
+        <text x="370" y="59" text-anchor="middle" font-size="19" font-weight="900" class="on-color mono">HEAD</text>
+        ${m2Line('M230 164 V202', 'm2a1')}${m2Line('M370 164 V202', 'm2a1')}${m2Line('M370 74 V118', 'm2a1')}
+        <text x="20" y="300" font-size="18">commit 不會動；會動的是標籤</text>
+      </svg>`,
+      caption: 'commit 之間的箭頭從新指向舊（1-2）。在 feat 上再 commit 一次，新的 d4 會接在 c3 後面，feat 移到 d4，main 不動。',
+    },
+    define: [
+      { term: '分支', en: 'branch', def: '指向某個 commit 的可移動標籤，內容是那個 commit 的雜湊。', example: '`.git/refs/heads/feat`' },
+      { term: 'HEAD', en: 'HEAD', def: '指向「目前所在分支」的標籤；決定下一個 commit 接在哪、哪個分支跟著移動。', example: '`.git/HEAD`' },
+    ],
+    examples: {
+      blocks: [
+        { type: 'heading', id: 'worked', text: '完整範例：開分支做登入頁' },
+        '情境：網站的 main 已經有首頁和關於頁，隨時可以上線。你要做登入頁，做到一半不想影響 main。做法是開一個分支，在上面 commit，做完再合併（2-2）。',
+        { type: 'code', lang: 'bash', title: '開分支、commit、切回來（Windows 與 macOS 指令相同）', code: 'git switch -c feat          # 建立 feat 並切過去\n# 新增 login.html\ngit add login.html\ngit commit -m "登入頁"\ngit switch main             # 回到 main\ngit branch -v               # 列出分支與各自指向的 commit' },
+        { type: 'code', lang: 'text', title: '實際輸出（Git 2.47）', code: '$ git switch -c feat\nSwitched to a new branch \'feat\'\n$ git log --oneline --graph --all\n* 60a45af (HEAD -> feat) 登入頁\n* d80e95d (main) 關於頁\n* 83ef1f5 首頁\n$ git switch main\nSwitched to branch \'main\'\n$ git branch -v\n  feat 60a45af 登入頁\n* main d80e95d 關於頁' },
+        '`(HEAD -> feat)` 的意思是 HEAD 指著 feat。`git branch -v` 前面的星號標出目前所在的分支。切回 main 之後，`login.html` 會從資料夾消失，因為工作區換成 main 指的快照；它沒有被刪，還在 60a45af 裡。',
+        '下面的 commit 圖從同一個起點開始，按「下一步」看每個指令讓哪張標籤移動。最後一步試著刪掉還沒合併的 feat。',
+        { type: 'widget', name: 'gitgraph', props: { title: '開分支、各自 commit、試著刪分支', steps: M2_BRANCH_STEPS } },
+        { type: 'heading', id: 'files', text: '打開 .git 看：分支真的只是一個檔案' },
+        { type: 'code', lang: 'text', title: '在剛才的儲存庫裡（Windows 用 Git Bash）', code: '$ cat .git/HEAD\nref: refs/heads/feat\n$ cat .git/refs/heads/feat\n60a45af600c20f027e315459f76684ec2502eba2\n$ wc -c .git/refs/heads/feat\n41 .git/refs/heads/feat' },
+        { type: 'svg', svg: `<svg viewBox="0 0 560 340" role="img" aria-label="從 HEAD 找到 commit 的兩層指向：.git/HEAD 檔案寫著 ref: refs/heads/feat；.git/refs/heads/feat 檔案寫著 commit 雜湊 60a45af；那個雜湊就是登入頁的 commit">
+          ${m2Marker('m2a2')}
+          ${m2Box(20, 20, 520, 72, '', '.git/HEAD', 'ref: refs/heads/feat')}
+          ${m2Box(20, 134, 520, 72, '', '.git/refs/heads/feat', '60a45af…（40 個字元＋換行）')}
+          ${m2Box(20, 248, 520, 72, 'm2', 'commit 60a45af', '「登入頁」的快照')}
+          ${m2Line('M280 92 V132', 'm2a2')}${m2Line('M280 206 V246', 'm2a2')}
+          <text x="292" y="120" font-size="18">指向哪個分支</text>
+          <text x="292" y="234" font-size="18">指向哪個 commit</text>
+        </svg>`, caption: '開一個分支等於寫一個 41 位元組的檔案，所以分支再多也不佔空間。內容存在 commit 裡（1-2）。' },
+        { type: 'table', head: ['想做的事', '指令', '說明'], rows: [
+          ['建立並切過去', '`git switch -c feat`', '最常用。分支從目前的 commit 開始'],
+          ['只建立、不切換', '`git branch feat`', 'HEAD 留在原地，下一個 commit 不會進 feat'],
+          ['切換', '`git switch main`', '工作區換成那個分支的快照'],
+          ['列出分支', '`git branch -v`', '`*` 是目前所在；加 `-a` 連遠端追蹤分支一起列'],
+          ['目前在哪', '`git branch --show-current`', '只印分支名稱'],
+          ['刪除已合併的分支', '`git branch -d feat`', '還有獨有的 commit 時會拒絕'],
+          ['強制刪除', '`git branch -D feat`', '確定不要了才用；先看 `git log main..feat`'],
+        ], caption: '`git checkout` 也能切分支，但它同時負責還原檔案，容易打錯。`git switch` 只管切分支。' },
+        { type: 'heading', id: 'deep', text: '深入：切換分支時，工作區的修改去哪了' },
+        '工作區和暫存區（1-1）不屬於任何分支，它們只有一份。你改了檔案還沒 commit 就 `git switch`，Git 會試著把修改帶過去；如果目標分支的同一個檔案內容不同，帶過去會蓋掉，Git 就拒絕切換。',
+        { type: 'code', lang: 'text', title: '實際輸出：修改會被蓋掉時', code: '$ git switch feat\nerror: Your local changes to the following files would be overwritten by checkout:\n\ta.txt\nPlease commit your changes or stash them before you switch branches.\nAborting' },
+        '所以習慣是：切分支前先 `git status`，有修改就先 commit，或用 stash 暫時收起來（4-3）。',
+        '另一件事和名稱有關。`git init` 建出來的第一個分支，在 Git 2.x 預設叫 master，除非你設定了 `init.defaultBranch`（0-2）。Git 官方的 BreakingChanges 文件寫明，Git 3.0 起新儲存庫的預設分支會改成 main；3.0 目前還沒有發布日期。',
+        { type: 'timely', body: ['查證於 2026-12-12：git-scm.com 的最新版本是 2.56.1（2026-10-26）。BreakingChanges 文件列出 Git 3.0 預計把預設分支改為 main、新儲存庫的參照（refs）改用 reftable 格式儲存；`git checkout` 會和 `git switch`、`git restore` 一起保留，不會被移除。'] },
+      ],
+    },
+    mistakes: [
+      { wrong: '用 `git branch feat` 開分支，接著就開始 commit。', why: '`git branch` 只建標籤、不切換，HEAD 還指著 main，新 commit 全進了 main。', right: '用 `git switch -c feat` 一次建立並切換；commit 前看一眼 `git branch --show-current`。' },
+      { wrong: '以為 `git branch -D` 只是「收起來」，順手強刪一堆分支。', why: '分支被刪後，只靠它指著的 commit 就沒有名字可找，要翻 reflog 才救得回來（4-2）。', right: '先用 `-d`；被拒絕時跑 `git log main..feat` 看有哪些獨有的 commit，確定不要了才用 `-D`。' },
+      { wrong: '改到一半直接切到別的分支，以為修改會留在原本的分支。', why: '工作區不屬於任何分支，修改會跟著你走，或者讓切換被拒絕。', right: '切換前先 `git status`；有修改就先 commit，或 `git stash`（4-3）。' },
+    ],
+    practice: [
+      { level: '深入思考', type: 'reveal', q: ['你在 main 上，最新的 commit 是 c4。你執行 `git branch hotfix`，接著 commit 了兩次（d5、e6），才發現忘了切換。請說出現在 main 和 hotfix 各指向哪裡，以及怎麼只用分支指令，讓 d5、e6 只在 hotfix 上、main 回到 c4。'], answer: ['`git branch hotfix` 只在 c4 貼了一張 hotfix 標籤，HEAD 還指著 main。所以兩次 commit 讓 main 移到 e6，hotfix 停在 c4。', '讓 hotfix 指到 e6：`git branch -f hotfix main`；再 `git switch hotfix`，HEAD 換成指著 hotfix。', '讓 main 回到 c4：`git branch -f main HEAD~2`（現在 main 沒有被 HEAD 指著，才能用 -f 搬）。commit 本身完全沒動，只是兩張標籤換了位置；這組指令在暫存目錄實際跑過。'] },
+    ],
+    keypoints: [
+      '分支是一個寫著 commit 雜湊的小檔案；HEAD 指向目前所在的分支。',
+      'commit 時只有 HEAD 指著的分支會往前移，其他分支不動。',
+      '刪分支刪的是標籤；還有獨有 commit 的分支 `-d` 會拒絕，這是保護。',
+    ],
+    sources: ['m2-book-branch', 'm2-switch', 'm2-branch', 'm2-breaking', 'm2-downloads'],
+  },
+
+  '2-2': {
+    goals: [
+      '分辨 fast-forward 與三方合併：什麼時候會有合併節點',
+      '依需要選 `--ff-only`、預設、`--no-ff` 三種合併方式',
+      '看懂 GitHub 上三個合併按鈕各自留下什麼歷史',
+    ],
+    analogy: {
+      text: ['你和同事各自拿一份影印的企畫書去改。如果你這段時間完全沒動自己那份，同事改好拿回來，直接換成他的版本就好，這是 [[fast-forward]]。', '如果兩個人都改了，就得把兩份整合成一份新的，並在封面寫「這版整合了 A 和 B」。那份新版本就是[[合併節點]]。'],
+      limit: ['人工整合要逐頁比對；Git 是拿兩份和「影印當時的原稿」一起比，只要兩人改的不是同一段，就自動整合，不用你出手。同一段都改了才需要人來決定（2-3）。'],
+    },
+    model: {
+      svg: `<svg viewBox="0 0 560 400" role="img" aria-label="同一段歷史的兩種合併結果：上方 fast-forward，a1、b2、f3、f4 排成一直線，main 和 feat 都指向 f4，沒有新 commit；下方 --no-ff，f3、f4 在旁邊的線上，新增的合併節點 m5 有兩個 parent：b2 與 f4，main 指向 m5">
+        <text x="20" y="32" font-size="19" font-weight="900">fast-forward：標籤往前移</text>
+        ${m2Line('M86 100 H144')}${m2Line('M196 100 H254')}${m2Line('M306 100 H364')}
+        ${m2Dot(60, 100, 'a1', 'm2')}${m2Dot(170, 100, 'b2', 'm2')}${m2Dot(280, 100, 'f3', 'm3')}${m2Dot(390, 100, 'f4', 'm3')}
+        <text x="430" y="94" font-size="18" font-weight="900" class="mono">main</text>
+        <text x="430" y="120" font-size="18" font-weight="900" class="mono">feat</text>
+        <text x="20" y="160" font-size="18">沒有新 commit，歷史是一直線</text>
+        <text x="20" y="200" font-size="19" font-weight="900">--no-ff：多一個合併節點</text>
+        ${m2Line('M86 330 H144')}${m2Line('M190 312 C 220 270, 240 260, 254 260')}${m2Line('M306 260 H364')}${m2Line('M416 260 C 450 260, 470 290, 484 312')}${m2Line('M196 330 H474')}
+        ${m2Dot(60, 330, 'a1', 'm2')}${m2Dot(170, 330, 'b2', 'm2')}${m2Dot(280, 260, 'f3', 'm3')}${m2Dot(390, 260, 'f4', 'm3')}${m2Dot(500, 330, 'm5', 'm4')}
+        <text x="390" y="222" text-anchor="middle" font-size="18" font-weight="900" class="mono">feat</text>
+        <text x="500" y="384" text-anchor="middle" font-size="18" font-weight="900" class="mono">main</text>
+        <text x="20" y="384" font-size="18">m5 有兩個 parent</text>
+      </svg>`,
+      caption: '兩張圖的檔案內容完全相同，差別只在歷史上有沒有記下「這一批是一起併進來的」。',
+    },
+    define: [
+      { term: 'fast-forward', en: 'fast-forward', def: '目前分支的最新 commit 是對方的祖先時，合併只把標籤往前移，不產生新 commit。', example: '`Fast-forward`' },
+      { term: '合併節點', en: 'merge commit', def: '有兩個 parent 的 commit。兩邊都有新 commit 時一定會產生；加 `--no-ff` 時即使能 fast-forward 也會產生。', example: '`Merge made by the \'ort\' strategy.`' },
+    ],
+    examples: {
+      blocks: [
+        { type: 'heading', id: 'when', text: '先判斷：能不能 fast-forward' },
+        'Git 只看一件事：目前分支指的 commit，是不是對方的祖先（沿著對方的 parent 往回走走得到）。是，就能 fast-forward；不是，代表兩邊各有對方沒有的 commit，只能做出合併節點。',
+        { type: 'svg', svg: `<svg viewBox="0 0 560 370" role="img" aria-label="能不能 fast-forward 的兩種情況：A，main 在 b2、feat 在 f4，b2 是 f4 的祖先，可以 fast-forward；B，main 多了 c3、feat 在 f4，兩邊分岔，不能 fast-forward，要產生合併節點">
+          <text x="20" y="30" font-size="19" font-weight="900">A：main 是 feat 的祖先</text>
+          ${m2Line('M86 90 H144')}${m2Line('M196 90 H254')}${m2Line('M306 90 H364')}
+          ${m2Dot(60, 90, 'a1', 'm2')}${m2Dot(170, 90, 'b2', 'm2')}${m2Dot(280, 90, 'f3', 'm3')}${m2Dot(390, 90, 'f4', 'm3')}
+          <text x="170" y="144" text-anchor="middle" font-size="18" font-weight="900" class="mono">main</text>
+          <text x="390" y="144" text-anchor="middle" font-size="18" font-weight="900" class="mono">feat</text>
+          <text x="436" y="96" font-size="18" font-weight="900">✓ 可以 ff</text>
+          <text x="20" y="190" font-size="19" font-weight="900">B：兩邊各有新 commit</text>
+          ${m2Line('M86 250 H144')}${m2Line('M196 250 H254')}${m2Line('M186 271 C 210 320, 240 330, 254 330')}${m2Line('M306 330 H364')}
+          ${m2Dot(60, 250, 'a1', 'm2')}${m2Dot(170, 250, 'b2', 'm2')}${m2Dot(280, 250, 'c3', 'm2')}${m2Dot(280, 330, 'f3', 'm3')}${m2Dot(390, 330, 'f4', 'm3')}
+          <text x="280" y="214" text-anchor="middle" font-size="18" font-weight="900" class="mono">main</text>
+          <text x="430" y="336" font-size="18" font-weight="900" class="mono">feat</text>
+          <text x="330" y="256" font-size="18" font-weight="900">✗ 要合併節點</text>
+        </svg>`, caption: 'B 的情況，Git 會拿三個版本比對：b2（共同祖先）、c3、f4。這叫三方合併（three-way merge）。' },
+        { type: 'heading', id: 'worked', text: '完整範例：同一個起點，兩種合併' },
+        '情境：登入頁在 feat 做好了兩個 commit，main 這段時間沒人動。兩個分頁從同一個起點開始，一個用預設的 `git merge feat`，一個加 `--no-ff`。',
+        { type: 'tabs', label: '兩種合併', tabs: [
+          { label: 'git merge feat', blocks: [
+            { type: 'widget', name: 'gitgraph', props: { title: '預設：能 fast-forward 就 fast-forward', steps: M2_FF_STEPS } },
+            { type: 'code', lang: 'text', title: '實際輸出', code: M2_FF_OUT },
+          ] },
+          { label: 'git merge --no-ff feat', blocks: [
+            { type: 'widget', name: 'gitgraph', props: { title: '--no-ff：一定產生合併節點', steps: M2_NOFF_STEPS } },
+            { type: 'code', lang: 'text', title: '實際輸出', code: M2_NOFF_OUT },
+          ] },
+        ] },
+        '`git cat-file -p HEAD` 印出合併節點的內容：兩行 `parent`。一般 commit 只有一行，第一個 commit 沒有（1-2）。',
+        { type: 'heading', id: 'diverge', text: '兩邊都動過：三方合併' },
+        'main 這段時間也有人修了錯字，兩條線就分岔了。這時候 `--ff-only` 會直接拒絕，預設的 `git merge` 會自動做出合併節點。',
+        { type: 'widget', name: 'gitgraph', props: { title: '分岔之後的合併', steps: M2_DIVERGE_STEPS } },
+        { type: 'table', head: ['寫法', '能 fast-forward 時', '分岔時', '適合'], rows: [
+          ['`git merge --ff-only feat`', '移動標籤', '拒絕，什麼都不改', '只想「跟上」，不想意外產生合併節點'],
+          ['`git merge feat`（預設）', '移動標籤', '產生合併節點', '日常'],
+          ['`git merge --no-ff feat`', '產生合併節點', '產生合併節點', '想在歷史上留下「這一批是一個功能」'],
+        ], caption: '本書規範的做法：功能分支用 `--no-ff` 合併進 main，要整批回退時，退掉一個合併節點就好（4-1 revert）。' },
+        { type: 'heading', id: 'deep', text: '深入：GitHub 的三個合併按鈕' },
+        '在 GitHub 上合併 Pull Request（3-3）時，按鈕旁邊可以選三種方式。它們和本機指令的對應如下，差別在 main 的歷史長什麼樣。',
+        { type: 'table', head: ['按鈕', '做了什麼', 'main 上留下的', '代價'], rows: [
+          ['Create a merge commit（預設）', '等同 `--no-ff`', '原本每個 commit＋一個合併節點', '歷史有分岔線'],
+          ['Squash and merge', '把所有 commit 壓成一個新 commit', '一個 commit', '看不到原本每一步是什麼時候改的'],
+          ['Rebase and merge', '把每個 commit 重放到 main 上（2-4）', '一條直線，沒有合併節點', '每個 commit 都換新雜湊，committer 改成 GitHub'],
+        ], caption: '依 GitHub Docs〈About merge methods on GitHub〉，查證於 2026-12-12。儲存庫管理員可以關掉其中幾種。' },
+        '合併用的演算法叫 ort，從 Git 2.34 起是預設。Git 文件寫明，舊名稱 recursive 從 2.50 起只是 ort 的別名。平常不需要指定，看到輸出寫 `ort` 知道它是誰就好。',
+        '取捨：fast-forward 讓歷史短而直，但看不出哪幾個 commit 屬於同一個功能；合併節點保留這個資訊，代價是圖比較亂。團隊怎麼選屬於分支策略（5-1）。',
+      ],
+    },
+    mistakes: [
+      { wrong: '以為每次合併都會留下合併節點，事後想找「登入頁是哪次合進來的」卻找不到。', why: '能 fast-forward 時，預設只移標籤，不留任何紀錄。', right: '想留紀錄就用 `git merge --no-ff feat`；只想跟上別人的進度就用 `--ff-only`。' },
+      { wrong: '在 feat 上執行 `git merge main`，以為是把 feat 併進 main。', why: '`git merge X` 是把 X 併進「目前所在」的分支，方向剛好相反；main 一點都沒變。', right: '先 `git switch main`，確認 `git branch --show-current` 是 main，再 `git merge feat`。' },
+      { wrong: '工作區還有沒 commit 的修改，就直接合併。', why: '合併可能因為會蓋掉修改而被拒絕；就算成功，你也分不清哪些改動是合併帶來的。', right: '合併前 `git status` 要是乾淨的；有修改先 commit 或 stash（4-3）。' },
+    ],
+    practice: [
+      { level: '深入思考', type: 'reveal', q: ['團隊規定 main 只能用 `--no-ff` 合併功能分支。某天你要把 main 的最新進度帶進自己的 feat（feat 落後 main 三個 commit，自己沒有新 commit）。你應該在 feat 上用 `--no-ff` 嗎？說明你的選擇會讓歷史長什麼樣。'], answer: ['先判斷：feat 沒有自己的新 commit，代表 feat 指的 commit 是 main 的祖先，可以 fast-forward。', '如果用 `--no-ff`，feat 上會多一個合併節點，內容只是「跟上 main」；之後 feat 併回 main 時，這個節點也會進到 main，歷史上多一個沒有資訊量的點。', '比較好的做法是在 feat 上 `git merge --ff-only main`：只移標籤，歷史保持乾淨；如果它被拒絕，代表你其實有新 commit，再決定要合併還是 rebase（2-4）。規則「main 用 --no-ff」是為了標出功能的邊界，不是每次合併都要。'] },
+    ],
+    keypoints: [
+      '目前分支是對方的祖先，就能 fast-forward：只移標籤，沒有新 commit。',
+      '兩邊都有新 commit 時，Git 用共同祖先做三方合併，產生有兩個 parent 的合併節點。',
+      '`--ff-only` 只跟上、`--no-ff` 一定留紀錄；GitHub 的三個按鈕對應不同的歷史形狀。',
+    ],
+    sources: ['m2-book-merge', 'm2-merge', 'm2-gh-234', 'm2-gh-merge'],
+  },
+
+  '2-3': {
+    goals: [
+      '說出衝突什麼時候會發生：兩邊從共同祖先之後改了同一段',
+      '讀懂 `<<<<<<<`、`=======`、`>>>>>>>` 三種標記',
+      '照「status → 改檔 → add → commit」解決衝突，或用 `--abort` 回頭',
+    ],
+    analogy: {
+      text: ['兩個人拿同一份會議通知改。一個把「地點」改了，另一個把「備註」改了，秘書兩邊都收下就好。兩個人都改了「時間」，而且改得不一樣，秘書不能自己挑，只好把兩個版本並排寫上去，請你們決定。', '這就是[[衝突]]。Git 是那位秘書，衝突標記就是它並排寫上去的兩個版本。'],
+      limit: ['秘書看得懂內容，Git 看不懂。Git 只比對哪幾行變了，不管意思；兩邊改的行不相鄰，就算語意矛盾，Git 也會安靜地合併，不報衝突。'],
+    },
+    model: {
+      svg: `<svg viewBox="0 0 560 400" role="img" aria-label="三方合併時的衝突：共同祖先的時間是週二 10:00；main 改成週二 09:30，time 改成週三 14:00；兩邊都改了同一行而且改得不一樣，結果是衝突，Git 不替你決定">
+        ${m2Marker('m2a3')}
+        ${m2Box(170, 20, 220, 72, '', '共同祖先', '週二 10:00')}
+        ${m2Box(20, 170, 230, 72, 'm2', 'main（目前）', '週二 09:30')}
+        ${m2Box(310, 170, 230, 72, 'm3', 'time（合併進來）', '週三 14:00')}
+        ${m2Box(140, 310, 280, 72, 'm7', '衝突：同一行兩邊都改', 'Git 不替你決定')}
+        ${m2Line('M230 92 L150 168', 'm2a3')}${m2Line('M330 92 L410 168', 'm2a3')}
+        ${m2Line('M135 242 L230 308', 'm2a3')}${m2Line('M425 242 L330 308', 'm2a3')}
+      </svg>`,
+      caption: '只有一邊改的行，Git 直接採用改過的那邊；兩邊都改、而且改得不同，才是衝突。',
+    },
+    define: [
+      { term: '衝突', en: 'merge conflict', def: '合併時，兩邊從共同祖先之後都改了同一段（同一行或相鄰的行），Git 停下來，在檔案裡插入標記，等你決定最後的內容。', example: '`CONFLICT (content): Merge conflict in meeting.md`' },
+    ],
+    examples: {
+      blocks: [
+        { type: 'heading', id: 'when', text: '哪些改動會衝突' },
+        'Git 一行一行比對三個版本：共同祖先、目前分支、合併進來的分支。下表四種情況都在暫存目錄實際試過，每次都從同一份 `meeting.md` 開始。',
+        { type: 'table', head: ['main 改了', 'time 改了', '結果'], rows: [
+          ['第 2 行（時間）', '第 2 行（時間），改得不一樣', '衝突'],
+          ['第 3 行（地點）', '第 2 行（時間）', '衝突：相鄰的行算同一段'],
+          ['第 5 行（備註）', '第 2 行（時間）', '自動合併，兩邊的改動都保留'],
+          ['第 2 行', '第 2 行，改得一模一樣', '自動合併，沒有衝突'],
+        ], caption: '相鄰的行也會衝突，所以多人改同一個檔案時，盡量不要同時動緊鄰的段落。' },
+        { type: 'heading', id: 'worked', text: '完整範例：兩個人改了同一行' },
+        '情境：`meeting.md` 寫著週會時間。同事在 time 分支把時間改到週三 14:00，你在 main 把時間提早到週二 09:30。先看 commit 圖，再看檔案裡發生了什麼。',
+        { type: 'widget', name: 'gitgraph', props: { title: '衝突發生在哪一步', steps: M2_CONFLICT_GRAPH } },
+        '下面這個元件只看 `meeting.md`：每一步顯示指令的實際輸出、檔案內容，以及 Git 目前的狀態。每一行右邊的小標籤說明它從哪來。',
+        { type: 'widget', name: 'm2conflict', props: { title: '衝突標記出現與解決', file: 'meeting.md', steps: M2_CONFLICT_STEPS } },
+        { type: 'svg', svg: `<svg viewBox="0 0 560 300" role="img" aria-label="衝突標記的結構：七行內容依序是標題、<<<<<<< HEAD、main 的時間、=======、time 的時間、>>>>>>> time、地點。<<<<<<< 和 ======= 之間是目前分支 main 的版本，======= 和 >>>>>>> 之間是合併進來的 time 的版本">
+          <rect x="20" y="60" width="8" height="66" style="fill:var(--m2)" class="stroke-ink" stroke-width="2"/>
+          <rect x="20" y="174" width="8" height="66" style="fill:var(--m3)" class="stroke-ink" stroke-width="2"/>
+          <text x="40" y="40" font-size="18" class="mono"># 週會</text>
+          <text x="40" y="78" font-size="18" font-weight="900" class="mono">&lt;&lt;&lt;&lt;&lt;&lt;&lt; HEAD</text>
+          <text x="40" y="116" font-size="18" class="mono">時間：週二 09:30</text>
+          <text x="40" y="154" font-size="18" font-weight="900" class="mono">=======</text>
+          <text x="40" y="192" font-size="18" class="mono">時間：週三 14:00</text>
+          <text x="40" y="230" font-size="18" font-weight="900" class="mono">&gt;&gt;&gt;&gt;&gt;&gt;&gt; time</text>
+          <text x="40" y="268" font-size="18" class="mono">地點：3F 會議室</text>
+          ${m2Line('M206 72 H322')}${m2Line('M206 110 H322')}${m2Line('M206 148 H322')}${m2Line('M206 186 H322')}${m2Line('M206 224 H322')}
+          <text x="330" y="78" font-size="18" font-weight="900">開始，HEAD＝main</text>
+          <text x="330" y="116" font-size="18">main 這邊的內容</text>
+          <text x="330" y="154" font-size="18" font-weight="900">分隔線</text>
+          <text x="330" y="192" font-size="18">time 那邊的內容</text>
+          <text x="330" y="230" font-size="18" font-weight="900">結束＋分支名</text>
+        </svg>`, caption: '解決衝突，就是把這七行改成你要的樣子，三行標記一行都不留。' },
+        { type: 'code', lang: 'bash', title: '解決衝突的固定流程', code: 'git status                    # 看哪些檔案是 both modified\n# 在編輯器打開檔案，改成最後要的內容，刪掉三行標記\ngit diff --check              # 還有殘留的標記會列出來\ngit add meeting.md            # 標記為已解決\ngit commit --no-edit          # 完成合併\n\n# 想放棄這次合併，回到合併前：\ngit merge --abort' },
+        '`git diff --check` 在這裡很好用：實際試過，標記還留著時它會印出 `leftover conflict marker`，並以非 0 結束。VS Code 這類編輯器會在標記上方顯示按鈕，讓你一鍵保留某一邊；那只是替你刪標記，結果一樣要自己看過。',
+        { type: 'heading', id: 'deep', text: '深入：看見共同祖先的 zdiff3' },
+        '預設的標記只給兩邊的版本，你不知道原本是什麼，就很難判斷誰改了什麼。把 `merge.conflictStyle` 設成 `zdiff3`，標記中間會多一段 `|||||||`，列出共同祖先的內容。',
+        { type: 'code', lang: 'text', title: '同一個衝突，改用 zdiff3（實際輸出）', code: '$ git config --global merge.conflictStyle zdiff3\n$ git merge time\n$ cat meeting.md\n# 週會\n<<<<<<< HEAD\n時間：週二 09:30\n||||||| 80d1e36\n時間：週二 10:00\n=======\n時間：週三 14:00\n>>>>>>> time\n地點：3F 會議室' },
+        '現在一眼看得出：原本是週二 10:00，main 只改了時間，time 同時改了星期與時間。合理的整合是「週三 09:30」還是「週三 14:00」要問人，但至少你知道該問什麼。zdiff3 從 Git 2.35 開始提供，它和舊的 diff3 差在會把兩邊相同的開頭與結尾行移出衝突區，範圍更小。',
+        '邊界：衝突是逐行判斷的，所以圖片、Word 檔這類二進位檔沒有「行」可比，衝突時只能整個檔案選一邊。這類檔案要靠分工避免兩人同時改；大型二進位檔怎麼管理見 7-3。',
+      ],
+    },
+    mistakes: [
+      { wrong: '看到 `CONFLICT` 就慌了，刪掉資料夾重新 clone，或把檔案整個複製出去再貼回來。', why: '衝突時什麼都沒壞，Git 只是停下來等你；重新 clone 會丟掉本機還沒推上去的 commit。', right: '先 `git status` 看狀態；不想處理就 `git merge --abort`，回到合併前的樣子。' },
+      { wrong: '刪標記前沒看內容，或漏了一行標記就 `git add`、`git commit`。', why: 'Git 不檢查檔案內容，`<<<<<<<` 會原封不動地進到 commit，程式直接壞掉。', right: '`git add` 前先跑 `git diff --check`；程式專案再跑一次測試。' },
+      { wrong: '一律選「全部用我的」，例如 `git checkout --ours .`。', why: '同事那邊的修改整個消失，而且合併已經完成，之後很難察覺。', right: '一段一段看；不確定時用 zdiff3 看共同祖先，或直接問改的人。' },
+    ],
+    practice: [
+      { level: '深入思考', type: 'reveal', q: ['同事在 `price.py` 把第 10 行的 `TAX = 0.05` 改成 `TAX = 5`（改用百分比），你在第 40 行加了一行 `total = price * (1 + TAX)`。合併時沒有任何衝突。請說明為什麼 Git 沒擋下來，以及團隊可以用什麼機制抓到這類問題。'], answer: ['Git 的合併只比對行：第 10 行只有同事改、第 40 行只有你改，兩段不相鄰，所以自動合併，完全照規則做了。', '但兩個改動在語意上矛盾：合併後稅額會變成原本的 100 倍。這種叫語意衝突，Git 看不見。', '抓它要靠會「執行」程式碼的東西：單元測試、型別檢查，以及每次合併前在 CI 上跑一遍（6-2）。這也是為什麼「沒有衝突」不等於「合併後是對的」。'] },
+    ],
+    keypoints: [
+      '兩邊從共同祖先之後改了同一行或相鄰的行，才會衝突；只有一邊改的行會自動採用。',
+      '`<<<<<<<` 到 `=======` 是目前分支，`=======` 到 `>>>>>>>` 是合併進來的分支。',
+      '固定流程：status → 改檔刪標記 → diff --check → add → commit；放棄用 `git merge --abort`。',
+    ],
+    sources: ['m2-book-merge', 'm2-merge', 'm2-gh-235'],
+  },
+
+  '2-4': {
+    goals: [
+      '說出 rebase 做了什麼：把 commit 一個個重放到新基底上，產生新雜湊',
+      '在自己的分支上用 `git rebase main` 讓歷史變成一直線',
+      '判斷什麼時候不能 rebase：已推上遠端、別人在用的分支',
+    ],
+    analogy: {
+      text: ['你照著舊版食譜試做了兩道改良：多加蒜、少放糖。這時候食譜出了新版。[[rebase]] 就是拿新版食譜，把「多加蒜」「少放糖」照順序再做一次。', '做出來的是新的兩道菜：改良的內容一樣，但起點換成新版食譜。原本那兩盤沒有被修改，只是你不再端出來了。'],
+      limit: ['重做的菜一看就是新的；Git 重放的 commit 看起來和原本幾乎一樣（同樣的訊息、同樣的改動），很容易忘記它們其實是新 commit。別人手上若還有舊的那兩盤，兩份就會同時存在。'],
+    },
+    model: {
+      svg: `<svg viewBox="0 0 560 410" role="img" aria-label="rebase 前後：rebase 前，main 是 a1、b2、c3，feat 從 b2 分出 f1、f2；rebase 後，新的 f1 撇與 f2 撇接在 c3 後面排成一直線，feat 指向 f2 撇；原本的 f1、f2 用虛線表示，還在但沒有標籤指著">
+        <text x="20" y="30" font-size="19" font-weight="900">rebase 前</text>
+        ${m2Line('M86 130 H144')}${m2Line('M196 130 H254')}${m2Line('M190 112 C 220 74, 240 64, 254 64')}${m2Line('M306 64 H364')}
+        ${m2Dot(60, 130, 'a1', 'm2')}${m2Dot(170, 130, 'b2', 'm2')}${m2Dot(280, 130, 'c3', 'm2')}${m2Dot(280, 64, 'f1', 'm3')}${m2Dot(390, 64, 'f2', 'm3')}
+        <text x="318" y="136" font-size="18" font-weight="900" class="mono">main</text>
+        <text x="428" y="70" font-size="18" font-weight="900" class="mono">feat</text>
+        <text x="20" y="200" font-size="19" font-weight="900">rebase 後</text>
+        ${m2Line('M86 280 H144')}${m2Line('M196 280 H254')}${m2Line('M306 280 H364')}${m2Line('M416 280 H474')}
+        <path d="M186 301 C 210 340, 240 350, 254 350" class="stroke-ink" stroke-width="3" fill="none" stroke-dasharray="6 5"/>
+        <path d="M306 350 H364" class="stroke-ink" stroke-width="3" fill="none" stroke-dasharray="6 5"/>
+        ${m2Dot(60, 280, 'a1', 'm2')}${m2Dot(170, 280, 'b2', 'm2')}${m2Dot(280, 280, 'c3', 'm2')}${m2Dot(390, 280, "f1'", 'm3')}${m2Dot(500, 280, "f2'", 'm3')}
+        ${m2Dot(280, 350, 'f1', '', true)}${m2Dot(390, 350, 'f2', '', true)}
+        <text x="280" y="242" text-anchor="middle" font-size="18" font-weight="900" class="mono">main</text>
+        <text x="500" y="242" text-anchor="middle" font-size="18" font-weight="900" class="mono">feat</text>
+        <text x="20" y="400" font-size="18">虛線：原本的 f1、f2 還在，只是沒有標籤</text>
+      </svg>`,
+      caption: 'f1\' 和 f1 的改動相同，但 parent 不同，所以雜湊不同（1-2）。rebase 是「做新的」，不是「搬舊的」。',
+    },
+    define: [
+      { term: 'rebase', en: 'rebase', def: '把目前分支上、基底之後的 commit 一個一個重新套用到新的基底上，再把分支標籤移到最後一個新 commit。', example: '`git rebase main`' },
+    ],
+    examples: {
+      blocks: [
+        { type: 'heading', id: 'worked', text: '完整範例：讓自己的分支跟上 main' },
+        '情境：你在 feat 上做了登入頁與樣式兩個 commit，還沒推上去。這段時間 main 多了一個修錯字。你想讓 feat 接在最新的 main 後面，之後合併時是一直線。',
+        { type: 'widget', name: 'gitgraph', props: { title: 'rebase 把 commit 一個個重放', steps: M2_REBASE_STEPS } },
+        { type: 'code', lang: 'text', title: '實際輸出（雜湊全部換新）', code: '$ git switch feat\n$ git rebase main\nSuccessfully rebased and updated refs/heads/feat.\n$ git log --oneline --graph --all\n* e5997e2 登入頁樣式      ← 原本是 20e978e\n* 3f915d5 登入頁          ← 原本是 ab3de4b\n* b0d9d18 修錯字\n* 56db371 關於頁\n* eb6bfc1 首頁\n$ git reflog -4\ne5997e2 HEAD@{0}: rebase (finish): returning to refs/heads/feat\ne5997e2 HEAD@{1}: rebase (pick): 登入頁樣式\n3f915d5 HEAD@{2}: rebase (pick): 登入頁\nb0d9d18 HEAD@{3}: rebase (start): checkout main' },
+        'reflog 把過程記得清清楚楚：先 `checkout main`，再一次 `pick` 一個 commit，最後回到 feat。舊的 20e978e 還在，`git cat-file -t 20e978e` 回答 `commit`。',
+        { type: 'heading', id: 'conflict', text: '重放時遇到衝突' },
+        '每重放一個 commit，都可能和新基底衝突（2-3）。和合併不同的是，你可能要處理好幾次，每個 commit 一次。',
+        { type: 'code', lang: 'bash', title: 'rebase 衝突的三個出口', code: '# 改好檔案、刪掉標記之後\ngit add a.txt\ngit rebase --continue     # 繼續重放下一個\n\ngit rebase --skip         # 丟掉這一個 commit，繼續下一個\ngit rebase --abort        # 放棄，回到 rebase 之前的樣子' },
+        '一個常見的混淆：rebase 時，標記裡 HEAD 那一邊是「新基底加上已經重放好的部分」，另一邊才是你正在重放的 commit。Git 文件寫明，`--ours` 與 `--theirs` 在 rebase 裡和 merge 剛好相反。看標記底下的內容判斷，不要靠名稱。',
+        { type: 'heading', id: 'shared', text: '界線：已經推上去、別人在用的分支不要 rebase' },
+        '上面的例子安全，是因為 f1、f2 只在你的電腦上。如果這個分支已經推上 GitHub，別人手上就有舊的 commit。下面在暫存目錄用一個本機的遠端實際跑過：rebase 之後，一般 push 被拒絕；照提示 `git pull`，新舊兩份就合在一起。',
+        { type: 'widget', name: 'gitgraph', props: { title: '推上去之後才 rebase 會怎樣', steps: M2_SHARED_STEPS } },
+        { type: 'code', lang: 'text', title: '實際輸出', code: '$ git push\n ! [rejected]        ui -> ui (non-fast-forward)\nerror: failed to push some refs to \'.../remote.git\'\nhint: Updates were rejected because the tip of your current branch is behind\nhint: its remote counterpart.\n$ git pull --no-rebase\nMerge made by the \'ort\' strategy.\n$ git log --oneline | grep -c 按鈕\n2' },
+        '另一條路是強制推送，用新歷史蓋掉遠端。那樣遠端的 u1、u2 就消失了；已經拿到 u2、在上面繼續 commit 的同事，下次 pull 會遇到一樣的重複 commit，或者他的修改被你蓋掉。Git 文件對這件事說得很直接：改寫別人已經在上面工作的分支是壞主意，真正的解法是一開始就不要做。',
+        { type: 'svg', svg: `<svg viewBox="0 0 560 390" role="img" aria-label="能不能 rebase 的判斷流程：先問這些 commit 推上遠端了嗎；沒有，放心 rebase；有，再問還有別人在用嗎；有，用 merge 整合，不改寫共享的歷史；沒有，例如只有自己的 PR 分支，可以 rebase，但強制推送要加 lease">
+          ${m2Marker('m2a4')}
+          ${m2Box(20, 20, 520, 60, '', '這些 commit 推上遠端了嗎？')}
+          ${m2Line('M280 80 V102')}${m2Line('M140 102 H420')}${m2Line('M140 102 V128', 'm2a4')}${m2Line('M420 102 V128', 'm2a4')}
+          <text x="150" y="124" font-size="18" font-weight="900">沒有</text>
+          <text x="430" y="124" font-size="18" font-weight="900">有</text>
+          ${m2Box(20, 130, 240, 72, 'm3', '放心 rebase', '只有你看過')}
+          ${m2Box(300, 130, 240, 72, '', '還有別人在用嗎？', '同事、CI、fork')}
+          ${m2Line('M420 202 V240')}${m2Line('M145 240 H415')}${m2Line('M145 240 V296', 'm2a4')}${m2Line('M415 240 V296', 'm2a4')}
+          <text x="155" y="280" font-size="18" font-weight="900">有</text>
+          <text x="425" y="280" font-size="18" font-weight="900">沒有</text>
+          ${m2Box(20, 298, 250, 72, 'm7', '用 merge 整合', '不改寫共享的歷史')}
+          ${m2Box(290, 298, 250, 72, 'm4', '可以 rebase', '強制推送加 lease')}
+        </svg>`, caption: '「只有自己在用的 PR 分支」是常見的灰色地帶：可以 rebase，但推送要用 `git push --force-with-lease`，並先確認沒有人在上面加 commit。' },
+        { type: 'table', head: ['情況', '做法', '為什麼'], rows: [
+          ['自己的分支，還沒推', '`git rebase main`', '沒有人有舊 commit，改寫不影響任何人'],
+          ['自己的 PR 分支，已推，只有你用', '`git rebase main`，再 `git push --force-with-lease`', 'lease 確認遠端還是你上次看到的樣子才覆蓋，有人加了 commit 就拒絕'],
+          ['main、共用的分支', '`git merge`，不要 rebase', '大家都以它為基礎；改寫等於要求所有人手動修歷史'],
+          ['`git pull` 時本機有還沒推的 commit', '`git pull --rebase`', '只重放你自己那幾個還沒推的 commit，是安全的 rebase'],
+        ] },
+        { type: 'heading', id: 'deep', text: '深入：為什麼雜湊一定會變，以及 lease 的盲點' },
+        'commit 的內容包含 parent 的雜湊（1-2）。重放時 parent 換成新基底，內容就不同，雜湊必然不同；後面的 commit 寫著前一個的雜湊，於是一路全部換新。這正是 Git 保證「歷史被改過一定看得出來」的方式。',
+        '`--force-with-lease` 不帶參數時，比對的是你這台電腦記得的 `origin/ui`。Git 文件特別提醒：如果編輯器在背景自動 fetch，這個記憶會被悄悄更新，lease 就形同虛設。Git 另外提供 `--force-if-includes`，多檢查一步「遠端的最新 commit 是否已經整合進你的分支」，兩個一起用比較保險。',
+        '還有一個方便的選項 `git rebase --update-refs`：如果你把一個功能拆成好幾個疊在一起的分支，rebase 最上面那個時，會順便把中間那幾張分支標籤也搬到新 commit 上。互動式 rebase（`git rebase -i`）則能在重放時合併、改訊息、調順序，原理相同：一樣是做新的 commit。',
+      ],
+    },
+    mistakes: [
+      { wrong: '對已經推上 GitHub、同事也在用的分支執行 rebase，再強制推送。', why: '同事手上的舊 commit 和遠端的新歷史對不上，他得手動修，或在不知情下把舊 commit 合回來。', right: '共用的分支用 `git merge` 整合；rebase 只用在只有你有的 commit。' },
+      { wrong: 'rebase 之後 push 被拒絕，就照提示 `git pull` 再 push。', why: 'pull 會把舊的 commit 合回來，同樣的改動在歷史裡出現兩次（實際跑過：「按鈕」出現 2 次）。', right: '自己的分支：確認沒人在用後 `git push --force-with-lease`；共用的分支：一開始就不要 rebase。' },
+      { wrong: 'rebase 衝突時，以為 `--ours` 是自己的修改，直接 `git checkout --ours`。', why: 'rebase 裡 ours 是新基底，theirs 才是你正在重放的 commit，剛好和 merge 相反。', right: '打開檔案看標記底下的實際內容；想放棄就 `git rebase --abort`。' },
+    ],
+    practice: [
+      { level: '深入思考', type: 'reveal', q: ['你和同事共用 `report` 分支（已推上 GitHub）。你本機有 2 個還沒推的 commit，遠端則多了同事的 1 個 commit。請比較 `git pull`（預設合併）、`git pull --rebase`、以及「在 report 上 `git rebase origin/main` 再強推」三種做法，各自改寫了哪些 commit、會不會影響同事。'], answer: ['`git pull`（合併）：不改寫任何 commit，多一個合併節點。安全，但歷史多一個分岔。', '`git pull --rebase`：先拿到同事的 1 個 commit，再把你那 2 個還沒推的 commit 重放到它後面。被改寫的只有你自己那 2 個，同事從沒見過它們，所以不影響任何人，之後一般 push 就能成功。', '`git rebase origin/main` 再強推：會改寫 report 上所有不在 main 裡的 commit，包括已經推上去、同事也有的那些。同事的本機歷史和遠端對不上。結論：要改寫的 commit 是否「只有你有」，是判斷能不能 rebase 的標準；`pull --rebase` 符合，第三種不符合。'] },
+    ],
+    keypoints: [
+      'rebase 把 commit 一個個重放到新基底，改動相同但雜湊全部換新；舊的 commit 還在，reflog 找得回來。',
+      '只 rebase 只有你自己有的 commit；已推上去、別人在用的分支用 merge。',
+      '不得不改寫自己已推的分支時，用 `--force-with-lease`（最好加 `--force-if-includes`），不要用 `--force`。',
+    ],
+    sources: ['m2-book-rebase', 'm2-rebase', 'm2-push', 'm2-gh-merge'],
+  },
+});
+</script>

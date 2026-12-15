@@ -1,0 +1,229 @@
+<script>
+/* ==========================================================================
+   模組 6：測試與文件
+   ========================================================================== */
+defineTerms({
+  '單元測試': { en: 'unit test', def: '只測一個函式或類別，不碰網路、資料庫、時鐘這類外部的東西。跑得快，壞掉時很容易知道是哪裡。', example: '給 `TokenBucket` 一個假的時間，檢查第 6 個請求會被擋。', lesson: '6-1' },
+  '整合測試': { en: 'integration test', def: '把好幾個部分接在一起測：路由、middleware、驗證、資料庫一起跑，檢查它們合起來的行為。', example: '用 `app.request()` 送一個 Webhook，檢查資料庫裡多了一筆工作。', lesson: '6-1' },
+  'OpenAPI': { en: 'OpenAPI Specification', def: '描述 HTTP API 的標準格式（JSON 或 YAML）：有哪些路徑、方法、參數、每種狀態碼回什麼結構。人看得懂，工具也讀得懂。', example: '`openapi: 3.2.0`，`paths./api/v1/jobs/{id}.get.responses.200`。', lesson: '6-2' },
+  '合約測試': { en: 'contract test', def: '檢查 API 實際的回應是否符合文件（合約）寫的結構。文件和程式不一致時，測試就失敗。', example: '回應多了文件沒寫的欄位 `last_error`，測試失敗。', lesson: '6-2' },
+});
+
+defineSources({
+  'm6-node-test': { title: 'Node.js 文件：Test runner（node:test，v20.0.0 起 Stable）', url: 'https://nodejs.org/api/test.html' },
+  'm6-node-ts': { title: 'Node.js 文件：Modules: TypeScript（型別剝除 v23.6.0 起預設開啟，v25.2.0 起 Stable）', url: 'https://nodejs.org/api/typescript.html' },
+  'm6-hono-testing': { title: 'Hono 文件：Testing（app.request）', url: 'https://hono.dev/docs/guides/testing' },
+  'm6-vitest': { title: 'Vitest（npm 套件頁）', url: 'https://www.npmjs.com/package/vitest' },
+  'm6-oas32': { title: 'OpenAPI Specification v3.2.0（2025-09-19，含版本歷史）', url: 'https://spec.openapis.org/oas/v3.2.0.html' },
+  'm6-oas-upgrade': { title: 'OpenAPI Initiative：Upgrading from OpenAPI 3.1 to 3.2', url: 'https://learn.openapis.org/upgrading/v3.1-to-v3.2.html' },
+  'm6-zod-json': { title: 'Zod 文件：JSON Schema（toJSONSchema；fromJSONSchema 為實驗功能）', url: 'https://zod.dev/json-schema' },
+  'm6-scalar-parser': { title: '@scalar/openapi-parser（npm 套件頁）', url: 'https://www.npmjs.com/package/@scalar/openapi-parser' },
+  'm6-hono-zod-openapi': { title: '@hono/zod-openapi（npm 套件頁）', url: 'https://www.npmjs.com/package/@hono/zod-openapi' },
+});
+
+function m6Box(x, y, w, h, color, title, sub) {
+  const look = color ? `style="fill:var(--${color})" class="stroke-ink"` : 'class="fill-surface stroke-ink"';
+  const ink = color ? ' class="on-color"' : '';
+  const ty = sub ? y + h / 2 - 4 : y + h / 2 + 7;
+  return `<rect x="${x}" y="${y}" width="${w}" height="${h}" ${look} stroke-width="3"/>`
+    + `<text x="${x + w / 2}" y="${ty}" text-anchor="middle" font-size="18" font-weight="900"${ink}>${title}</text>`
+    + (sub ? `<text x="${x + w / 2}" y="${y + h / 2 + 20}" text-anchor="middle" font-size="16"${ink}>${sub}</text>` : '');
+}
+function m6Marker(id) {
+  return `<defs><marker id="${id}" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" class="fill-ink"/></marker></defs>`;
+}
+function m6Line(d, id) { return `<path d="${d}" class="stroke-ink" stroke-width="3" fill="none" marker-end="url(#${id})"/>`; }
+
+/* 6-2 文件樹：每列 [縮排層級, 文字, 是否標色] */
+const M6_TREE = [[0, 'openapi: 3.2.0'], [0, 'info'], [0, 'paths'], [1, '/api/v1/jobs/{id}'], [2, 'get'], [3, 'responses'], [4, '200 → $ref', true], [0, 'components'], [1, 'schemas'], [2, 'JobView', true]];
+
+const M6_BUCKET_TEST = "import assert from 'node:assert/strict';\nimport { describe, it } from 'node:test';\nimport { TokenBucket } from '../src/rate-limit.ts';\n\ndescribe('TokenBucket', () => {\n  it('allows a burst up to capacity, then rejects', () => {\n    const bucket = new TokenBucket(3, 1, 0);\n    const results = [0, 0, 0, 0].map(() => bucket.take(0).allowed);\n    assert.deepEqual(results, [true, true, true, false]);\n  });\n\n  it('refills one token per second', () => {\n    const bucket = new TokenBucket(1, 1, 0);\n    bucket.take(0);\n    assert.equal(bucket.take(500).allowed, false);\n    assert.equal(bucket.take(1_000).allowed, true);\n  });\n\n  it('never stores more than capacity after a long idle', () => {\n    const bucket = new TokenBucket(2, 1, 0);\n    const results = [0, 0, 0].map(() => bucket.take(3_600_000).allowed);\n    assert.deepEqual(results, [true, true, false]);\n  });\n});";
+const M6_API_TEST = "// test/api.test.ts（節錄：省略「竄改後回 401」那個測試）\nimport assert from 'node:assert/strict';\nimport { beforeEach, describe, it } from 'node:test';\nimport { createApp } from '../src/app.ts';\nimport { openDb } from '../src/db.ts';\nimport { signWebhook } from '../src/webhook.ts';\n\nconst secret = Buffer.from('test-only-secret');\nconst body = JSON.stringify({ type: 'payment.succeeded', data: { orderId: 42, amount: 1290 } });\n\nfunction setup() {\n  let clock = 1_800_000_000_000;\n  const db = openDb(':memory:');\n  const app = createApp({ db, webhookSecret: secret, clientKey: () => 'test-client', now: () => clock });\n  const sendWebhook = (id: string, payload = body) => {\n    const timestamp = Math.floor(clock / 1000);\n    const signature = signWebhook(secret, id, timestamp, body);\n    return app.request('/api/v1/webhooks/payments', {\n      method: 'POST',\n      headers: { 'webhook-id': id, 'webhook-timestamp': String(timestamp), 'webhook-signature': signature },\n      body: payload,\n    });\n  };\n  return { db, app, sendWebhook, tick: (ms: number) => { clock += ms; } };\n}\n\ndescribe('POST /api/v1/webhooks/payments', () => {\n  let ctx: ReturnType<typeof setup>;\n  beforeEach(() => { ctx = setup(); });\n\n  it('queues one job when the same event arrives twice', async () => {\n    const first = await ctx.sendWebhook('evt_1');\n    const second = await ctx.sendWebhook('evt_1');\n    assert.deepEqual(await first.json(), { received: true, duplicate: false });\n    assert.deepEqual(await second.json(), { received: true, duplicate: true });\n    const { count } = ctx.db.prepare('SELECT COUNT(*) AS count FROM jobs').get() as { count: number };\n    assert.equal(count, 1);\n  });\n});\n\ndescribe('rate limit on /api/v1/orders/:id/receipts', () => {\n  it('returns 429 with Retry-After after 5 quick requests, then recovers', async () => {\n    const { app, tick } = setup();\n    const responses: Response[] = [];\n    for (let i = 0; i < 6; i++) responses.push(await app.request('/api/v1/orders/42/receipts', { method: 'POST' }));\n    assert.deepEqual(responses.map((r) => r.status), [202, 202, 202, 202, 202, 429]);\n    assert.equal(responses[5].headers.get('Retry-After'), '1');\n    tick(1_000);\n    assert.equal((await app.request('/api/v1/orders/42/receipts', { method: 'POST' })).status, 202);\n  });\n});";
+const M6_SCRIPTS = "{\n  \"type\": \"module\",\n  \"scripts\": {\n    \"dev\": \"node --watch src/server.ts\",\n    \"test\": \"node --test\",\n    \"typecheck\": \"tsc --noEmit\"\n  }\n}";
+const M6_RUN = "▶ POST /api/v1/webhooks/payments\n  ✔ queues one job when the same event arrives twice (102.3116ms)\n  ✔ returns 401 in the unified error format when the body was tampered (1.2337ms)\n✔ POST /api/v1/webhooks/payments (104.2468ms)\n▶ rate limit on /api/v1/orders/:id/receipts\n  ✔ returns 429 with Retry-After after 5 quick requests, then recovers (3.0821ms)\n✔ rate limit on /api/v1/orders/:id/receipts (3.2028ms)\n▶ TokenBucket\n  ✔ allows a burst up to capacity, then rejects (2.0834ms)\n  ✔ refills one token per second (0.3228ms)\n  ✔ never stores more than capacity after a long idle (0.1064ms)\n✔ TokenBucket (3.2322ms)\n▶ verifyWebhook\n  ✔ accepts a correctly signed request (5.6074ms)\n  ✔ rejects when one byte of the body changes (0.1882ms)\n  ✔ rejects a valid signature older than 5 minutes (0.1012ms)\n✔ verifyWebhook (6.6104ms)\nℹ tests 9\nℹ suites 4\nℹ pass 9\nℹ fail 0\nℹ cancelled 0\nℹ skipped 0\nℹ todo 0\nℹ duration_ms 2295.2773";
+const M6_OPENAPI = "// src/openapi.ts（節錄：省略 Webhook 那個路徑）\nimport { z } from 'zod';\nimport { ErrorBody, JobView, PaymentEvent, WebhookAck } from './schemas.ts';\n\nconst schema = (s: z.ZodType) => z.toJSONSchema(s, { target: 'draft-2020-12' });\nconst json = (ref: string) => ({ 'application/json': { schema: { $ref: `#/components/schemas/${ref}` } } });\n\n/** 文件由 zod schema 產生：程式和文件用同一份定義 */\nexport const openApiDocument = {\n  openapi: '3.2.0',\n  info: { title: 'Shop API', version: '1.0.0' },\n  paths: {\n    // '/api/v1/webhooks/payments': { post: { … } },\n    '/api/v1/jobs/{id}': {\n      get: {\n        summary: '查詢背景工作狀態',\n        parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'integer' } }],\n        responses: {\n          '200': { description: '工作狀態', content: json('JobView') },\n          '404': { description: '找不到', content: json('ErrorBody') },\n          '429': { description: '請求太頻繁', headers: { 'Retry-After': { schema: { type: 'integer' } } }, content: json('ErrorBody') },\n        },\n      },\n    },\n  },\n  components: {\n    schemas: { PaymentEvent: schema(PaymentEvent), WebhookAck: schema(WebhookAck), JobView: schema(JobView), ErrorBody: schema(ErrorBody) },\n  },\n} as const;";
+const M6_CONTRACT = "import assert from 'node:assert/strict';\nimport { describe, it } from 'node:test';\nimport { z } from 'zod';\nimport { createApp } from '../src/app.ts';\nimport { openDb } from '../src/db.ts';\nimport { openApiDocument } from '../src/openapi.ts';\n\nconst app = createApp({ db: openDb(':memory:'), webhookSecret: Buffer.from('test-only-secret'), clientKey: () => 'contract', now: () => 1_800_000_000_000 });\n\ntype JsonSchema = Parameters<typeof z.fromJSONSchema>[0];\ntype Doc = { paths: Record<string, Record<string, { responses: Record<string, { content?: Record<string, { schema: { $ref: string } }> }> }>>; components: { schemas: Record<string, JsonSchema> } };\nconst doc = openApiDocument as unknown as Doc;\n\n/** 從文件找出「這個路徑、方法、狀態碼」應有的 schema，轉成 zod 來驗證 */\nfunction documentedSchema(path: string, method: string, status: number): z.ZodType {\n  const response = doc.paths[path]?.[method]?.responses[String(status)];\n  assert.ok(response, `文件沒有寫 ${method.toUpperCase()} ${path} 會回 ${status}`);\n  const ref = response.content?.['application/json']?.schema.$ref ?? '';\n  const name = ref.split('/').pop() ?? '';\n  return z.fromJSONSchema(doc.components.schemas[name]);\n}\n\nasync function expectMatchesDoc(path: string, method: string, res: Response): Promise<void> {\n  const result = documentedSchema(path, method, res.status).safeParse(await res.json());\n  assert.ok(result.success, `${method.toUpperCase()} ${path} ${res.status} 的回應和文件不符：${JSON.stringify(result.error?.issues)}`);\n}\n\ndescribe('responses match openapi document', () => {\n  it('GET /api/v1/jobs/{id} returns documented bodies for 200 and 404', async () => {\n    await app.request('/api/v1/orders/42/receipts', { method: 'POST' });\n    await expectMatchesDoc('/api/v1/jobs/{id}', 'get', await app.request('/api/v1/jobs/1'));\n    await expectMatchesDoc('/api/v1/jobs/{id}', 'get', await app.request('/api/v1/jobs/999'));\n  });\n});";
+
+const M6_JOBVIEW_SPEC = { required: ['id', 'type', 'status', 'attempts', 'lastError'], props: { id: 'integer', type: 'string', status: ['queued', 'running', 'done', 'dead'], attempts: 'integer', lastError: 'string|null' } };
+const M6_ERROR_SPEC = { required: ['error'], props: { error: { required: ['code', 'message', 'details'], props: { code: 'string', message: 'string', details: 'array' } } } };
+
+defineLessons({
+  '6-1': {
+    goals: [
+      '分辨單元測試與整合測試各自抓得到哪種錯',
+      '用 Node 內建的 node:test 寫測試，在 Node 26 直接跑 .ts 檔',
+      '用 app.request() 測整個 API，並把時間與資料庫換成測試用的版本',
+    ],
+    analogy: {
+      text: [
+        '汽車工廠會在桌上單獨測煞車皮的摩擦係數，也會把整台車組好開上測試跑道踩煞車。前者是[[單元測試]]：快、便宜、壞了馬上知道是哪個零件；後者是[[整合測試]]：慢一點，但抓得到「零件各自都好，裝在一起卻不行」的問題。',
+      ],
+      limit: ['工廠的測試樣品測完就報廢；程式的測試要能一天重跑上百次，而且每次都從同樣乾淨的狀態開始。所以測試用的資料庫、時鐘都要能隨時重建，不能依賴上一次測試留下的東西。'],
+    },
+    model: {
+      svg: `<svg viewBox="0 0 560 300" role="img" aria-label="測試金字塔：最底層是數量最多、毫秒就跑完的單元測試；中間是用 app.request 把路由、middleware 與資料庫一起跑的整合測試；最上層是數量最少、最慢的端對端測試">
+        ${m6Box(170, 30, 220, 70, 'm5', '端對端', '少、慢：真的開伺服器')}
+        ${m6Box(100, 115, 360, 70, 'm2', '整合測試', '中：app.request＋記憶體資料庫')}
+        ${m6Box(30, 200, 500, 70, 'm3', '單元測試', '多、快：一個函式，毫秒跑完')}
+      </svg>`,
+      caption: '越往下越多、越快；越往上越接近真實，但越慢、越容易因為環境而失敗。',
+    },
+    define: [
+      { term: '單元測試', en: 'unit test', def: '只測一個函式或類別，不碰外部資源。', example: '測 `TokenBucket.take`。' },
+      { term: '整合測試', en: 'integration test', def: '把路由、驗證、資料庫接在一起測。', example: '`app.request()` 送 Webhook。' },
+    ],
+    examples: {
+      blocks: [
+        { type: 'table', caption: '選測試工具（查證日期 2026-12-04）', head: ['', 'node:test（本書用這個）', 'Vitest'], rows: [
+          ['安裝', '不用，Node 內建；v20.0.0 起 Stable', '`npm i -D vitest`；npm 上最新 5.1.2'],
+          ['跑 TypeScript', 'Node 26 預設剝除型別，`.ts` 測試檔直接跑', '內建支援'],
+          ['適合', '後端、函式庫，想少一個相依套件', '前端專案（和 Vite 共用設定）、需要大量模擬功能'],
+        ] },
+        '選 node:test：伺服器已經用 Node 26 直接跑 `.ts`，測試用同一套就不必多裝工具。Hono 官方指南用 Vitest，寫法幾乎一樣，要換很容易。',
+        { type: 'code', lang: 'json', title: 'package.json（節錄）', code: M6_SCRIPTS },
+        'node:test 預設會找 `*.test.ts`、`test/` 資料夾裡的檔案。',
+        { type: 'heading', id: 'unit', text: '單元測試：權杖桶' },
+        { type: 'code', lang: 'typescript', title: 'test/token-bucket.test.ts', code: M6_BUCKET_TEST },
+        '`TokenBucket` 把「現在幾點」當參數，測試直接說「時間 0 送 4 個」「過了 1 小時」，不必真的等。測試名稱寫「情境＋預期結果」。',
+        { type: 'heading', id: 'integration', text: '整合測試：用 app.request() 打整個 API' },
+        { type: 'code', lang: 'typescript', title: 'test/api.test.ts（節錄）', code: M6_API_TEST },
+        { type: 'list', items: [
+          '**`app.request()`** 把請求直接交給 Hono，跑過路由、middleware、資料庫，拿回真的 `Response`；沒有開 port、沒有網路。',
+          '`setup()` 每次建新的 `:memory:` 資料庫和假時鐘，`tick(1_000)` 讓時間前進 1 秒。',
+          '檢查使用者看得到的行為：狀態碼、body、資料庫多了幾筆。',
+        ] },
+        { type: 'svg', svg: `<svg viewBox="0 0 560 260" role="img" aria-label="整合測試的路線：測試程式呼叫 app.request，請求經過 middleware 與路由，寫入記憶體裡的 SQLite；整個過程沒有開 port，時鐘與資料庫都由測試注入">
+          ${m6Marker('m6a1')}
+          ${m6Box(10, 40, 120, 70, 'm2', '測試程式', '')}
+          ${m6Box(150, 40, 120, 70, 'm5', 'app.request', '')}
+          ${m6Box(290, 40, 120, 70, 'm4', '路由', '＋middleware')}
+          ${m6Box(430, 40, 120, 70, 'm3', 'SQLite', ':memory:')}
+          ${m6Line('M130 75 H148', 'm6a1')}${m6Line('M270 75 H288', 'm6a1')}${m6Line('M410 75 H428', 'm6a1')}
+          <rect x="10" y="150" width="540" height="90" class="fill-surface stroke-ink" stroke-width="2" stroke-dasharray="8 6"/>
+          <text x="280" y="186" text-anchor="middle" font-size="17">測試注入：假時鐘 now()、clientKey、空白資料庫</text>
+          <text x="280" y="220" text-anchor="middle" font-size="17">沒有開 port，也沒有網路</text>
+        </svg>`, caption: '把「會變的東西」（時間、資料庫、對方 IP）從外面傳進 `createApp`，測試才能完全控制它們。' },
+        { type: 'heading', id: 'run', text: '跑起來，再故意弄壞一次' },
+        '下面三步都是真的執行結果。第 2 步拿掉 `TokenBucket` 截在容量的 `Math.min`，只有「閒置很久」那個測試抓到錯誤：邊界情況要各寫一個測試。',
+        { type: 'widget', name: 'term', props: { shell: 'zsh', title: '在專案資料夾執行', cwd: '~/shop-api', steps: [
+          { cmd: 'node --test', out: M6_RUN, note: '4 組、9 個測試全部通過（6-2 的合約測試還沒加進來）。' },
+          { cmd: 'node --test test/token-bucket.test.ts', err: true, out: "▶ TokenBucket\n  ✔ allows a burst up to capacity, then rejects (0.8003ms)\n  ✔ refills one token per second (0.1007ms)\n  ✖ never stores more than capacity after a long idle (0.8308ms)\n✖ TokenBucket (2.466ms)\nℹ tests 3\nℹ pass 2\nℹ fail 1\n\n✖ failing tests:\n\ntest at test\\token-bucket.test.ts:19:3\n✖ never stores more than capacity after a long idle (0.8308ms)\n  AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:\n  + actual - expected\n\n    [\n      true,\n      true,\n  +   true\n  -   false\n    ]", note: '拿掉 `Math.min` 之後：閒置一小時，桶裡累積了 3600 個權杖，第 3 個請求不該通過卻通過了。失敗訊息直接標出實際值（+）和預期值（-）。' },
+          { cmd: 'npx tsc -p .', out: '', note: '型別檢查：沒有輸出就是 0 個錯誤。Node 執行 `.ts` 時只剝掉型別、不檢查型別，所以型別錯誤要靠 `tsc` 另外抓。' },
+        ] } },
+        { type: 'heading', id: 'deep', text: '深入：可以測試的設計，與 Node 跑 .ts 的限制' },
+        '最難測的是在函式裡直接呼叫 `Date.now()`、打開固定路徑的資料庫。`createApp` 把這些當參數收進來；改不了的舊程式碼，可以用 node:test 的 `mock.timers` 假造 `setTimeout` 與 `Date`。',
+        'Node 26 的型別剝除（type stripping）只刪掉型別標註：`enum`、建構子參數屬性（`constructor(private x: number)`）不支援；純型別的 import 要寫 `import type`；`tsconfig.json` 被忽略。tsconfig 開 `erasableSyntaxOnly`，`tsc` 會先擋下這些寫法。',
+      ],
+    },
+    mistakes: [
+      { wrong: '所有測試共用一個資料庫檔案，前一個測試建的資料留給下一個用。', why: '測試互相依賴：單獨跑某一個會失敗，換個順序也會失敗，平行執行更糟。', right: '每個測試（或每組）建自己的 `:memory:` 資料庫，用 `beforeEach` 重建。' },
+      { wrong: '在程式裡直接呼叫 `Date.now()`，測試時用 `setTimeout` 真的等一秒。', why: '測試變慢，而且機器忙的時候計時不準，偶爾失敗（flaky）。', right: '把時間當參數或選項傳進去，測試用可以手動前進的假時鐘。' },
+      { wrong: '測試去讀類別的私有欄位，例如檢查 `bucket.tokens === 4`。', why: '綁死在實作細節：改成別的演算法、行為完全沒變，測試卻全部要改。', right: '測公開行為：第幾個請求通過、回什麼狀態碼、資料庫多了幾筆。' },
+    ],
+    practice: [
+      { level: '深入思考', type: 'reveal', q: ['某個整合測試在你的電腦上每次都過，在 CI 上大約十次失敗一次。它測的是「Webhook 時間戳超過 5 分鐘要回 401」，做法是用 `Date.now() - 300_000` 產生時間戳。推理可能的原因，並改寫成穩定的測試。'], answer: ['`Date.now() - 300_000` 剛好落在邊界上：產生時間戳到伺服器檢查之間，只要經過超過 1 秒（CI 機器比較忙），差值就從 300 秒變成 301 秒，結果從「剛好在範圍內」變成「超出」。再加上時間戳取整數秒，邊界前後的結果取決於毫秒落點。', '改法：不要用真的時鐘。像 `setup()` 那樣讓 `createApp` 收一個 `now`，測試固定 `clock`；送出的時間戳用 `clock - 301_000` 明確測「超過」，另寫一個 `clock - 299_000` 測「沒超過」。', '原則：邊界測試要離邊界有明確的距離，或者完全控制時間。看到「偶爾失敗」的測試，先懷疑時間、順序和共用狀態。'] },
+    ],
+    keypoints: [
+      '單元測試測一個函式、快而精準；整合測試用 `app.request()` 測整條路線。',
+      'node:test 內建在 Node 裡，Node 26 能直接跑 `.ts` 測試；型別錯誤另外用 `tsc` 抓。',
+      '把時間、資料庫、來源 IP 從外面注入，測試才能穩定重跑。',
+    ],
+    sources: ['m6-node-test', 'm6-node-ts', 'm6-hono-testing', 'm6-vitest'],
+  },
+
+  '6-2': {
+    goals: [
+      '讀懂 OpenAPI 文件的骨架：paths、responses、components',
+      '從 zod schema 產生文件，讓程式和文件用同一份定義',
+      '寫合約測試：實際回應和文件不一致時，測試就失敗',
+    ],
+    analogy: {
+      text: [
+        '菜單寫「附小菜」，廚房改成不附卻沒改菜單，客人就會抱怨。[[OpenAPI]] 文件是 API 的菜單，[[合約測試]]是定期照菜單點一次菜來核對。',
+      ],
+      limit: ['菜單只給人看；OpenAPI 還會被程式讀，拿來產生前端程式碼和文件網站。寫錯一個欄位，壞的是一整串自動產生的東西。'],
+    },
+    model: {
+      svg: `<svg viewBox="0 0 560 290" role="img" aria-label="單一來源：zod schema 同時用在執行期驗證輸入、產生 OpenAPI 文件，以及合約測試；合約測試也讀取 OpenAPI 文件來比對實際回應">
+        ${m6Marker('m6b1')}
+        ${m6Box(10, 110, 150, 70, 'm3', 'zod schema', '唯一的定義')}
+        ${m6Box(300, 20, 250, 60, 'm2', '執行期驗證', 'safeParse 擋壞輸入')}
+        ${m6Box(300, 115, 250, 60, 'm5', 'OpenAPI 文件', 'toJSONSchema 產生')}
+        ${m6Box(300, 210, 250, 60, 'm6', '合約測試', '實際回應對照文件')}
+        ${m6Line('M160 130 L298 52', 'm6b1')}${m6Line('M160 145 H298', 'm6b1')}${m6Line('M160 160 L298 236', 'm6b1')}
+        ${m6Line('M425 175 V208', 'm6b1')}
+      </svg>`,
+      caption: '同一份定義產生三樣東西，改一處三邊一起變。',
+    },
+    define: [
+      { term: 'OpenAPI', en: 'OpenAPI Specification', def: '描述 HTTP API 的標準格式，人和工具都讀得懂。', example: '`openapi: 3.2.0`。' },
+      { term: '合約測試', en: 'contract test', def: '檢查實際回應是否符合文件寫的結構。', example: '多了沒寫的欄位就失敗。' },
+    ],
+    examples: {
+      blocks: [
+        { type: 'table', caption: 'OpenAPI 版本（規格頁的版本歷史，查證日期 2026-12-04）', head: ['版本', '發布日期', '重點'], rows: [
+          ['3.0.0', '2017-07-26', 'Swagger 2.0 改名後第一版'],
+          ['3.1.0', '2021-02-15', 'schema 直接用 JSON Schema 2020-12'],
+          ['3.2.0', '2025-09-19', '目前最新，和 3.1 相容'],
+        ] },
+        '本課寫 `openapi: 3.2.0`；工具還不支援 3.2 時改成 3.1.2，內容不用動。',
+        { type: 'heading', id: 'worked', text: '完整範例：從 zod 產生文件' },
+        '`src/schemas.ts` 用 zod 定義 `JobView` 和 `ErrorBody`，路由和文件都從這裡取。',
+        { type: 'code', lang: 'typescript', title: 'src/openapi.ts（節錄）', code: M6_OPENAPI },
+        '回應結構用 `$ref` 指到 `components.schemas`，內容由 `z.toJSONSchema()` 轉出；`GET /api/v1/openapi.json` 把整份文件公開。',
+        { type: 'code', lang: 'json', title: '實際輸出：components.schemas.JobView 的最後幾行（zod 4.6.7）', code: '    "lastError": { "type": ["string", "null"] }\n  },\n  "required": ["id", "type", "status", "attempts", "lastError"],\n  "additionalProperties": false\n}' },
+        '`additionalProperties: false`：zod 物件預設不允許多餘欄位，合約測試因此抓得到多回的欄位。',
+        { type: 'svg', svg: `<svg viewBox="0 0 560 330" role="img" aria-label="OpenAPI 文件的樹狀結構：openapi、info、paths 底下是 /api/v1/jobs/{id}、get、responses、200，200 用 $ref 指向 components 底下 schemas 的 JobView">
+          ${M6_TREE.map(([level, text, isKey], i) => {
+            const x = 20 + level * 28;
+            const y = 34 + i * 30;
+            const w = Math.round(text.length * 10.5 + 16);
+            return (isKey ? `<rect x="${x - 6}" y="${y - 21}" width="${w}" height="28" style="fill:var(--m5)" class="stroke-ink" stroke-width="2"/>` : '')
+              + `<text x="${x}" y="${y}" font-size="17" class="mono${isKey ? ' on-color' : ''}">${text}</text>`;
+          }).join('')}
+          ${m6Marker('m6b2')}
+          ${m6Line('M260 206 H520 V298 H168', 'm6b2')}
+        </svg>`, caption: '讀文件的順序：路徑 → 方法 → 狀態碼 → 跟著 `$ref` 到 components 看結構。' },
+        { type: 'heading', id: 'contract', text: '合約測試：實際回應對照文件' },
+        { type: 'code', lang: 'typescript', title: 'test/contract.test.ts', code: M6_CONTRACT },
+        '文件沒寫這個狀態碼就失敗；有寫，就把那段 JSON Schema 用 `z.fromJSONSchema` 轉回 zod 驗回應。把路由的 `lastError` 改成 `last_error` 再跑：',
+        { type: 'code', lang: 'text', title: '實際輸出（欄位改名之後，中間省略）', code: '✖ GET /api/v1/jobs/{id} returns documented bodies for 200 and 404 (33.3438ms)\n  AssertionError [ERR_ASSERTION]: GET /api/v1/jobs/{id} 200 的回應和文件不符：\n  [{"code":"invalid_union", … "path":["lastError"], … },\n   {"code":"unrecognized_keys","keys":["last_error"], … }]' },
+        '兩個問題都抓到：少了 `lastError`、多了 `last_error`。改回來後 10 個測試全部通過。下面的檢查器用同一套規則，可以直接改 body 試試。',
+        { type: 'widget', name: 'm6contract', props: {
+          title: 'GET /api/v1/jobs/{id} 的回應符合文件嗎？',
+          documented: { '200': 'JobView', '404': 'ErrorBody', '429': 'ErrorBody' },
+          schemas: { JobView: M6_JOBVIEW_SPEC, ErrorBody: M6_ERROR_SPEC },
+          variants: [
+            { label: '正常', status: 200, body: '{\n  "id": 1,\n  "type": "send-receipt",\n  "status": "queued",\n  "attempts": 0,\n  "lastError": null\n}' },
+            { label: '欄位改名', status: 200, body: '{\n  "id": 1,\n  "type": "send-receipt",\n  "status": "queued",\n  "attempts": 0,\n  "last_error": null\n}' },
+            { label: '狀態值沒寫在文件', status: 200, body: '{\n  "id": 1,\n  "type": "send-receipt",\n  "status": "paused",\n  "attempts": 0,\n  "lastError": null\n}' },
+            { label: '404', status: 404, body: '{\n  "error": {\n    "code": "NOT_FOUND",\n    "message": "找不到工作 999",\n    "details": []\n  }\n}' },
+            { label: '文件沒寫的 500', status: 500, body: '{\n  "error": {\n    "code": "INTERNAL",\n    "message": "伺服器錯誤",\n    "details": []\n  }\n}' },
+          ],
+        } },
+        { type: 'heading', id: 'deep', text: '深入：3.2 改了什麼，以及工具的現況' },
+        { type: 'list', items: [
+          '3.2.0 新增 `QUERY` 方法、階層標籤（`parent`、`kind`）、串流回應的 `itemSchema`、`$self`。',
+          '回應的 `description` 在 3.2.0 不再必填。實測 `@scalar/openapi-parser` 0.29.32：缺 `description` 的文件標 3.1.1 報錯、標 3.2.0 通過，都符合規格。本課文件驗證結果是 `valid: true`。',
+        ] },
+        '`z.fromJSONSchema` 在 zod 文件裡標為實驗功能；正式專案可改用 Ajv 這類驗證器（本課未實測）。另一條路是 `@hono/zod-openapi`（npm 1.6.4），路由和文件寫在一起，但路由寫法要改。',
+        '先寫程式再產生文件（code-first）不會漂移；先談好文件再寫程式（design-first）適合前後端同時開工。兩種都需要合約測試。改欄位名稱會破壞[[向後相容]]，見 2-3。',
+      ],
+    },
+    mistakes: [
+      { wrong: '文件另外手寫一份 YAML，程式改了再「記得」去改文件。', why: '總有一次會忘，前端照文件寫就出錯。', right: '從程式裡的 schema 產生文件，並用合約測試確認兩邊一致。' },
+      { wrong: '合約測試只檢查狀態碼是 200。', why: '欄位改名、型別改變時狀態碼仍是 200。', right: '用文件裡的 schema 驗證整個 body，包括不允許多餘欄位。' },
+      { wrong: '文件只寫成功的 200，錯誤回應都沒寫。', why: '呼叫端不知道會收到哪些錯誤、長什麼樣。', right: '每個端點都寫出可能的錯誤狀態碼，指向統一的 `ErrorBody` 結構。' },
+    ],
+    practice: [
+      { level: '深入思考', type: 'reveal', q: ['前端團隊用你的 openapi.json 自動產生 TypeScript 型別。你想把 `JobView.status` 加一個新值 `cancelled`，合約測試全部通過、上線了。隔天前端回報畫面當掉。推理可能發生了什麼，以及下次怎麼避免。'], answer: ['你的回應開始出現 `status: "cancelled"`。前端的型別是用舊文件產生的，`status` 是 `"queued" | "running" | "done" | "dead"`；畫面程式可能用 `switch` 對應顏色或文字，遇到沒列出的值就拿到 `undefined`，然後當掉。', '合約測試沒擋下來，因為它檢查的是「伺服器的回應符合伺服器的文件」，而文件已經一起更新了。它不知道還有誰用著舊文件。', '避免方式：把列舉加值當成可能破壞相容的改動（2-3），先通知、讓前端更新並處理未知值（加 `default` 分支），再開始回新值；或在文件裡註明這個列舉之後可能增加。也可以在 CI 比對新舊文件的差異，列舉變動時提醒人看一次。'] },
+    ],
+    keypoints: [
+      'OpenAPI 描述路徑、方法、每種狀態碼的回應結構；目前最新版是 3.2.0。',
+      '從 zod schema 產生文件，程式和文件用同一份定義。',
+      '合約測試用文件的 schema 驗證回應，多餘欄位也擋。',
+    ],
+    sources: ['m6-oas32', 'm6-oas-upgrade', 'm6-zod-json', 'm6-scalar-parser', 'm6-hono-zod-openapi'],
+  },
+});
+</script>

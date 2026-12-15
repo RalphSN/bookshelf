@@ -1,0 +1,493 @@
+<script>
+/* ==========================================================================
+   模組 3：改資料與交易
+   ========================================================================== */
+defineTerms({
+  '交易': { en: 'transaction', def: '把好幾句 SQL 包成一個單位：要嘛全部生效，要嘛全部不生效。用 `BEGIN` 開始，`COMMIT` 提交或 `ROLLBACK` 放棄。', example: '轉帳的「扣款」和「入帳」包在同一個交易裡。', lesson: '3-2' },
+  'ACID': { en: 'Atomicity, Consistency, Isolation, Durability', def: '交易的四個保證：原子性（全部或全無）、一致性（規則不被破壞）、隔離性（看不到別人的半成品）、持久性（提交後斷電也還在）。', example: '轉帳到一半斷電，重開後兩邊餘額都和轉帳前一樣。', lesson: '3-2' },
+  '回滾': { en: 'rollback', def: '放棄交易裡所有還沒提交的修改，資料回到 `BEGIN` 之前的樣子。可以由程式下 `ROLLBACK`，也會在出錯或當機後自動發生。', example: '第二句 UPDATE 失敗，程式執行 `ROLLBACK`。', lesson: '3-2' },
+  '隔離等級': { en: 'isolation level', def: '同時有好幾個交易在跑時，一個交易能看到別人多少修改。等級越嚴格越安全，但等待或重試也越多。', example: 'SQLite 是 serializable；PostgreSQL 預設是 read committed。', lesson: '3-2' },
+  'UPSERT': { en: 'upsert（update ＋ insert）', def: '新增一列；如果鍵已經存在，改成更新那一列（或什麼都不做）。SQLite 與 PostgreSQL 的寫法是 `INSERT … ON CONFLICT … DO UPDATE`。', example: '`ON CONFLICT(sku) DO UPDATE SET price = excluded.price`', lesson: '3-3' },
+  '軟刪除': { en: 'soft delete', def: '不真的刪掉資料列，而是在欄位上標記「已刪除」（例如寫入 `deleted_at` 時間）。查詢時排除這些列，需要時還能救回來。', example: "`UPDATE members SET deleted_at = '2026-12-04' WHERE id = 7;`", lesson: '3-1' },
+  'RETURNING': { en: 'RETURNING clause', def: '接在 INSERT、UPDATE、DELETE 後面，讓這句直接回傳被改到的列，不用再查一次。SQLite 3.35.0 起支援，PostgreSQL 也有。', example: "`UPDATE … SET status = 'inactive' WHERE … RETURNING id, name;`", lesson: '3-1' },
+});
+
+defineSources({
+  'm3-sqlite-insert': { title: 'SQLite：INSERT', url: 'https://www.sqlite.org/lang_insert.html' },
+  'm3-sqlite-update': { title: 'SQLite：UPDATE', url: 'https://www.sqlite.org/lang_update.html' },
+  'm3-sqlite-delete': { title: 'SQLite：DELETE（含 truncate optimization 與 LIMIT 編譯選項）', url: 'https://www.sqlite.org/lang_delete.html' },
+  'm3-sqlite-returning': { title: 'SQLite：RETURNING（3.35.0 起）', url: 'https://www.sqlite.org/lang_returning.html' },
+  'm3-sqlite-vacuum': { title: 'SQLite：VACUUM', url: 'https://www.sqlite.org/lang_vacuum.html' },
+  'm3-sqlite-transaction': { title: 'SQLite：BEGIN、COMMIT、ROLLBACK 與 DEFERRED／IMMEDIATE／EXCLUSIVE', url: 'https://www.sqlite.org/lang_transaction.html' },
+  'm3-sqlite-atomic': { title: 'SQLite：Atomic Commit In SQLite', url: 'https://www.sqlite.org/atomiccommit.html' },
+  'm3-sqlite-wal': { title: 'SQLite：Write-Ahead Logging', url: 'https://www.sqlite.org/wal.html' },
+  'm3-sqlite-isolation': { title: 'SQLite：Isolation In SQLite', url: 'https://www.sqlite.org/isolation.html' },
+  'm3-pg-isolation': { title: 'PostgreSQL 文件：Transaction Isolation', url: 'https://www.postgresql.org/docs/current/transaction-iso.html' },
+  'm3-py-sqlite3': { title: 'Python 文件：sqlite3（connection 當 context manager 時的 commit／rollback）', url: 'https://docs.python.org/3/library/sqlite3.html' },
+  'm3-sqlite-upsert': { title: 'SQLite：UPSERT（3.24.0 起；3.35.0 起可多個 ON CONFLICT）', url: 'https://www.sqlite.org/lang_upsert.html' },
+  'm3-sqlite-conflict': { title: 'SQLite：ON CONFLICT 與 REPLACE 的行為', url: 'https://www.sqlite.org/lang_conflict.html' },
+  'm3-pg-insert': { title: 'PostgreSQL 文件：INSERT … ON CONFLICT', url: 'https://www.postgresql.org/docs/current/sql-insert.html' },
+  'm3-pg-merge': { title: 'PostgreSQL 文件：MERGE', url: 'https://www.postgresql.org/docs/current/sql-merge.html' },
+});
+
+/* 圖用的小工具：方框、箭頭 */
+function m3Box(x, y, w, h, color, title, sub) {
+  const look = color ? `style="fill:var(--${color})" class="stroke-ink"` : 'class="fill-surface stroke-ink"';
+  const ink = color ? ' class="on-color"' : '';
+  const ty = sub ? y + h / 2 - 5 : y + h / 2 + 7;
+  return `<rect x="${x}" y="${y}" width="${w}" height="${h}" ${look} stroke-width="3"/>`
+    + `<text x="${x + w / 2}" y="${ty}" text-anchor="middle" font-size="18" font-weight="900"${ink}>${title}</text>`
+    + (sub ? `<text x="${x + w / 2}" y="${y + h / 2 + 19}" text-anchor="middle" font-size="18"${ink}>${sub}</text>` : '');
+}
+function m3Marker(id) {
+  return `<defs><marker id="${id}" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" class="fill-ink"/></marker></defs>`;
+}
+function m3Line(d, id) { return `<path d="${d}" class="stroke-ink" stroke-width="3" fill="none" marker-end="url(#${id})"/>`; }
+
+const M3_MEMBERS_SETUP = `CREATE TABLE members(
+  id INTEGER PRIMARY KEY,
+  name TEXT NOT NULL,
+  city TEXT,
+  last_login TEXT,
+  status TEXT NOT NULL DEFAULT 'active'
+);
+INSERT INTO members(name, city, last_login) VALUES
+  ('阿明', '台北', '2026-11-30'), ('小華', '台中', '2024-03-02'),
+  ('美玲', '高雄', '2026-10-11'), ('志豪', '台北', '2023-12-25'),
+  ('雅婷', '新竹', '2026-12-01'), ('家豪', '台南', '2024-08-19'),
+  ('怡君', '台北', NULL),         ('俊傑', '桃園', '2025-06-30');`;
+
+const M3_ACCOUNTS_SETUP = `CREATE TABLE accounts(
+  name TEXT PRIMARY KEY,
+  balance INTEGER NOT NULL CHECK (balance >= 0)
+);
+INSERT INTO accounts VALUES ('阿明', 1000), ('小華', 200), ('美玲', 50);`;
+
+const M3_TRANSFER_PY = `"""轉帳：兩句 UPDATE 包在同一個交易裡，任何一句失敗就整筆回滾。
+用法：python transfer.py
+"""
+import sqlite3
+
+
+def transfer(conn: sqlite3.Connection, src: str, dst: str, amount: int) -> None:
+    with conn:  # 區塊正常結束就 COMMIT；丟出例外就 ROLLBACK
+        debit = conn.execute(
+            "UPDATE accounts SET balance = balance - ? WHERE name = ?", (amount, src))
+        credit = conn.execute(
+            "UPDATE accounts SET balance = balance + ? WHERE name = ?", (amount, dst))
+        if debit.rowcount != 1 or credit.rowcount != 1:
+            raise ValueError(f"找不到帳戶：{src} 或 {dst}")
+
+
+conn = sqlite3.connect(":memory:")
+conn.executescript("""
+CREATE TABLE accounts(name TEXT PRIMARY KEY, balance INTEGER NOT NULL CHECK (balance >= 0));
+INSERT INTO accounts VALUES ('阿明', 1000), ('小華', 200), ('美玲', 50);
+""")
+transfer(conn, "阿明", "小華", 500)
+for src, dst, amount in [("美玲", "小華", 800), ("阿明", "阿華", 100)]:
+    try:
+        transfer(conn, src, dst, amount)
+    except (sqlite3.IntegrityError, ValueError) as error:
+        print(f"{src} → {dst} {amount} 元失敗，已回滾：{error}")
+print(conn.execute("SELECT name, balance FROM accounts ORDER BY name").fetchall())
+conn.close()
+`;
+
+const M3_PRODUCTS_SETUP = `CREATE TABLE products(
+  sku TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  price INTEGER NOT NULL,
+  updated_at TEXT NOT NULL
+);
+INSERT INTO products VALUES
+  ('TEA-01', '烏龍茶', 120, '2026-11-01'),
+  ('TEA-02', '紅茶',    90, '2026-11-01'),
+  ('TEA-03', '綠茶',   100, '2026-11-01');
+-- 供應商今天的價目表，先匯進暫存表
+CREATE TABLE incoming(sku TEXT, name TEXT, price INTEGER, updated_at TEXT);
+INSERT INTO incoming VALUES
+  ('TEA-02', '紅茶',    95, '2026-12-01'),
+  ('TEA-04', '抹茶',   150, '2026-12-01'),
+  ('TEA-05', '玄米茶', 110, '2026-12-01');`;
+
+const M3_UPSERT_SQL = `INSERT INTO products(sku, name, price, updated_at)
+SELECT sku, name, price, updated_at FROM incoming WHERE true
+ON CONFLICT(sku) DO UPDATE SET
+  name = excluded.name,
+  price = excluded.price,
+  updated_at = excluded.updated_at
+WHERE excluded.updated_at > products.updated_at;`;
+
+const M3_IMPORT_PY = `"""把供應商價目表 CSV 併進 products：新商品新增，比較新的才更新。
+用法：python import_prices.py shop.db prices-2026-12-01.csv
+CSV 欄位：sku,name,price,updated_at
+"""
+import csv
+import sqlite3
+import sys
+
+UPSERT = """
+INSERT INTO products(sku, name, price, updated_at)
+VALUES (:sku, :name, :price, :updated_at)
+ON CONFLICT(sku) DO UPDATE SET
+  name = excluded.name, price = excluded.price, updated_at = excluded.updated_at
+WHERE excluded.updated_at > products.updated_at
+"""
+
+
+def import_prices(db_path: str, csv_path: str) -> int:
+    with open(csv_path, newline="", encoding="utf-8") as f:
+        rows = [{**row, "price": int(row["price"])} for row in csv.DictReader(f)]
+    conn = sqlite3.connect(db_path)
+    try:
+        with conn:  # 整份檔案一個交易：全部併入或全部不動
+            before = conn.total_changes
+            conn.executemany(UPSERT, rows)
+            return conn.total_changes - before
+    finally:
+        conn.close()
+
+
+if __name__ == "__main__":
+    changed = import_prices(sys.argv[1], sys.argv[2])
+    print(f"新增或更新 {changed} 列")
+`;
+
+defineLessons({
+  '3-1': {
+    goals: [
+      '用「同一個 WHERE 先 SELECT 預覽」的習慣寫 UPDATE 與 DELETE',
+      '寫出指定欄位的 INSERT，用 RETURNING 或 changes() 確認改到幾列',
+      '分辨真的刪除與軟刪除，知道各自適合的情境',
+    ],
+    analogy: {
+      text: ['用麥克筆改紙本帳本之前，先用鉛筆把要改的那幾行圈起來，數一數圈了幾行，對了才下筆。', 'SQL 的 `SELECT` 就是鉛筆，`UPDATE` 和 `DELETE` 是麥克筆。兩者用同一個 `WHERE` 條件，鉛筆圈出來的，就是麥克筆會改到的。'],
+      limit: ['紙本帳本改錯了還看得到原本的字；資料庫的 UPDATE 會直接蓋掉舊值，DELETE 之後也沒有資源回收筒。除非有備份或包在交易裡（3-2），否則改錯就回不去。'],
+    },
+    model: {
+      svg: `<svg viewBox="0 0 560 250" role="img" aria-label="安全改資料的六個步驟：一、寫好 WHERE 條件；二、用同一個條件 SELECT 預覽；三、比對列數對不對；四、在交易裡執行 UPDATE 或 DELETE；五、看 changes 改到幾列；六、確定無誤才 COMMIT">
+        ${m3Marker('m3a1')}
+        ${m3Box(10, 20, 160, 76, 'm3', '① 寫 WHERE', '條件先寫好')}
+        ${m3Box(200, 20, 160, 76, 'm3', '② SELECT 預覽', '同一個條件')}
+        ${m3Box(390, 20, 160, 76, 'm3', '③ 列數對嗎？', '和預期比對')}
+        ${m3Box(10, 150, 160, 76, 'm6', '④ BEGIN＋改', '在交易裡做')}
+        ${m3Box(200, 150, 160, 76, 'm6', '⑤ 看 changes()', '改到幾列')}
+        ${m3Box(390, 150, 160, 76, 'm6', '⑥ COMMIT', '確定才提交')}
+        ${m3Line('M170 58 H198', 'm3a1')}${m3Line('M360 58 H388', 'm3a1')}
+        ${m3Line('M470 96 V122 H90 V148', 'm3a1')}
+        ${m3Line('M170 188 H198', 'm3a1')}${m3Line('M360 188 H388', 'm3a1')}
+      </svg>`,
+      caption: '第 ③ 步或第 ⑤ 步的列數和預期不同，就停下來：前者改條件，後者 ROLLBACK。',
+    },
+    define: [
+      { term: 'RETURNING', en: 'RETURNING clause', def: '讓 INSERT、UPDATE、DELETE 直接回傳被改到的列。', example: '`DELETE … RETURNING id;`' },
+      { term: '軟刪除', en: 'soft delete', def: '用欄位標記「已刪除」，不真的刪掉資料列。', example: '`deleted_at` 欄位。' },
+    ],
+    examples: {
+      blocks: [
+        { type: 'heading', id: 'insert', text: 'INSERT：一定寫出欄位名稱' },
+        '新增資料時，欄位清單寫在表名後面，值的順序照這個清單。不寫欄位清單的 `INSERT INTO members VALUES (…)` 依賴「表裡欄位的順序」，哪天加了一欄，這句就壞掉或把值塞錯欄。',
+        { type: 'code', lang: 'sql', title: '三種常用的 INSERT', code: `-- 一列：沒寫到的欄位用預設值（status 會是 'active'）
+INSERT INTO members(name, city, last_login) VALUES ('志明', '基隆', '2026-12-04');
+
+-- 多列一次寫
+INSERT INTO members(name, city) VALUES ('春嬌', '花蓮'), ('大雄', '屏東');
+
+-- 從查詢結果新增：把台北會員複製到活動名單
+INSERT INTO event_list(member_id, name)
+SELECT id, name FROM members WHERE city = '台北';` },
+        { type: 'heading', id: 'preview', text: '完整範例：停用兩年沒登入的會員' },
+        '情境：門市系統要把 2024-12-01 之前最後登入的會員改成 `inactive`。先用同一個 `WHERE` 跑 `SELECT`，看清楚會改到誰，再執行 `UPDATE`。`UPDATE` 後面的 `RETURNING` 會直接列出改到的列，不用再查一次。',
+        { type: 'widget', name: 'sqlrun', props: {
+          title: '先預覽，再改：兩句用同一個 WHERE',
+          setup: M3_MEMBERS_SETUP,
+          query: `-- 1. 鉛筆：預覽會改到哪些列
+SELECT id, name, last_login FROM members
+WHERE last_login < '2024-12-01';
+
+-- 2. 麥克筆：同一個條件，改完列出結果
+UPDATE members SET status = 'inactive'
+WHERE last_login < '2024-12-01'
+RETURNING id, name, status;`,
+          note: '兩段結果都是 3 列：小華、志豪、家豪。怡君的 `last_login` 是 [[NULL]]，`NULL < 某日期` 的結果是「不知道」，所以兩句都不會選到她（見 1-3）。',
+        } },
+        '預覽的列數就是你的「預期」。如果預覽出來是 3 列，`RETURNING` 卻列出 300 列，代表兩句的條件其實不一樣，通常是複製貼上時漏改了一段。',
+        { type: 'svg', svg: `<svg viewBox="0 0 560 200" role="img" aria-label="長條圖：有寫 WHERE 的 UPDATE 改到 3 列；忘了寫 WHERE 的 UPDATE 改到全部 8 列">
+          <text x="10" y="30" font-size="18" font-weight="900">同一句 UPDATE，改到幾列</text>
+          <text x="10" y="86" font-size="18">有 WHERE</text>
+          <rect x="140" y="60" width="132" height="40" style="fill:var(--m3)" class="stroke-ink" stroke-width="3"/>
+          <text x="282" y="86" font-size="18" font-weight="900">3 列 ✓</text>
+          <text x="10" y="156" font-size="18">忘了 WHERE</text>
+          <rect x="140" y="130" width="352" height="40" style="fill:var(--m7)" class="stroke-ink" stroke-width="3"/>
+          <text x="316" y="156" text-anchor="middle" font-size="18" font-weight="900" class="on-color">全部 8 列 ✗</text>
+        </svg>`, caption: '沒有 `WHERE` 的 UPDATE、DELETE 會套用到整張表，SQLite 不會先問你。' },
+        { type: 'heading', id: 'update', text: 'UPDATE：用原本的值算新值' },
+        '`SET` 右邊可以引用同一列原本的值，所以「點數加 50」「價格打九折」不用先查再算。整句是一次完成的：先讀到的值和寫回去的值之間，不會有別人插進來改。',
+        { type: 'code', lang: 'sql', title: '常見的 UPDATE 寫法', code: `-- 用原本的值計算：台北會員每人加 50 點
+UPDATE members SET points = points + 50 WHERE city = '台北';
+
+-- 一次改好幾欄，用逗號分開
+UPDATE members SET city = '新北', status = 'active' WHERE id = 7;
+
+-- 依條件給不同的值：CASE 依條件回傳不同的結果
+UPDATE products
+SET price = CASE WHEN price >= 100 THEN price * 9 / 10 ELSE price END;` },
+        '最後一句故意沒有 `WHERE`：它要套用到全部商品，只是用 `CASE` 決定每列怎麼改。真的要改整張表時，在旁邊寫一行註解說明「故意的」，讓下一個人（或一個月後的你）不用猜。',
+        { type: 'heading', id: 'delete', text: 'DELETE：先包在交易裡試' },
+        '刪除前除了預覽，還可以先在[[交易]]裡刪一次、看 `changes()` 回報刪了幾列，再決定提交或放棄。下面這段最後是 `ROLLBACK`，所以資料完全沒少；確定沒問題時，把 `ROLLBACK` 換成 `COMMIT`。',
+        { type: 'widget', name: 'sqlrun', props: {
+          title: '試刪一次，看數字，再回滾',
+          setup: M3_MEMBERS_SETUP,
+          query: `BEGIN;
+DELETE FROM members WHERE city = '台北';
+SELECT changes() AS 刪掉幾列;
+ROLLBACK;
+SELECT count(*) AS 還剩幾列 FROM members;`,
+          note: '預期結果：刪掉 3 列（阿明、志豪、怡君），回滾後還剩 8 列。交易的細節在下一課。',
+        } },
+        { type: 'table', head: ['做法', '適合', '代價'], rows: [
+          ['`DELETE` 真的刪除', '測試資料、暫存表、法規要求刪除的個資', '刪了就沒有；要救只能靠備份'],
+          ['[[軟刪除]]：`deleted_at` 欄位', '會員、訂單、文章這類可能要救回或稽核的資料', '每個查詢都要記得加 `WHERE deleted_at IS NULL`'],
+          ['搬到封存表再刪', '很舊、很少查、但要保留的資料', '多一張表要維護；搬移與刪除要包在同一個交易'],
+        ], caption: '預設用軟刪除；確定不需要、或法規要求刪除時，才真的 DELETE。' },
+        '在正式資料庫上手動改資料，是最容易出事的時刻：通常是臨時被叫去修一筆資料，趕時間、沒有人幫你看。把下面這份清單當成習慣，每次照著勾。',
+        { type: 'widget', name: 'checklist', props: { key: 'm3-1-before-write', items: [
+          '先備份：SQLite 可以在 sqlite3 裡執行 `.backup before-fix.db`，或在沒人寫入時複製整個檔案',
+          '用同一個 WHERE 跑過 SELECT，記下列數',
+          '整句寫完、從頭讀一遍，才按執行',
+          '包在 `BEGIN` 裡，看完 `changes()` 或 `RETURNING` 才 `COMMIT`',
+          '把執行的 SQL 和時間記下來（貼進工單或日誌）',
+        ] } },
+        { type: 'heading', id: 'deep', text: '深入：改資料的幾個邊界' },
+        '`DELETE` 之後檔案不會自動變小。SQLite 把空出來的頁面記在「可用清單」裡，留給之後新增的資料用；要真的縮小檔案，得跑 `VACUUM`（它會重寫整個檔案，大資料庫要挑沒人用的時間）。',
+        '`UPDATE … LIMIT 10` 在一般的 SQLite 版本不能用，要編譯時開 `SQLITE_ENABLE_UPDATE_DELETE_LIMIT` 才有。想分批處理大量資料，改成 `WHERE id IN (SELECT id FROM … LIMIT 1000)`，每批一個交易。',
+        '刪除被別的表參照的資料要特別小心。訂單指向會員時，刪掉會員會讓訂單變成找不到主人的「孤兒」；外鍵若設了 `ON DELETE CASCADE`，則會連訂單一起刪掉。刪除前先查有沒有人參照它，例如 `SELECT count(*) FROM orders WHERE member_id = 7;`（外鍵見 2-1、4-2）。',
+        '沒有 `WHERE` 也沒有 `RETURNING` 的 `DELETE FROM 表`，SQLite 會用整表清空的快速做法，不逐列處理（表上有觸發器時例外）。速度快，也代表沒有任何猶豫的機會；正式資料庫上要清空表，一樣先備份、先包在交易裡。',
+        '[[RETURNING]] 從 SQLite 3.35.0（2021-03）開始支援，PostgreSQL 很早就有。它回傳的是「這句改到的列」，適合拿來寫進日誌，留下誰在什麼時間改了哪些資料。',
+      ],
+    },
+    mistakes: [
+      { wrong: '直接執行 `UPDATE members SET status = \'inactive\'`，打算之後再補 WHERE。', why: '按下執行的瞬間就套用到整張表，SQLite 不會先確認。', right: '先寫 WHERE、先 SELECT 預覽；或是整句寫完才貼進工具執行。' },
+      { wrong: '`INSERT INTO members VALUES (…)` 不寫欄位清單。', why: '值是照欄位順序對應的；表多了一欄或順序變了，資料就塞錯欄或直接報錯。', right: '永遠寫 `INSERT INTO members(name, city, …) VALUES (…)`。' },
+      { wrong: '預覽用 `WHERE city = \'台北\'`，刪除時手打成 `WHERE city <> \'台北\'` 或漏掉一段 AND。', why: '兩句條件不同，預覽就失去意義。', right: '把預覽的 WHERE 原封不動複製過去，並用 `changes()` 或 `RETURNING` 比對列數。' },
+    ],
+    practice: [
+      { level: '深入思考', type: 'reveal', q: ['會員表改成軟刪除（加 `deleted_at` 欄位）之後，原本「同一個 email 只能註冊一次」的唯一規則會出什麼問題？要怎麼調整？'], answer: ['問題：被軟刪除的會員仍然留在表裡，email 還佔著唯一約束。那個人想重新註冊時，新增會被擋下。', '調整一：唯一規則只套用在「還沒刪除」的列。SQLite 與 PostgreSQL 都支援部分索引：`CREATE UNIQUE INDEX members_email_active ON members(email) WHERE deleted_at IS NULL;`（索引見 5-1）。', '調整二：重新註冊時把舊的那列「復活」（清掉 `deleted_at`、更新資料），而不是新增一列。哪個對取決於業務：要不要保留舊帳號的訂單歷史。'] },
+    ],
+    keypoints: [
+      'UPDATE、DELETE 之前，用同一個 WHERE 先 SELECT 預覽，記下列數。',
+      'INSERT 一定寫欄位清單；用 RETURNING 或 changes() 確認改到幾列。',
+      '可能要救回或稽核的資料用軟刪除；真的刪除前先在交易裡試一次。',
+    ],
+    sources: ['m3-sqlite-insert', 'm3-sqlite-update', 'm3-sqlite-delete', 'm3-sqlite-returning', 'm3-sqlite-vacuum'],
+  },
+
+  '3-2': {
+    goals: [
+      '說出交易保證什麼：一組修改要嘛全部生效，要嘛全部不生效',
+      '用 BEGIN、COMMIT、ROLLBACK 包住轉帳這類多步驟修改，並在 Python 裡寫對',
+      '用 ACID 與隔離等級解釋「同時有很多人在改」時會發生什麼',
+    ],
+    analogy: {
+      text: ['網購結帳時，購物車裡的東西是「暫時」放著的：你可以加、可以拿掉，別的客人看不到你的購物車。按下結帳，所有東西一次成立訂單；關掉視窗，購物車清空，庫存一件都沒少。', '[[交易]]就是資料庫的購物車：`BEGIN` 推出購物車，`COMMIT` 是結帳，`ROLLBACK` 是整車放回去。'],
+      limit: ['購物車可以放好幾天；交易應該越短越好。SQLite 同一時間只允許一個交易在寫，開著交易去等使用者輸入或呼叫外部 API，其他人就得排隊等你。'],
+    },
+    model: {
+      svg: `<svg viewBox="0 0 560 250" role="img" aria-label="交易的兩種結局：BEGIN 之後的修改先放在暫存區；COMMIT 時全部一起生效；ROLLBACK 或出錯時全部不生效，資料回到 BEGIN 之前">
+        ${m3Marker('m3a2')}
+        ${m3Box(10, 85, 110, 76, 'm2', 'BEGIN', '開始')}
+        ${m3Box(160, 85, 170, 76, '', '修改 1、2、3', '只有自己看得到')}
+        ${m3Box(370, 20, 180, 86, 'm3', 'COMMIT', '全部一起生效')}
+        ${m3Box(370, 144, 180, 86, 'm7', 'ROLLBACK', '全部不生效')}
+        ${m3Line('M120 123 H158', 'm3a2')}
+        ${m3Line('M330 110 L368 70', 'm3a2')}
+        ${m3Line('M330 136 L368 180', 'm3a2')}
+      </svg>`,
+      caption: '沒有「改了一半」這個結局：出錯、當機、斷電，結果都和 ROLLBACK 一樣。',
+    },
+    define: [
+      { term: '交易', en: 'transaction', def: '一組要嘛全部生效、要嘛全部不生效的 SQL。', example: '`BEGIN; … COMMIT;`' },
+      { term: 'ACID', en: 'Atomicity, Consistency, Isolation, Durability', def: '交易的四個保證。', example: '轉帳中途斷電，餘額不會少。' },
+      { term: '回滾', en: 'rollback', def: '放棄交易裡還沒提交的修改。', example: '`ROLLBACK;`' },
+    ],
+    examples: {
+      blocks: [
+        '轉帳是兩句 SQL：從阿明扣 500，給小華加 500。如果只做了第一句就出錯，500 元就從世界上消失了。下面的動畫比較三種情境，先看「成功」，再切到「中途失敗」和「沒有交易」。',
+        { type: 'widget', name: 'm3tx', props: { amount: 500 } },
+        '重點在右邊那張虛線的「交易暫存」：BEGIN 之後的修改先放在這裡，別的連線看到的仍是左邊的舊值。COMMIT 才一次搬進資料庫檔案；ROLLBACK 直接丟掉暫存。沒有 BEGIN 的時候，每一句做完就立刻寫進檔案，這叫自動提交（autocommit）。',
+        { type: 'heading', id: 'run', text: '自己跑一次：交易裡看到的 vs 回滾後' },
+        { type: 'widget', name: 'sqlrun', props: {
+          title: '同一個連線，在交易裡和回滾後各查一次',
+          setup: M3_ACCOUNTS_SETUP,
+          query: `BEGIN;
+UPDATE accounts SET balance = balance - 500 WHERE name = '阿明';
+UPDATE accounts SET balance = balance + 500 WHERE name = '小華';
+SELECT name, balance FROM accounts;   -- 交易裡
+ROLLBACK;
+SELECT name, balance FROM accounts;   -- 回滾之後`,
+          note: '第一個結果：阿明 500、小華 700、美玲 50。第二個結果：回到 1000、200、50。把 `ROLLBACK` 改成 `COMMIT` 再執行，第二個結果就和第一個相同。',
+        } },
+        { type: 'heading', id: 'python', text: '在 Python 裡寫交易' },
+        '程式裡不用自己寫 BEGIN 和 COMMIT。Python 的 `sqlite3` 把連線當成 `with` 區塊時，區塊正常結束就提交，中途丟出例外就[[回滾]]。下面的程式轉三次帳：第一次成功；第二次美玲餘額不夠，被 `CHECK (balance >= 0)` 擋下；第三次收款人打錯字，UPDATE 改到 0 列，程式自己丟出錯誤。',
+        { type: 'code', lang: 'python', title: 'transfer.py', code: M3_TRANSFER_PY },
+        { type: 'code', lang: 'text', title: '執行結果', code: '美玲 → 小華 800 元失敗，已回滾：CHECK constraint failed: balance >= 0\n阿明 → 阿華 100 元失敗，已回滾：找不到帳戶：阿明 或 阿華\n[(\'小華\', 700), (\'美玲\', 50), (\'阿明\', 500)]' },
+        '第三次很容易漏掉：UPDATE 找不到符合的列不算錯誤，SQL 會安靜地改 0 列。沒有檢查 `rowcount`，阿明就會被扣 100 元，錢卻沒有進任何人的帳。`?` 是參數化查詢的寫法，6-1 會細講。',
+        { type: 'heading', id: 'acid', text: 'ACID：交易的四個保證' },
+        { type: 'svg', svg: `<svg viewBox="0 0 560 250" role="img" aria-label="ACID 四格：A 原子性，全部或全無；C 一致性，約束不被破壞；I 隔離性，看不到別人的半成品；D 持久性，提交後斷電也還在">
+          ${m3Box(10, 10, 265, 110, 'm2', 'A　原子性', '全部或全無')}
+          ${m3Box(285, 10, 265, 110, 'm3', 'C　一致性', '約束不被破壞')}
+          ${m3Box(10, 130, 265, 110, 'm6', 'I　隔離性', '看不到別人的半成品')}
+          ${m3Box(285, 130, 265, 110, 'm0', 'D　持久性', '提交後斷電也還在')}
+        </svg>`, caption: '[[ACID]]：Atomicity、Consistency、Isolation、Durability。轉帳的例子四個都用到了。' },
+        { type: 'table', head: ['保證', '在轉帳例子裡', 'SQLite 怎麼做到'], rows: [
+          ['原子性', '扣款和入帳不會只做一半', '修改前先把原本的頁面存進日誌檔；沒提交就用日誌還原'],
+          ['一致性', '`CHECK (balance >= 0)` 讓美玲不會變負數', '每句執行時檢查約束，違反就整句失敗（約束見 4-2）'],
+          ['隔離性', '別人查餘額，不會看到「阿明扣了、小華還沒加」', '同一時間只有一個寫入交易；讀的人看到提交過的版本'],
+          ['持久性', 'COMMIT 回來後馬上斷電，重開餘額仍是新的', '提交時要求作業系統把資料真的寫進磁碟（fsync）'],
+        ] },
+        { type: 'heading', id: 'deep', text: '深入：隔離等級與「誰先寫」' },
+        '[[隔離等級]]決定同時進行的交易能看到彼此多少。SQLite 的交易是 serializable：寫入一次只能一個，效果就像大家排隊輪流做。開啟 WAL 模式（`PRAGMA journal_mode=WAL`）後，讀和寫可以同時進行，讀的人看到的是自己交易開始時的快照。',
+        { type: 'table', head: ['', 'SQLite', 'PostgreSQL'], rows: [
+          ['預設隔離等級', 'serializable', 'read committed'],
+          ['同時寫入', '一次一個，其他人等或收到 `SQLITE_BUSY`', '可以同時寫不同的列；同一列要等'],
+          ['讀到別人沒提交的資料', '不會（除非刻意開 shared cache 加 `read_uncommitted`）', '不會，即使設成 read uncommitted 也當 read committed 處理'],
+        ], caption: 'PostgreSQL 的細節在 7-1；隔離等級的完整表格見出處。' },
+        '一個常見的坑：`BEGIN` 預設是 DEFERRED，第一次寫入時才去拿寫入鎖。兩個連線都先讀、再寫，後寫的那個會拿到 `SQLITE_BUSY`。確定這個交易一定會寫，就用 `BEGIN IMMEDIATE`，一開始就排隊拿寫入鎖，後面不會中途失敗。',
+      ],
+    },
+    mistakes: [
+      { wrong: '轉帳、扣庫存加建訂單這類多步驟修改，一句一句直接執行。', why: '每句自動提交；中間任何一句失敗，前面已經生效的收不回來，資料就不平。', right: '包在 `BEGIN … COMMIT` 裡；程式用 `with conn:` 這類寫法，例外時自動回滾。' },
+      { wrong: '交易開著，中間去呼叫外部 API 或等使用者按確認。', why: 'SQLite 一次只能一個寫入交易；你等多久，別人就被卡多久，甚至逾時失敗。', right: '先把要寫的資料都準備好，交易裡只放 SQL，越短越好。' },
+      { wrong: '以為 UPDATE 沒找到列會報錯。', why: '改到 0 列是合法的結果，不是錯誤；轉帳對象打錯字時，錢就只扣不加。', right: '檢查 `rowcount`（或 `changes()`）是否等於預期，不對就丟例外觸發回滾。' },
+    ],
+    practice: [
+      { level: '深入思考', type: 'reveal', q: ['門市下單要做三件事：建一筆訂單、扣庫存、加會員點數。點數存在另一個服務，只能用 HTTP API 加。怎麼安排，才能讓「訂單成立」和「點數有加」不會對不上？'], answer: ['前兩件在同一個 SQLite，可以包成一個交易：建訂單和扣庫存一起成功或一起失敗。', 'HTTP API 不在交易裡，資料庫的 ROLLBACK 收不回已經送出的請求。所以不要把 API 呼叫放在交易中間：先提交訂單，並在同一個交易裡寫一筆「待加點數」的紀錄。', '交易提交後，再由程式（或排程）讀取待處理紀錄去呼叫 API，成功就標成已完成，失敗下次重試。呼叫要能重跑而不重複加點，例如帶訂單編號當冪等鍵（見《自動化》7-1）。這個模式常被稱為 outbox。'] },
+    ],
+    keypoints: [
+      '交易讓一組修改全部生效或全部不生效；沒有 BEGIN 時每句自動提交。',
+      'COMMIT 才會讓別人看到；出錯、當機、ROLLBACK 都回到 BEGIN 之前。',
+      '交易要短；改到幾列要檢查；確定要寫就用 BEGIN IMMEDIATE。',
+    ],
+    sources: ['m3-sqlite-transaction', 'm3-sqlite-atomic', 'm3-sqlite-wal', 'm3-sqlite-isolation', 'm3-pg-isolation', 'm3-py-sqlite3'],
+  },
+
+  '3-3': {
+    goals: [
+      '用 INSERT … ON CONFLICT 寫出「有就更新、沒有就新增」',
+      '寫出可以重跑的匯入：同一份資料匯兩次，結果不變',
+      '說出 INSERT OR REPLACE 和 UPSERT 的差別，避開它刪掉欄位值的陷阱',
+    ],
+    analogy: {
+      text: ['通訊錄存電話：名字已經在通訊錄裡，就把號碼改成新的；不在，就新增一筆聯絡人。你不會因為同一個人存了兩次，就多一筆重複的聯絡人。', '[[UPSERT]] 就是這個動作：用一個唯一的鍵（名字、商品編號、email）判斷「有沒有」，再決定更新還是新增。'],
+      limit: ['手機通訊錄會用模糊比對猜「這是不是同一個人」；資料庫不猜，只看你指定的鍵完全相同。鍵沒設好（例如 email 大小寫不一致），UPSERT 一樣會新增出重複的列。'],
+    },
+    model: {
+      svg: `<svg viewBox="0 0 560 280" role="img" aria-label="UPSERT 的判斷：每一列新資料先看鍵是否已存在；不存在就 INSERT 新增；已存在就依 DO UPDATE 更新指定欄位，或 DO NOTHING 跳過。同一份資料跑第二次時，每一列都走已存在那一邊，結果不變">
+        ${m3Marker('m3a3')}
+        ${m3Box(10, 100, 130, 76, 'm2', '一列新資料', '')}
+        ${m3Box(180, 100, 150, 76, 'm0', '鍵已存在？', '')}
+        ${m3Box(380, 20, 170, 76, 'm3', 'INSERT', '新增一列')}
+        ${m3Box(380, 184, 170, 76, 'm6', 'DO UPDATE', '或 DO NOTHING')}
+        ${m3Line('M140 138 H178', 'm3a3')}
+        ${m3Line('M330 120 L378 66', 'm3a3')}
+        ${m3Line('M330 156 L378 214', 'm3a3')}
+        <text x="340" y="76" text-anchor="end" font-size="18">否</text>
+        <text x="340" y="218" text-anchor="end" font-size="18">是</text>
+      </svg>`,
+      caption: '第二次匯入同一份資料時，每一列都走「是」那一邊，所以結果不變。',
+    },
+    define: [
+      { term: 'UPSERT', en: 'upsert', def: '鍵不存在就新增，存在就更新或跳過。', example: '`INSERT … ON CONFLICT(sku) DO UPDATE …`' },
+    ],
+    examples: {
+      blocks: [
+        { type: 'heading', id: 'syntax', text: '語法：三個部分' },
+        { type: 'code', lang: 'sql', title: '一列的 UPSERT', code: `INSERT INTO products(sku, name, price, updated_at)
+VALUES ('TEA-02', '紅茶', 95, '2026-12-01')
+ON CONFLICT(sku)                 -- 用哪個唯一鍵判斷「已存在」
+DO UPDATE SET price = excluded.price,          -- excluded = 這次想新增的那列
+              updated_at = excluded.updated_at;` },
+        { type: 'table', head: ['部分', '意思', '注意'], rows: [
+          ['`ON CONFLICT(sku)`', '撞到哪個鍵時要特別處理', '括號裡的欄位必須有[[主鍵]]或唯一約束（4-2），否則報錯'],
+          ['`excluded.price`', '這次想寫進來、被擋下的那列的值', '不加前綴的 `price` 是表裡原本的值'],
+          ['`DO NOTHING`', '已存在就跳過，保留舊值', '適合「只補新的、不改舊的」'],
+        ] },
+        { type: 'heading', id: 'worked', text: '完整範例：每天匯入供應商價目表' },
+        '情境：茶飲門市每天收到供應商的價目表 CSV，先匯進暫存表 `incoming`，再併進正式的 `products`。規則是：新商品新增；舊商品只有在供應商的資料比較新時才更新價格。最重要的要求：排程不小心跑兩次，也不能出錯或重複。',
+        { type: 'widget', name: 'sqlrun', props: {
+          title: '同一句 UPSERT 跑兩次',
+          setup: M3_PRODUCTS_SETUP,
+          query: `${M3_UPSERT_SQL}
+SELECT changes() AS 第一次改了幾列;
+
+${M3_UPSERT_SQL}
+SELECT changes() AS 第二次改了幾列;
+
+SELECT * FROM products ORDER BY sku;`,
+          rows: 14,
+          note: '預期：第一次改了 3 列（紅茶漲到 95、新增抹茶與玄米茶），第二次 0 列，最後 5 個商品。把最後那行 `WHERE excluded.updated_at > …` 刪掉再跑，第二次會變成 3 列：值一樣，但每次都重寫一遍。',
+        } },
+        '兩個細節。第一，`SELECT … FROM incoming WHERE true`：從查詢新增時，SQLite 可能分不清 `ON` 是 UPSERT 的還是 JOIN 的，官方建議一律加個 WHERE，即使只是 `WHERE true`。第二，`DO UPDATE` 後面還能接 `WHERE`，只在條件成立時更新；這裡用它擋掉「舊資料蓋掉新資料」。',
+        '這就是《自動化》7-1 講的冪等（idempotent，做一次和做很多次結果相同）在資料庫裡的寫法：用唯一鍵把「在後面再加一筆」改成「設定成這個狀態」。',
+        { type: 'heading', id: 'python', text: '放進排程：Python 版的匯入腳本' },
+        '實際的排程通常是一支腳本：讀 CSV、逐列 UPSERT、印出改了幾列。整份檔案包在一個交易裡，第 80 列格式錯誤時，前 79 列也不會留下來，修好檔案重跑一次就好。',
+        { type: 'code', lang: 'python', title: 'import_prices.py', code: M3_IMPORT_PY },
+        { type: 'code', lang: 'text', title: '同一份檔案連跑兩次', code: '$ python3 import_prices.py shop.db prices-2026-12-01.csv\n新增或更新 3 列\n$ python3 import_prices.py shop.db prices-2026-12-01.csv\n新增或更新 0 列' },
+        '`:sku` 這種具名參數會從每一列的字典取值，`executemany` 對每一列執行一次。`total_changes` 是這個連線累計改過的列數，前後相減就是這次的數字；把它寫進日誌，隔天就能看出「今天匯入 0 列」這種異常（排程與日誌見《自動化》7-3）。',
+        { type: 'heading', id: 'replace', text: '陷阱：INSERT OR REPLACE 不是 UPSERT' },
+        'SQLite 還有一個舊寫法 `INSERT OR REPLACE`（簡寫 `REPLACE`）。它看起來也是「有就換掉」，但做法是：先把撞到的那列整列刪掉，再新增一列。沒寫到的欄位會變回預設值，[[主鍵]]也可能換一個新的。',
+        { type: 'widget', name: 'sqlrun', props: {
+          title: 'REPLACE 把點數和 id 都弄丟了',
+          setup: `CREATE TABLE members(
+  id INTEGER PRIMARY KEY,
+  email TEXT NOT NULL UNIQUE,
+  name TEXT,
+  points INTEGER NOT NULL DEFAULT 0
+);
+INSERT INTO members(email, name, points) VALUES
+  ('ming@example.com', '阿明', 120),
+  ('hua@example.com',  '小華', 40);`,
+          query: `INSERT OR REPLACE INTO members(email, name)
+VALUES ('ming@example.com', '王阿明');
+SELECT * FROM members ORDER BY id;`,
+          note: '預期：阿明的 id 從 1 變成 3，點數從 120 變成 0。改成 `INSERT INTO members(email, name) VALUES (\'ming@example.com\', \'王阿明\') ON CONFLICT(email) DO UPDATE SET name = excluded.name;` 再執行，id 和點數都保留。',
+        } },
+        { type: 'svg', svg: `<svg viewBox="0 0 560 230" role="img" aria-label="比較 REPLACE 與 UPSERT 對同一列的影響：REPLACE 刪掉舊列再新增，id 從 1 變 3、點數 120 變成預設的 0；UPSERT 只改指定的 name 欄位，id 1 與點數 120 都保留">
+          ${m3Marker('m3a4')}
+          <text x="10" y="28" font-size="18" font-weight="900">INSERT OR REPLACE</text>
+          ${m3Box(10, 40, 230, 66, '', 'id 1　阿明', '點數 120')}
+          ${m3Box(320, 40, 230, 66, 'm7', 'id 3　王阿明', '點數 0 ✗')}
+          ${m3Line('M240 73 H318', 'm3a4')}
+          <text x="10" y="146" font-size="18" font-weight="900">ON CONFLICT DO UPDATE</text>
+          ${m3Box(10, 158, 230, 66, '', 'id 1　阿明', '點數 120')}
+          ${m3Box(320, 158, 230, 66, 'm3', 'id 1　王阿明', '點數 120 ✓')}
+          ${m3Line('M240 191 H318', 'm3a4')}
+        </svg>`, caption: '其他表用外鍵指向 `members.id` 時，REPLACE 換掉 id 會讓那些資料對不上（外鍵見 2-1）。' },
+        { type: 'heading', id: 'deep', text: '深入：版本、MERGE 與匯入的取捨' },
+        'SQLite 從 3.24.0（2018-06）支援 UPSERT，語法照 PostgreSQL；3.35.0（2021-03）起可以寫多個 `ON CONFLICT`，最後一個可以省略衝突欄位。PostgreSQL 15 起另外有標準 SQL 的 `MERGE`，可以在一句裡依條件做新增、更新、刪除；只是要「有就更新、沒有就新增」時，`ON CONFLICT` 比較短，而且在同時寫入時行為比較單純。',
+        { type: 'table', head: ['匯入方式', '重跑安全嗎', '適合'], rows: [
+          ['直接 `INSERT`', '不安全：重複或撞鍵報錯', '保證只跑一次的一次性搬移'],
+          ['`ON CONFLICT DO NOTHING`', '安全；舊資料不會被更新', '事件紀錄、只增不改的資料'],
+          ['`ON CONFLICT DO UPDATE … WHERE 比較新`', '安全；只接受比較新的資料', '價目表、會員資料同步'],
+          ['先清空再整批新增', '安全，但清空到新增完成之間表是空的', '小表；整段包在一個交易裡就不會被看到空表'],
+        ] },
+      ],
+    },
+    mistakes: [
+      { wrong: '`ON CONFLICT(email)`，但 email 欄位沒有唯一約束。', why: 'SQLite 找不到對應的唯一鍵，整句報錯；就算能跑，也判斷不出「已存在」。', right: '先替判斷用的欄位加 `UNIQUE` 或設成主鍵（4-2），再寫 UPSERT。' },
+      { wrong: '用 `INSERT OR REPLACE` 更新會員名字。', why: '它會先刪掉舊列：沒寫到的欄位回到預設值，id 可能改變，指向它的其他資料對不上。', right: '用 `ON CONFLICT … DO UPDATE SET` 只改想改的欄位。' },
+      { wrong: '`DO UPDATE SET price = price`，以為會拿到新價格。', why: '沒有前綴的欄位指的是表裡原本的值；這句等於什麼都沒改。', right: '新值要寫 `excluded.price`。' },
+    ],
+    practice: [
+      { level: '深入思考', type: 'reveal', q: ['會員資料從兩個來源同步：網站註冊和門市 POS。兩邊都可能改同一位會員的電話，而且資料到達的順序不一定。用 UPSERT 怎麼設計，才不會讓舊資料蓋掉新資料？'], answer: ['每筆資料要帶「這個值是什麼時候改的」（例如 `phone_updated_at`），而不是「什麼時候匯進來的」；後者在資料晚到時會騙人。', 'UPSERT 寫成 `DO UPDATE SET phone = excluded.phone, phone_updated_at = excluded.phone_updated_at WHERE excluded.phone_updated_at > members.phone_updated_at`，只有比較新的修改才會生效，到達順序不再重要。', '不同欄位可能由不同來源負責，必要時每個欄位各自帶時間；兩個來源的時鐘也要一致（都用 UTC）。時間完全相同時要有一個固定的勝出規則，例如來源優先順序。'] },
+    ],
+    keypoints: [
+      'UPSERT：`INSERT … ON CONFLICT(鍵) DO UPDATE SET 欄 = excluded.欄`，鍵要有唯一約束。',
+      '加上 `WHERE` 只接受比較新的資料，匯入就能放心重跑。',
+      '不要用 INSERT OR REPLACE 更新資料：它是刪掉再新增。',
+    ],
+    sources: ['m3-sqlite-upsert', 'm3-sqlite-conflict', 'm3-pg-insert', 'm3-pg-merge'],
+  },
+});
+</script>

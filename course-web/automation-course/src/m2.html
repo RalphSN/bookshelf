@@ -1,0 +1,503 @@
+<script>
+/* ==========================================================================
+   模組 2：觸發：排程與事件
+   ========================================================================== */
+defineTerms({
+  '排程': { en: 'scheduling', def: '事先寫好「什麼時間」執行某個程式，時間到了由系統自動啟動，不需要人在場。', example: '每個工作日 08:30 自動產生昨天的銷售摘要。', lesson: '2-1' },
+  'cron 運算式': { en: 'cron expression', def: '用 5 個欄位（分、時、日、月、星期）描述重複時間的寫法，源自 Unix 的 cron 程式，GitHub Actions 等雲端服務也沿用。', example: '`30 8 * * 1-5` 代表週一到週五的 08:30。', lesson: '2-1' },
+  '工作排程器': { en: 'Task Scheduler', def: 'Windows 內建的排程服務，可以依時間、開機、登入等條件啟動程式；PowerShell 用 `Register-ScheduledTask` 建立任務。', example: '每天 08:30 執行 `daily-report.ps1`。', lesson: '2-1' },
+  'launchd': { en: 'launchd', def: 'macOS 負責啟動與管理背景程式的系統服務；用一個 plist 設定檔描述「何時、執行什麼」。Apple 建議用它取代 cron。', example: '`~/Library/LaunchAgents/com.you.daily-report.plist`。', lesson: '2-1' },
+  '事件觸發': { en: 'event trigger', def: '不是看時鐘，而是「某件事發生了」才啟動，例如有新檔案、開機、登入、插上隨身碟。', example: '下載資料夾出現新的 PDF，就搬到 PDF 資料夾。', lesson: '2-2' },
+  '檔案監看': { en: 'file watching', def: '請作業系統在某個資料夾有變動時通知程式，而不是程式自己一直去看。', example: 'PowerShell 的 `FileSystemWatcher`、macOS 捷徑的「資料夾」自動化。', lesson: '2-2' },
+  '去抖動': { en: 'debounce', def: '同一件事在短時間內連續發生好幾次時，等它安靜一段時間後只處理一次。', example: '存一次檔會收到 3 個事件，等 2 秒沒有新事件才處理。', lesson: '2-2' },
+  'UTC': { en: 'Coordinated Universal Time', def: '世界協調時間，全球共用的基準時間，沒有日光節約。台灣時間是 UTC+8。', example: 'UTC 00:30 是台北 08:30。', lesson: '2-3' },
+  'runner': { en: 'runner', def: 'GitHub Actions 用來執行工作的機器；GitHub 代管的 runner 每次都是一台新開的虛擬機，跑完就收回。', example: '`runs-on: ubuntu-latest`。', lesson: '2-3' },
+});
+
+defineSources({
+  'm2-crontab': { title: 'crontab(5) — Linux manual page', url: 'https://man7.org/linux/man-pages/man5/crontab.5.html' },
+  'm2-ms-trigger': { title: 'New-ScheduledTaskTrigger（Microsoft Learn）', url: 'https://learn.microsoft.com/en-us/powershell/module/scheduledtasks/new-scheduledtasktrigger' },
+  'm2-ms-settings': { title: 'New-ScheduledTaskSettingsSet（Microsoft Learn）', url: 'https://learn.microsoft.com/en-us/powershell/module/scheduledtasks/new-scheduledtasksettingsset' },
+  'm2-ms-register': { title: 'Register-ScheduledTask（Microsoft Learn）', url: 'https://learn.microsoft.com/en-us/powershell/module/scheduledtasks/register-scheduledtask' },
+  'm2-apple-timed': { title: 'Scheduling Timed Jobs（Apple Developer Archive）', url: 'https://developer.apple.com/library/archive/documentation/MacOSX/Conceptual/BPSystemStartup/Chapters/ScheduledJobs.html' },
+  'm2-launchd-plist': { title: 'launchd.plist(5) man page', url: 'https://keith.github.io/xcode-man-pages/launchd.plist.5.html' },
+  'm2-launchctl': { title: 'launchctl(1) man page', url: 'https://keith.github.io/xcode-man-pages/launchctl.1.html' },
+  'm2-fsw': { title: 'FileSystemWatcher Class（.NET API）', url: 'https://learn.microsoft.com/en-us/dotnet/api/system.io.filesystemwatcher' },
+  'm2-shortcuts26': { title: 'What’s new in Shortcuts for iOS 26, macOS 26…（Apple Support）', url: 'https://support.apple.com/en-us/125148' },
+  'm2-gha-events': { title: 'Events that trigger workflows: schedule（GitHub Docs）', url: 'https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#schedule' },
+  'm2-gha-syntax': { title: 'Workflow syntax: on.schedule（GitHub Docs）', url: 'https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax' },
+  'm2-gha-tz': { title: 'GitHub Actions: Late March 2026 updates（時區支援）', url: 'https://github.blog/changelog/2026-03-19-github-actions-late-march-2026-updates/' },
+  'm2-gha-billing': { title: 'GitHub Actions billing（GitHub Docs）', url: 'https://docs.github.com/en/billing/concepts/product-billing/github-actions' },
+});
+
+/* 2-1、2-2、2-3 共用的小圖元件：向下與向右的箭頭 */
+const M2_ARROW_DOWN = (x, y) => `<polygon points="${x - 8},${y - 10} ${x + 8},${y - 10} ${x},${y}" class="fill-ink"/>`;
+const M2_ARROW_RIGHT = (x, y) => `<polygon points="${x - 10},${y - 8} ${x - 10},${y + 8} ${x},${y}" class="fill-ink"/>`;
+
+defineLessons({
+  '2-1': {
+    goals: [
+      '看懂 5 個欄位的 cron 運算式，並算出下次執行時間',
+      '在 Windows 用 `Register-ScheduledTask` 排一個每日任務',
+      '在 macOS 寫一個 launchd plist，並用 `launchctl` 載入與測試',
+    ],
+    analogy: {
+      text: ['[[排程]]就像在手機上設鬧鐘：你只決定「幾點、哪幾天」，時間到了鬧鐘自己響。差別是電腦的鬧鐘響了以後，不是叫醒你，而是直接替你執行一支[[腳本]]。', '三個系統各有自己的鬧鐘：Windows 是[[工作排程器]]，macOS 是 [[launchd]]，Linux 伺服器與很多雲端服務用 cron。寫法不同，但都在回答同一個問題：什麼時間、執行什麼。'],
+      limit: ['手機鬧鐘在你睡著時照樣會響；電腦如果睡眠或關機，排程器自己也停了。錯過的那一次會不會補跑，三個系統的答案不一樣，這是本課的「深入」段落。'],
+    },
+    model: {
+      svg: `<svg viewBox="0 0 560 290" role="img" aria-label="排程的三層：最上面是時間規則，例如每天 08:30；中間是一直在背景執行的排程器，Windows 是工作排程器、macOS 是 launchd、Linux 是 cron；最下面是到點時啟動你的腳本，跑完就結束">
+        <rect x="110" y="10" width="340" height="54" style="fill:var(--m0)" class="stroke-ink" stroke-width="3"/>
+        <text x="280" y="44" text-anchor="middle" font-size="20" font-weight="900" class="on-color">時間規則：每天 08:30</text>
+        <path d="M280 64 V90" class="stroke-ink" stroke-width="3"/>${M2_ARROW_DOWN(280, 100)}
+        <rect x="110" y="100" width="340" height="76" style="fill:var(--m2)" class="stroke-ink" stroke-width="3"/>
+        <text x="280" y="132" text-anchor="middle" font-size="20" font-weight="900" class="on-color">排程器（一直在背景）</text>
+        <text x="280" y="162" text-anchor="middle" font-size="18" class="on-color">工作排程器・launchd・cron</text>
+        <path d="M280 176 V200" class="stroke-ink" stroke-width="3"/>${M2_ARROW_DOWN(280, 210)}
+        <rect x="110" y="210" width="340" height="70" style="fill:var(--m3)" class="stroke-ink" stroke-width="3"/>
+        <text x="280" y="240" text-anchor="middle" font-size="20" font-weight="900" class="on-color">到點：啟動你的腳本</text>
+        <text x="280" y="266" text-anchor="middle" font-size="18" class="on-color">跑完就結束，留下紀錄</text>
+      </svg>`,
+      caption: '腳本本身不用「一直開著」；一直開著的是排程器。所以腳本要能在沒有人看著的情況下自己跑完（模組 7）。',
+    },
+    define: [
+      { term: '排程', en: 'scheduling', def: '事先寫好什麼時間執行什麼，時間到了由系統啟動。', example: '每天 08:30 產生報表。' },
+      { term: 'cron 運算式', en: 'cron expression', def: '分、時、日、月、星期 5 個欄位描述重複時間。', example: '`30 8 * * 1-5`。' },
+      { term: '工作排程器', en: 'Task Scheduler', def: 'Windows 內建的排程服務。', example: '`Register-ScheduledTask`。' },
+    ],
+    examples: {
+      blocks: [
+        { type: 'heading', id: 'cron', text: 'cron 運算式：5 個欄位' },
+        '[[cron 運算式]]是排程的共通語言：launchd 與工作排程器不用它，但 Linux 的 crontab、GitHub Actions（2-3）與很多雲端平台都用。',
+        { type: 'svg', svg: `<svg viewBox="0 0 560 220" role="img" aria-label="cron 運算式 30 8 星號 星號 1-5 的五個欄位：第一欄 30 是分，第 30 分；第二欄 8 是時，8 點；第三欄星號是日，每天；第四欄星號是月，每月；第五欄 1-5 是星期，週一到週五">
+          ${[['30', '分', '第 30 分', 'm0'], ['8', '時', '8 點', 'm1'], ['*', '日', '每天', 'm2'], ['*', '月', '每月', 'm3'], ['1-5', '星期', '週一到五', 'm4']].map(([tok, name, mean, c], i) => `<rect x="${10 + i * 110}" y="16" width="100" height="64" style="fill:var(--${c})" class="stroke-ink" stroke-width="3"/><text x="${60 + i * 110}" y="60" text-anchor="middle" font-size="28" font-weight="900" class="on-color mono">${tok}</text><text x="${60 + i * 110}" y="120" text-anchor="middle" font-size="22" font-weight="900">${name}</text><text x="${60 + i * 110}" y="156" text-anchor="middle" font-size="18">${mean}</text>`).join('')}
+          <text x="280" y="204" text-anchor="middle" font-size="18">讀法：週一到週五、每天的 8 點 30 分</text>
+        </svg>`, caption: '星期欄的 0 和 7 都是週日。每一欄都可以用 `*`（全部）、`1-5`（範圍）、`1,3,5`（列舉）、`*/15`（每隔 15）。' },
+        { type: 'widget', name: 'm2cron', props: { start: '2026-11-26T08:00', count: 5, presets: [
+          { expr: '30 8 * * 1-5', label: '工作日早上 08:30' },
+          { expr: '*/15 9-17 * * *', label: '上班時間每 15 分鐘' },
+          { expr: '0 2 * * 0', label: '每週日凌晨 2 點（適合備份）' },
+          { expr: '0 9 1 * 1', label: '看起來像「每月 1 號的週一」，其實不是' },
+          { expr: '* 8 * * *', label: '常見錯誤：8 點那一小時的每一分鐘' },
+        ] } },
+        '試試最後兩個範例。`0 9 1 * 1` 在 11/30（週一）就跑了，因為「日」和「星期」都有限制時，cron 是**任一個符合就執行**；`* 8 * * *` 則會在 8 點那一小時跑 60 次。',
+        { type: 'heading', id: 'win', text: 'Windows：用 PowerShell 建立工作排程器任務' },
+        '用指令建立而不是在視窗裡點選，好處是可以存成檔案，換電腦時重建一次就好。下面這段用一般權限的 PowerShell 執行即可。',
+        { type: 'code', lang: 'powershell', title: 'register-daily-report.ps1', code: String.raw`# 每個工作日 08:30 執行 C:\Scripts\daily-report.ps1
+$actionArgs = @{
+  Execute          = 'powershell.exe'
+  Argument         = '-NoProfile -ExecutionPolicy Bypass -File "C:\Scripts\daily-report.ps1"'
+  WorkingDirectory = 'C:\Scripts'
+}
+$action = New-ScheduledTaskAction @actionArgs
+
+$trigger = New-ScheduledTaskTrigger -Weekly -At '08:30' -DaysOfWeek Monday, Tuesday, Wednesday, Thursday, Friday
+
+# 錯過時間就在下次可以時補跑；最多跑 30 分鐘；正在跑時不重複啟動
+$settingsArgs = @{
+  StartWhenAvailable = $true
+  ExecutionTimeLimit = New-TimeSpan -Minutes 30
+  MultipleInstances  = 'IgnoreNew'
+}
+$settings = New-ScheduledTaskSettingsSet @settingsArgs
+
+$taskArgs = @{
+  TaskName    = 'DailyReport'
+  TaskPath    = '\MyAutomation\'
+  Action      = $action
+  Trigger     = $trigger
+  Settings    = $settings
+  Description = '每個工作日產生昨天的銷售摘要'
+}
+Register-ScheduledTask @taskArgs` },
+        '`@{ … }` 加上 `@變數名稱` 的寫法叫 splatting：把一堆參數先放進表格再一次傳入，比一行塞十個參數好讀，也好改。',
+        { type: 'code', lang: 'powershell', title: '測試、查看、移除', code: String.raw`Start-ScheduledTask -TaskPath '\MyAutomation\' -TaskName 'DailyReport'   # 不等時間，立刻跑一次
+Get-ScheduledTaskInfo -TaskPath '\MyAutomation\' -TaskName 'DailyReport' # 看 LastRunTime、LastTaskResult（0 代表成功）
+Unregister-ScheduledTask -TaskPath '\MyAutomation\' -TaskName 'DailyReport' # 移除排程，腳本檔案不會被刪` },
+        { type: 'table', caption: '這段指令每一行在做什麼', head: ['指令', '作用', '注意'], rows: [
+          ['`New-ScheduledTaskAction`', '要執行什麼：程式＋參數＋工作資料夾', '`-ExecutionPolicy Bypass` 只對這次執行有效，見 [[執行原則]]（1-1）'],
+          ['`New-ScheduledTaskTrigger`', '什麼時候：`-Daily`、`-Weekly`、`-Once`、`-AtLogOn`、`-AtStartup`', '同一個任務可以有好幾個觸發器，任一個發生就執行'],
+          ['`New-ScheduledTaskSettingsSet`', '錯過怎麼辦、跑多久算失敗、重複時怎麼處理', '不設 `-ExecutionTimeLimit` 時預設是 3 天'],
+          ['`Register-ScheduledTask`', '把以上組合起來存進工作排程器', '`-TaskPath` 開一個自己的資料夾，之後好找'],
+        ] },
+        { type: 'heading', id: 'mac', text: 'macOS：用 launchd 的 plist' },
+        'macOS 上 Apple 的建議是用 [[launchd]]，cron 仍然能用但已不推薦。做法是寫一個 XML 格式的 plist 放進 `~/Library/LaunchAgents/`（只屬於你這個使用者），再用 `launchctl` 載入。',
+        { type: 'code', lang: 'xml', title: '~/Library/LaunchAgents/com.you.daily-report.plist', code: `<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.you.daily-report</string>
+
+  <!-- 要執行的程式與參數：每一段分開寫，路徑要寫完整 -->
+  <key>ProgramArguments</key>
+  <array>
+    <string>/bin/zsh</string>
+    <string>/Users/you/scripts/daily-report.sh</string>
+  </array>
+
+  <!-- 週一到週五 08:30：陣列裡每一個 dict 是一個時間點 -->
+  <key>StartCalendarInterval</key>
+  <array>
+    <dict><key>Weekday</key><integer>1</integer><key>Hour</key><integer>8</integer><key>Minute</key><integer>30</integer></dict>
+    <dict><key>Weekday</key><integer>2</integer><key>Hour</key><integer>8</integer><key>Minute</key><integer>30</integer></dict>
+    <dict><key>Weekday</key><integer>3</integer><key>Hour</key><integer>8</integer><key>Minute</key><integer>30</integer></dict>
+    <dict><key>Weekday</key><integer>4</integer><key>Hour</key><integer>8</integer><key>Minute</key><integer>30</integer></dict>
+    <dict><key>Weekday</key><integer>5</integer><key>Hour</key><integer>8</integer><key>Minute</key><integer>30</integer></dict>
+  </array>
+
+  <!-- 輸出與錯誤訊息寫到檔案，排查時才看得到 -->
+  <key>StandardOutPath</key>
+  <string>/Users/you/Library/Logs/daily-report.log</string>
+  <key>StandardErrorPath</key>
+  <string>/Users/you/Library/Logs/daily-report.err.log</string>
+</dict>
+</plist>` },
+        { type: 'code', lang: 'zsh', title: '檢查、載入、立刻測一次、移除', code: `plutil -lint ~/Library/LaunchAgents/com.you.daily-report.plist        # 檢查 XML 格式
+launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.you.daily-report.plist
+launchctl kickstart gui/$(id -u)/com.you.daily-report                  # 不等時間，立刻跑一次
+launchctl print gui/$(id -u)/com.you.daily-report | head -n 30         # 看狀態與上次結束代碼
+launchctl bootout gui/$(id -u)/com.you.daily-report                    # 移除排程，plist 檔還在` },
+        { type: 'table', caption: '同一件事，三個系統的寫法', head: ['', 'Windows 工作排程器', 'macOS launchd', 'Linux cron'], rows: [
+          ['時間寫法', '`-Weekly -At 08:30 -DaysOfWeek …`', '`StartCalendarInterval` 的 `Weekday`、`Hour`、`Minute`', '`30 8 * * 1-5`'],
+          ['設定存在哪', '工作排程器資料庫（用指令或視窗管理）', '`~/Library/LaunchAgents/*.plist`', '`crontab -e` 編輯的表'],
+          ['立刻測一次', '`Start-ScheduledTask`', '`launchctl kickstart`', '把那一行指令直接在終端機跑'],
+        ] },
+        { type: 'unverified', body: ['macOS 的排程腳本讀寫「文件」「桌面」「下載項目」時，可能被隱私權限擋下（記錄檔出現 `Operation not permitted`），要到「系統設定 → 隱私權與安全性」給權限；確切項目依版本而異。'] },
+        { type: 'heading', id: 'deep-sleep', text: '深入：電腦睡著或關機時，錯過的那一次會補跑嗎' },
+        '筆電最常見的狀況是：排在 09:00，但 09:00 時蓋子是闔上的。三個系統的處理方式不同，下面用三天的時間軸實際跑一次：第 1 天電腦開著，第 2 天 00:00–10:00 睡眠，第 3 天 00:00–10:00 關機。',
+        { type: 'widget', name: 'm2timeline', props: { hourStep: 1, interval: 450,
+          bands: [{ from: 24, to: 34, kind: 'sleep', text: '睡眠中' }, { from: 48, to: 58, kind: 'off', text: '關機中' }],
+          lanes: [
+            { name: 'cron', sub: 'macOS、Linux', events: [{ h: 9, kind: 'run', text: '準時' }, { h: 33, kind: 'skip', text: '睡眠，錯過' }, { h: 57, kind: 'skip', text: '關機，錯過' }] },
+            { name: 'launchd', sub: '`StartCalendarInterval`', events: [{ h: 9, kind: 'run', text: '準時' }, { h: 34, kind: 'late', text: '醒來後補跑' }, { h: 57, kind: 'skip', text: '關機，錯過' }] },
+            { name: '工作排程器', sub: '預設設定', events: [{ h: 9, kind: 'run', text: '準時' }, { h: 33, kind: 'skip', text: '睡眠，錯過' }, { h: 57, kind: 'skip', text: '關機，錯過' }] },
+            { name: '工作排程器', sub: '加 `-StartWhenAvailable`', events: [{ h: 9, kind: 'run', text: '準時' }, { h: 34, kind: 'late', text: '可以執行時補跑' }, { h: 58, kind: 'late', text: '開機後補跑' }] },
+          ],
+          notes: [
+            { h: 9, text: '09:00：四列都準時執行。' },
+            { h: 33, text: '第 2 天 09:00 電腦在睡眠：cron 與預設的工作排程器**錯過這一次**。' },
+            { h: 34, text: '10:00 電腦醒來：launchd 補跑一次；勾了 StartWhenAvailable 的任務也補跑。' },
+            { h: 57, text: '第 3 天 09:00 電腦關機：沒有任何一列能在 09:00 執行。' },
+            { h: 58, text: '10:00 開機：只有 StartWhenAvailable 會補跑；launchd 對「關機時錯過」**不補**，要等下一個排定時間。' },
+          ] } },
+        { type: 'table', caption: '整理：錯過時的行為與可以加的設定', head: ['', '睡眠時錯過', '關機時錯過', '可以加的設定'], rows: [
+          ['cron', '不補', '不補', '改用 launchd（macOS）或 anacron 類工具（Linux）'],
+          ['launchd `StartCalendarInterval`', '醒來後補一次；睡著期間錯過好幾次也只補一次', '不補', '腳本自己記錄「上次成功的日期」，開機時檢查'],
+          ['工作排程器（預設）', '不補', '不補', '`-StartWhenAvailable` 補跑；`-WakeToRun` 到點時把電腦叫醒'],
+        ] },
+        '實務上的取捨：補跑的任務會在「醒來那一刻」執行，可能剛好是你開會投影的時候。所以補跑的腳本要安靜、要能重跑也不出錯（[[冪等]]，7-1）；真的非準時不可的工作，放到不會睡著的機器或雲端（2-3）。',
+      ],
+    },
+    mistakes: [
+      { wrong: '想要每天 8 點跑一次，寫成 `* 8 * * *`。', why: '第一欄 `*` 是「每一分鐘」，結果 08:00 到 08:59 跑 60 次。', right: '分鐘欄寫明確的數字：`0 8 * * *`。寫完用拆解器看一次「下次執行時間」。' },
+      { wrong: '腳本在終端機裡跑得好好的，排程後卻說找不到指令或檔案。', why: '排程器啟動時的工作資料夾與 PATH 和你的終端機不同，例如 launchd 不會讀你的 `~/.zshrc`，Homebrew 的路徑不在裡面。', right: '路徑一律寫完整（`/opt/homebrew/bin/jq`、`C:\\Scripts\\…`），並把輸出與錯誤寫到記錄檔。' },
+      { wrong: '想要「每月 1 號而且是週一」，寫成 `0 9 1 * 1`。', why: '日和星期兩欄都有限制時，cron 是任一個符合就執行，結果每個週一和每月 1 號都會跑。', right: '只限制其中一欄，另一個條件在腳本開頭判斷，不符合就直接結束。' },
+    ],
+    practice: [
+      { level: '深入思考', type: 'reveal', q: ['你在 MacBook 上排了一個「每天 02:00 把照片備份到外接硬碟」的 launchd 任務。你每天晚上 12 點闔上蓋子睡覺、早上 8 點打開，外接硬碟只有白天插著。這個排程實際上會怎麼運作？要怎麼改？'], answer: ['推理：02:00 時電腦在睡眠，launchd 會在早上 8 點醒來時補跑一次；但如果醒來時外接硬碟還沒插上，備份就會失敗。換句話說，問題不在「時間」，而在「備份需要的條件」不一定成立。', '改法有兩種：一是把時間改到白天、硬碟確定插著的時段，並讓腳本先檢查 `/Volumes/Backup` 是否存在，不存在就記錄後結束；二是改用事件觸發（2-2），在外接硬碟接上時才備份。常見的錯誤想法是「排在半夜比較不打擾」，但筆電的半夜通常是睡著的。'] },
+    ],
+    keypoints: [
+      'cron 運算式 5 欄：分、時、日、月、星期；寫完一定算一次下次執行時間。',
+      'Windows 用 `Register-ScheduledTask`，macOS 用 launchd plist 加 `launchctl bootstrap`。',
+      '排程器的環境和你的終端機不同：路徑寫完整、輸出寫進記錄檔。',
+    ],
+    sources: ['m2-crontab', 'm2-ms-trigger', 'm2-ms-settings', 'm2-ms-register', 'm2-apple-timed', 'm2-launchd-plist', 'm2-launchctl'],
+  },
+
+  '2-2': {
+    goals: [
+      '分辨時間觸發和事件觸發，各自適合什麼工作',
+      '用 PowerShell 的 `FileSystemWatcher` 或 macOS 的捷徑、launchd 監看資料夾',
+      '處理事件重複、檔案還沒寫完、事件遺失三個問題',
+    ],
+    analogy: {
+      text: ['2-1 的排程像是每小時去看一次信箱：沒有信也要跑一趟。[[事件觸發]]則像門鈴：有人來了才響，你不用一直跑去看。', '門鈴版的自動化，就是請作業系統在有新檔案、登入、插上硬碟時通知你的[[腳本]]。'],
+      limit: ['門鈴有時會被同一位訪客按三下，有時電池沒電根本沒響。電腦的事件也一樣：會重複、會在檔案還沒寫完時就響、太多時還會遺失。所以門鈴之外，偶爾還是要去看一下信箱。'],
+    },
+    model: {
+      svg: `<svg viewBox="0 0 560 280" role="img" aria-label="事件觸發的流程：左邊四種事件來源，檔案變動、開機、登入、插上外接碟，都送到中間的作業系統，由作業系統送出事件給右邊你的腳本；腳本先過濾和去抖動，再做動作">
+        ${[['檔案變動', 'm2'], ['開機', 'm1'], ['登入', 'm4'], ['插上外接碟', 'm5']].map(([t, c], i) => `<rect x="10" y="${14 + i * 58}" width="150" height="44" style="fill:var(--${c})" class="stroke-ink" stroke-width="3"/><text x="85" y="${43 + i * 58}" text-anchor="middle" font-size="18" font-weight="900" class="on-color">${t}</text><path d="M160 ${36 + i * 58} L196 125" class="stroke-ink" stroke-width="3" fill="none"/>`).join('')}
+        <rect x="200" y="90" width="140" height="70" class="fill-surface stroke-ink" stroke-width="3"/>
+        <text x="270" y="120" text-anchor="middle" font-size="18" font-weight="900">作業系統</text>
+        <text x="270" y="146" text-anchor="middle" font-size="18">送出事件</text>
+        <path d="M340 125 H370" class="stroke-ink" stroke-width="3"/>${M2_ARROW_RIGHT(380, 125)}
+        <rect x="380" y="80" width="170" height="90" style="fill:var(--m3)" class="stroke-ink" stroke-width="3"/>
+        <text x="465" y="110" text-anchor="middle" font-size="18" font-weight="900" class="on-color">你的腳本</text>
+        <text x="465" y="136" text-anchor="middle" font-size="18" class="on-color">過濾、去抖動</text>
+        <text x="465" y="160" text-anchor="middle" font-size="18" class="on-color">再做動作</text>
+        <text x="280" y="268" text-anchor="middle" font-size="18">事件只是「有事發生」的提示</text>
+      </svg>`,
+      caption: '中間那一格是作業系統，不是你寫的程式。你的腳本收到的是它整理過的通知，所以會有重複、延遲，有時會漏掉。',
+    },
+    define: [
+      { term: '事件觸發', en: 'event trigger', def: '某件事發生時才啟動，而不是看時鐘。', example: '有新檔案、登入、插上硬碟。' },
+      { term: '檔案監看', en: 'file watching', def: '請作業系統在資料夾變動時通知程式。', example: '`FileSystemWatcher`。' },
+      { term: '去抖動', en: 'debounce', def: '連續發生的事件，等安靜一段時間再處理一次。', example: '存一次檔收到 3 個事件，只處理 1 次。' },
+    ],
+    examples: {
+      blocks: [
+        { type: 'table', caption: '常見事件與兩個系統的做法', head: ['事件', 'Windows', 'macOS'], rows: [
+          ['使用者登入', '`New-ScheduledTaskTrigger -AtLogOn`', 'LaunchAgent 加 `RunAtLoad`，或系統設定裡的「登入項目」'],
+          ['開機（還沒有人登入）', '`-AtStartup`，通常要系統管理員權限', '放在 `/Library/LaunchDaemons/` 的 daemon（需要管理員）'],
+          ['資料夾有新檔案', 'PowerShell 的 `FileSystemWatcher`', '捷徑 App 的「資料夾」自動化（macOS 26 起），或 launchd 的 `WatchPaths`'],
+          ['插上外接硬碟、連上某個 Wi-Fi', '工作排程器的「發生事件時」觸發（依事件記錄）', '捷徑 App 的「外接磁碟」「Wi-Fi」自動化（macOS 26 起）'],
+        ] },
+        { type: 'heading', id: 'logon', text: '登入時執行：最簡單的事件' },
+        '登入一天只發生一兩次，不會重複也不會漏，是最穩定的事件；監看資料夾的腳本通常就靠它啟動。',
+        { type: 'code', lang: 'powershell', title: 'register-watch-inbox.ps1', code: String.raw`# 每次登入時啟動監看腳本（視窗隱藏），讓它在背景一直跑
+$psArgs   = '-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File "C:\Scripts\watch-inbox.ps1"'
+$action   = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument $psArgs
+$trigger  = New-ScheduledTaskTrigger -AtLogOn -User $env:USERNAME
+$settings = New-ScheduledTaskSettingsSet -ExecutionTimeLimit ([TimeSpan]::Zero) -MultipleInstances IgnoreNew
+Register-ScheduledTask -TaskName 'WatchInbox' -TaskPath '\MyAutomation\' -Action $action -Trigger $trigger -Settings $settings` },
+        '`-ExecutionTimeLimit ([TimeSpan]::Zero)` 代表不限時間；監看腳本本來就要一直跑，不設的話預設 3 天後會被停掉。',
+        { type: 'heading', id: 'watch', text: '監看資料夾：先看事件長什麼樣子' },
+        '[[檔案監看]]最容易誤會的是：「放進一個檔案」常常不只一個事件。勾選下方選項，看腳本執行動作的次數怎麼變。',
+        { type: 'widget', name: 'm2watch', props: { quietMs: 2000, burstLimit: 12, scenarios: [
+          { label: '瀏覽器下載一個 PDF', events: [
+            { t: 0, type: 'Created', name: 'report.pdf.crdownload' },
+            { t: 400, type: 'Changed', name: 'report.pdf.crdownload' },
+            { t: 1000, type: 'Changed', name: 'report.pdf.crdownload' },
+            { t: 1600, type: 'Renamed', name: 'report.pdf.crdownload', to: 'report.pdf' },
+            { t: 1750, type: 'Changed', name: 'report.pdf' },
+          ] },
+          { label: '用 Word 存檔一次', events: [
+            { t: 0, type: 'Created', name: '~WRL0001.tmp' },
+            { t: 250, type: 'Changed', name: '~WRL0001.tmp' },
+            { t: 500, type: 'Renamed', name: '週報.docx', to: '~WRL0002.tmp' },
+            { t: 600, type: 'Renamed', name: '~WRL0001.tmp', to: '週報.docx' },
+            { t: 700, type: 'Deleted', name: '~WRL0002.tmp' },
+            { t: 800, type: 'Changed', name: '週報.docx' },
+          ] },
+          { label: '一次丟進 30 張掃描檔', events: Array.from({ length: 30 }, (_, i) => ({ t: i * 60, type: 'Created', name: `scan-${String(i + 1).padStart(3, '0')}.jpg` })) },
+        ] } },
+        '事件的順序與數量是示意，實際依程式和系統而異；但「一次動作、好幾個事件」與「暫存檔改名成正式檔名」都是真的。.NET 文件也寫明，事件太多時緩衝區會溢位而遺失。',
+        { type: 'svg', svg: `<svg viewBox="0 0 560 220" role="img" aria-label="去抖動的效果：上排沒有去抖動，四個事件各觸發一次動作，共四次；下排有去抖動，四個事件之後等安靜兩秒，只執行一次動作">
+          <text x="10" y="46" font-size="18" font-weight="900">沒去抖動</text>
+          ${[110, 140, 200, 260].map((x) => `<rect x="${x - 8}" y="30" width="16" height="16" style="fill:var(--m3)" class="stroke-ink" stroke-width="2"/>`).join('')}
+          <text x="300" y="46" font-size="18">動作 4 次</text>
+          <text x="10" y="126" font-size="18" font-weight="900">去抖動</text>
+          ${[110, 140, 200, 260].map((x) => `<circle cx="${x}" cy="120" r="8" class="fill-surface stroke-ink" stroke-width="2"/>`).join('')}
+          <path d="M268 120 H452" class="stroke-ink" stroke-width="3" stroke-dasharray="8 6"/>
+          <text x="360" y="108" text-anchor="middle" font-size="18">安靜 2 秒</text>
+          <rect x="452" y="110" width="20" height="20" style="fill:var(--m3)" class="stroke-ink" stroke-width="2"/>
+          <text x="462" y="160" text-anchor="middle" font-size="18">動作 1 次</text>
+          <text x="280" y="204" text-anchor="middle" font-size="18">圓點與方塊：作業系統送來的事件與腳本的動作</text>
+        </svg>`, caption: '安靜時間要多長沒有標準答案：小檔案 1–2 秒，大檔案或網路磁碟要更久，或改成「檔案大小連續兩次一樣才處理」。' },
+        { type: 'heading', id: 'win-watch', text: 'Windows：完整的監看腳本' },
+        '這支腳本監看 `Downloads\\Inbox` 的 PDF：收到事件先記下來，安靜 2 秒才搬走；緩衝區溢位時改成整個資料夾補掃。`Move-Item` 先加了 `-WhatIf`，畫面只會顯示「會搬什麼」，確認後再拿掉。',
+        { type: 'code', lang: 'powershell', title: 'watch-inbox.ps1', code: String.raw`$inbox  = Join-Path $HOME 'Downloads\Inbox'
+$target = Join-Path $HOME 'Documents\PDF'
+$quietSeconds = 2
+New-Item -ItemType Directory -Force -Path $inbox, $target | Out-Null
+
+$watcher = [System.IO.FileSystemWatcher]::new($inbox, '*.pdf')
+$watcher.EnableRaisingEvents = $true
+Register-ObjectEvent $watcher Created -SourceIdentifier InboxCreated | Out-Null
+Register-ObjectEvent $watcher Renamed -SourceIdentifier InboxRenamed | Out-Null
+Register-ObjectEvent $watcher Error   -SourceIdentifier InboxError   | Out-Null
+
+$pending = @{}   # 檔案路徑 → 最後一次收到事件的時間
+try {
+  while ($true) {
+    $evt = Wait-Event -Timeout 1
+    if ($evt) {
+      if ($evt.SourceIdentifier -eq 'InboxError') {
+        Write-Warning '事件太多、緩衝區溢位：改成整個資料夾補掃一次'
+        Get-ChildItem -LiteralPath $inbox -Filter '*.pdf' | ForEach-Object { $pending[$_.FullName] = Get-Date }
+      } else {
+        $pending[$evt.SourceEventArgs.FullPath] = Get-Date
+      }
+      Remove-Event -EventIdentifier $evt.EventIdentifier
+    }
+    foreach ($path in @($pending.Keys)) {
+      if (((Get-Date) - $pending[$path]).TotalSeconds -lt $quietSeconds) { continue }
+      $pending.Remove($path)
+      if (Test-Path -LiteralPath $path) {
+        Move-Item -LiteralPath $path -Destination $target -WhatIf   # 確認後拿掉 -WhatIf
+      }
+    }
+  }
+} finally {
+  Get-EventSubscriber | Where-Object SourceIdentifier -like 'Inbox*' | Unregister-Event
+  $watcher.Dispose()
+}` },
+        { type: 'heading', id: 'mac-watch', text: 'macOS：捷徑自動化或 launchd' },
+        '不寫程式的話，用 macOS 26 捷徑 App 的「資料夾」自動化；想放進版本控制、搬到另一台 Mac，用 launchd 的 `WatchPaths`。',
+        { type: 'code', lang: 'xml', title: '~/Library/LaunchAgents/com.you.sort-inbox.plist（重點部分）', code: `<key>Label</key>
+<string>com.you.sort-inbox</string>
+<key>ProgramArguments</key>
+<array>
+  <string>/bin/zsh</string>
+  <string>/Users/you/scripts/sort-inbox.sh</string>
+</array>
+<!-- 資料夾有變動就啟動 -->
+<key>WatchPaths</key>
+<array>
+  <string>/Users/you/Downloads/Inbox</string>
+</array>
+<!-- 事件可能漏掉：另外每 15 分鐘補掃一次 -->
+<key>StartInterval</key>
+<integer>900</integer>` },
+        { type: 'code', lang: 'zsh', title: 'sort-inbox.sh', code: `#!/bin/zsh
+# 把 Inbox 裡「已經寫完」的 PDF 搬到 Documents/PDF；預設只預覽，DRY_RUN=0 才真的搬
+inbox="$HOME/Downloads/Inbox"
+target="$HOME/Documents/PDF"
+dry_run="\${DRY_RUN:-1}"
+mkdir -p "$target"
+
+for f in "$inbox"/*.pdf(N); do
+  age=$(( $(date +%s) - $(stat -f %m "$f") ))
+  if (( age < 60 )); then continue; fi        # 60 秒內還在變動：下次再處理
+  if [[ "$dry_run" == "1" ]]; then
+    echo "會搬：$f"
+  else
+    mv -n "$f" "$target/"                     # -n：目的地有同名檔就不覆蓋
+  fi
+done` },
+        'launchd 不會告訴腳本是哪個檔案觸發的，所以腳本每次掃整個資料夾；不論被誰叫醒、叫醒幾次，結果都一樣。',
+        { type: 'heading', id: 'deep-hint', text: '深入：事件是提示，不是帳本' },
+        '三個系統的文件都在提醒同一件事。.NET 說緩衝區溢位時會遺失事件、只剩「有東西變了」的籠統通知；Apple 的 launchd.plist 說明直接寫「highly discouraged」，因為檔案系統事件「highly race-prone」，變動可能整個漏掉。所以可靠的設計是：**事件只負責「早一點叫醒」，真正要做什麼，由腳本掃描目前的狀態決定。**',
+        { type: 'table', caption: '輪詢與事件的取捨', head: ['', '定時掃描（[[輪詢]]）', '事件觸發', '兩者合用'], rows: [
+          ['反應速度', '最慢要等一個間隔', '幾乎立刻', '平常靠事件'],
+          ['會不會漏', '不會（下次掃就看到）', '會（溢位、競態）', '漏的由下次掃描補上'],
+          ['資源', '每次都要掃', '平常幾乎不耗', '掃描間隔可以拉長到 15 分鐘'],
+          ['寫法難度', '簡單', '要處理重複與未寫完', '腳本只要能「看狀態做事」'],
+        ] },
+        '另外兩個邊界：網路磁碟的事件常常不可靠（.NET 對網路路徑的緩衝區上限只有 64 KB）；雲端同步資料夾在同步時會自己產生大量事件。',
+      ],
+    },
+    mistakes: [
+      { wrong: '檔案一出現（Created）就馬上處理。', why: '下載或複製還沒結束，處理到的是寫到一半的檔案，或是之後改名前的暫存檔。', right: '略過暫存副檔名（`.crdownload`、`.tmp`），並用去抖動或「檔案大小不再變」確認寫完。' },
+      { wrong: '在 PowerShell 視窗裡執行監看腳本，關掉視窗就忘了。', why: '監看只在程式執行時有效，視窗一關、電腦一重開，就沒有人在看了。', right: '用 `-AtLogOn` 觸發器在每次登入時啟動它（本課的 register-watch-inbox.ps1）。' },
+      { wrong: '相信每一個變動都會收到事件，所以只靠事件。', why: '緩衝區溢位、網路磁碟、檔案系統的競態，都可能讓事件遺失。', right: '加一個定時補掃，並讓腳本每次都看「目前資料夾裡有什麼」來決定要做什麼。' },
+    ],
+    practice: [
+      { level: '深入思考', type: 'reveal', q: ['同事的掃描器會把 PDF 存到共用資料夾 `\\\\nas\\scan`，你想要「一有新掃描檔就自動改名並歸檔」。你會用事件觸發、定時掃描，還是兩者合用？間隔怎麼定？'], answer: ['推理：這是網路磁碟，事件可靠度最差；掃描器寫檔通常要好幾秒，而且一次可能掃很多頁。另一方面，「一有新檔就處理」其實沒有要求到秒級，晚 5 分鐘歸檔沒有人會在意。', '結論：直接用定時掃描（例如每 5 分鐘），腳本只處理「修改時間超過 1 分鐘」的檔案，處理完搬走或改名，下次自然不會重複處理。常見的錯誤想法是「事件比較高級」；在網路磁碟上，簡單的輪詢反而最可靠。'] },
+    ],
+    keypoints: [
+      '事件觸發反應快、不白跑，但會重複、會在檔案沒寫完時觸發、也會遺失。',
+      '去抖動加上「掃描目前狀態」的腳本，能同時處理重複與遺失。',
+      '登入觸發最穩定，常用來啟動一直在背景跑的監看腳本。',
+    ],
+    sources: ['m2-fsw', 'm2-launchd-plist', 'm2-shortcuts26', 'm2-ms-trigger', 'm2-ms-settings'],
+  },
+
+  '2-3': {
+    goals: [
+      '寫一個用 GitHub Actions `schedule` 定時執行的工作流程檔',
+      '在 UTC 與台北時間之間換算，或改用 `timezone` 指定時區',
+      '說出雲端排程的延遲、預設分支與 60 天停用規則',
+    ],
+    analogy: {
+      text: ['前兩課的排程都依賴你自己的電腦開著。雲端排程像是請大樓管理室幫你定時打電話：你家沒人也沒關係，管理員照時間撥。GitHub Actions 的 `schedule` 就是這個管理室，而且對公開的 repo 免費。', '只是這位管理員看的是一個國際標準時鐘（[[UTC]]），而且電話多的時候會晚一點撥。'],
+      limit: ['大樓管理員會記得你一直有委託；GitHub 卻會在公開 repo 連續 60 天沒有任何活動時，自動停用排程，不會另外打電話問你。'],
+    },
+    model: {
+      svg: `<svg viewBox="0 0 560 280" role="img" aria-label="雲端排程的流程：你的電腦把工作流程檔推上 GitHub 之後就可以關機；GitHub 雲端裡依序是排程器依 UTC 到點、排隊等待可能延遲、runner 虛擬機執行後關機">
+        <rect x="10" y="90" width="140" height="100" class="fill-surface stroke-ink" stroke-width="3" stroke-dasharray="10 6"/>
+        <text x="80" y="132" text-anchor="middle" font-size="18" font-weight="900">你的電腦</text>
+        <text x="80" y="160" text-anchor="middle" font-size="18">可以關機</text>
+        <rect x="190" y="10" width="360" height="260" class="fill-surface stroke-ink" stroke-width="3"/>
+        <text x="370" y="40" text-anchor="middle" font-size="20" font-weight="900">GitHub（雲端）</text>
+        <path d="M150 140 L212 95" class="stroke-ink" stroke-width="3"/>${M2_ARROW_RIGHT(220, 90)}
+        ${[['1 排程器：照 UTC 到點', 'm2', 60], ['2 排隊：忙的時候延遲', 'm4', 130], ['3 runner 跑完就關機', 'm3', 200]].map(([t, c, y]) => `<rect x="220" y="${y}" width="300" height="50" style="fill:var(--${c})" class="stroke-ink" stroke-width="3"/><text x="370" y="${y + 32}" text-anchor="middle" font-size="18" font-weight="900" class="on-color">${t}</text>`).join('')}
+        <path d="M370 110 V120" class="stroke-ink" stroke-width="3"/>${M2_ARROW_DOWN(370, 130)}
+        <path d="M370 180 V190" class="stroke-ink" stroke-width="3"/>${M2_ARROW_DOWN(370, 200)}
+      </svg>`,
+      caption: '工作流程檔放在 repo 的 `.github/workflows/`；推上去之後，你的電腦就不需要開著。',
+    },
+    define: [
+      { term: 'UTC', en: 'Coordinated Universal Time', def: '全球共用的基準時間，沒有日光節約；台灣是 UTC+8。', example: 'UTC 00:30 = 台北 08:30。' },
+      { term: 'runner', en: 'runner', def: '執行 GitHub Actions 工作的機器；GitHub 代管的每次都是新的虛擬機。', example: '`runs-on: ubuntu-latest`。' },
+    ],
+    examples: {
+      blocks: [
+        { type: 'heading', id: 'yaml', text: '一個完整的排程工作流程' },
+        '下面這個檔案每個工作日台北時間 08:30 執行一支 Python 腳本，也可以在網頁上手動按「Run workflow」測試。API 金鑰放在 repo 的 Secrets，不寫在檔案裡（[[秘密]]，8-1）。',
+        { type: 'code', lang: 'yaml', title: '.github/workflows/daily-report.yml', code: `name: daily-report
+
+on:
+  schedule:
+    - cron: '30 0 * * 1-5'      # UTC 00:30 = 台北 08:30（週一到週五）
+  workflow_dispatch:            # 網頁上可以手動執行，方便測試
+
+jobs:
+  report:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+      - name: 產生報表
+        run: python3 scripts/daily_report.py
+        env:
+          REPORT_API_KEY: \${{ secrets.REPORT_API_KEY }}` },
+        { type: 'heading', id: 'utc', text: '時區：UTC 與台北差 8 小時' },
+        '`schedule` 預設用 UTC。台北比 UTC 快 8 小時，所以台北時間減 8 就是要寫的時間；減完小於 0，就要加 24 並且**往前一天**，星期欄也要跟著改。',
+        { type: 'svg', svg: `<svg viewBox="0 0 560 200" role="img" aria-label="UTC 與台北時間對照：UTC 00:00 是台北 08:00，UTC 08:00 是台北 16:00，UTC 16:00 是台北隔天 00:00；UTC 下午四點之後，台北已經是隔天">
+          <text x="10" y="66" font-size="18" font-weight="900">UTC</text>
+          <rect x="80" y="44" width="460" height="36" style="fill:var(--m2)" class="stroke-ink" stroke-width="3"/>
+          <text x="10" y="146" font-size="18" font-weight="900">台北</text>
+          <rect x="80" y="124" width="307" height="36" style="fill:var(--m3)" class="stroke-ink" stroke-width="3"/>
+          <rect x="387" y="124" width="153" height="36" style="fill:var(--m4)" class="stroke-ink" stroke-width="3"/>
+          <text x="233" y="149" text-anchor="middle" font-size="18" class="on-color">同一天</text>
+          <text x="463" y="149" text-anchor="middle" font-size="18" class="on-color">隔天</text>
+          <text x="80" y="32" font-size="18" class="mono">00:00</text>
+          <text x="233" y="32" text-anchor="middle" font-size="18" class="mono">08:00</text>
+          <text x="387" y="32" text-anchor="middle" font-size="18" class="mono">16:00</text>
+          <text x="540" y="32" text-anchor="end" font-size="18" class="mono">24:00</text>
+          <text x="80" y="186" font-size="18" class="mono">08:00</text>
+          <text x="233" y="186" text-anchor="middle" font-size="18" class="mono">16:00</text>
+          <text x="387" y="186" text-anchor="middle" font-size="18">隔天 00:00</text>
+          <path d="M387 80 V124" style="stroke:var(--danger)" stroke-width="3" stroke-dasharray="6 5"/>
+        </svg>`, caption: 'UTC 16:00 以後排的工作，在台北已經是隔天。`0 16 * * 1-5` 在台北是週二到週六的半夜，不是週一到週五。' },
+        { type: 'widget', name: 'm2cron', props: { tz: 'utc', start: '2026-11-26T00:00', count: 5, presets: [
+          { expr: '30 0 * * 1-5', label: '台北工作日 08:30' },
+          { expr: '0 16 * * 1-5', label: '想要台北「週一到五午夜」，結果是週二到週六' },
+          { expr: '0 16 * * 0-4', label: '修正：星期欄往前一天' },
+          { expr: '17 */6 * * *', label: '每 6 小時，故意避開整點' },
+        ] } },
+        '2026 年 3 月起，`schedule` 可以在 `cron` 旁邊加一個 `timezone`，填 IANA 時區名稱，就不用自己換算。台灣沒有日光節約，用 `Asia/Taipei` 最單純。',
+        { type: 'code', lang: 'yaml', title: '改用 timezone 的寫法', code: `on:
+  schedule:
+    - cron: '30 8 * * 1-5'
+      timezone: 'Asia/Taipei'   # 直接寫台北時間` },
+        { type: 'heading', id: 'rules', text: '雲端排程的四個規則' },
+        { type: 'table', caption: 'GitHub Docs 寫明的行為（2026-11-26 查證）', head: ['規則', '內容', '實務上怎麼做'], rows: [
+          ['最短間隔', '最短每 5 分鐘一次', '需要更頻繁，就不適合用排程，改用事件或 [[Webhook]]（4-2）'],
+          ['會延遲', '負載高時 `schedule` 會延遲，每個整點都是高峰', '分鐘欄避開 `0`，例如寫 `17`；不要假設準時'],
+          ['只在預設分支', '排程只會跑預設分支最新一次 commit 的工作流程檔', '在別的分支改排程不會生效，合併進 `main` 才算'],
+          ['60 天停用', '公開 repo 連續 60 天沒有活動，排程會自動停用', '在 Actions 頁面重新啟用，或用 `gh workflow enable`；定期看一下有沒有在跑'],
+        ] },
+        { type: 'timely', body: ['費用：公開 repo 使用 GitHub 代管的標準 runner 免費；私人 repo 用每月內含的額度，GitHub Free 是每月 12 美元的運算用量（以金額計，不是分鐘數）。這類數字常變，2027 年 2 月後請重新查證。'] },
+        { type: 'heading', id: 'deep-dst', text: '深入：日光節約與「準時」的極限' },
+        '有日光節約的時區（例如 `America/New_York`），春天調快時會跳過一個小時。GitHub 文件說，排在被跳過那一小時的工作會延到下一個有效時間，例如 02:30 變成 03:00；秋天調回時同一個時間出現兩次，文件沒有說明會跑一次還是兩次（2026-11-26 查證）。如果工作不能重複執行，排程避開凌晨 1 到 3 點，或讓腳本能安全地重跑（[[冪等]]，7-1）。',
+        '另一個邊界是「準時」本身。雲端排程能保證的是「大約在那個時間附近開始」，不是精準的秒數；延遲常見幾分鐘，高峰時更久。需要精準時間的事（例如搶在某個時間點送出），排程不是正確的工具。',
+        '最後是 runner 的特性：每次都是全新的虛擬機，上一次產生的檔案不會留下來。要保留結果，就寫回 repo、上傳成 artifact，或送到外部的儲存空間；這也讓排程工作天生容易重跑，因為沒有殘留的狀態。',
+        { type: 'table', caption: '什麼時候不適合用 GitHub Actions 排程', head: ['需求', '為什麼不適合', '改用'], rows: [
+          ['要讀寫你電腦上的檔案', 'runner 在雲端，碰不到你的硬碟', '本機排程（2-1）'],
+          ['要登入只有公司內網才連得到的系統', '雲端的 runner 不在公司網路裡', '公司內部的伺服器排程，或自架 runner'],
+          ['和程式碼無關的日常流程（表單、通知、試算表）', '每次都要寫 YAML 與腳本，維護成本高', '無程式碼平台（模組 5）'],
+          ['每分鐘都要檢查一次', '最短 5 分鐘，而且會延遲', '事件或 [[Webhook]]（4-2）'],
+        ] },
+        '換句話說，GitHub Actions 排程最適合「和某個 repo 有關、只需要網路、晚幾分鐘沒關係」的工作：每天抓資料更新網站、每週檢查連結有沒有壞掉、定期產生報表寫回 repo。',
+      ],
+    },
+    mistakes: [
+      { wrong: '想要台北早上 9 點，cron 寫 `0 9 * * *`。', why: '`schedule` 預設用 UTC，UTC 09:00 是台北 17:00。', right: '寫 `0 1 * * *`，或加上 `timezone: \'Asia/Taipei\'`；寫完用換算器看一次。' },
+      { wrong: '排在 `0 * * * *`，期待每個整點準時執行。', why: '整點是 GitHub Actions 的負載高峰，排程常被延遲。', right: '分鐘欄改成不整的數字（例如 `17`），並讓結果不依賴精準時間。' },
+      { wrong: '在功能分支上改了排程時間，等了一天都沒跑。', why: '排程只看預設分支最新一次 commit 的工作流程檔。', right: '合併進預設分支；測試時用 `workflow_dispatch` 手動觸發。' },
+    ],
+    practice: [
+      { level: '深入思考', type: 'reveal', q: ['你想在台北時間每月 1 號 07:00 寄出上個月的報表。用 UTC 的 cron 該怎麼寫？如果改用 `timezone`，有什麼要注意？'], answer: ['推理：台北 1 號 07:00 減 8 小時，是 UTC 的前一天 23:00，也就是「每個月最後一天 23:00」。cron 沒有「最後一天」的寫法，`0 23 28-31 * *` 會在 28、29、30、31 號都跑。常見做法是寫 `0 23 28-31 * *`，再讓腳本判斷「明天是不是 1 號」，不是就結束。', '改用 `timezone: \'Asia/Taipei\'` 搭配 `0 7 1 * *` 就簡單得多。要注意的是延遲：7 點準時開始不保證，報表內容要用「上個月」的固定範圍計算，不要用「執行當下往回 30 天」，否則延遲或重跑時資料範圍會偏掉。'] },
+    ],
+    keypoints: [
+      'GitHub Actions 的 `schedule` 預設 UTC；台北減 8 小時，跨日時星期也要改，或改用 `timezone`。',
+      '最短 5 分鐘、整點容易延遲、只跑預設分支、公開 repo 60 天沒活動會停用。',
+      'runner 每次都是新機器：結果要另外存，排程不保證準時到秒。',
+    ],
+    sources: ['m2-gha-events', 'm2-gha-syntax', 'm2-gha-tz', 'm2-gha-billing', 'm2-crontab'],
+  },
+});
+</script>

@@ -1,0 +1,488 @@
+<script>
+/* ==========================================================================
+   模組 1：查詢基本功
+   ========================================================================== */
+{
+const M1_ORDERS = `CREATE TABLE orders(id INTEGER PRIMARY KEY, customer TEXT, store TEXT, item TEXT, qty INTEGER, price INTEGER, ordered_at TEXT);
+INSERT INTO orders VALUES
+(1,'阿明','台北信義店','珍珠奶茶',2,60,'2026-11-02'),
+(2,'小華','台中公益店','鮮奶綠',1,55,'2026-11-02'),
+(3,'美玲','台北信義店','芋頭鮮奶',3,75,'2026-11-05'),
+(4,'阿明','高雄巨蛋店','紅茶拿鐵',1,50,'2026-11-08'),
+(5,'志豪','台北信義店','珍珠奶茶',5,60,'2026-11-12'),
+(6,'佳穎','台中公益店','芋頭鮮奶',2,75,'2026-11-15'),
+(7,'小華','台中公益店','珍珠奶茶',4,60,'2026-11-20'),
+(8,'美玲','高雄巨蛋店','鮮奶綠',2,55,'2026-11-21'),
+(9,'志豪','台北信義店','紅茶拿鐵',1,50,'2026-11-28'),
+(10,'佳穎','高雄巨蛋店','珍珠奶茶',3,60,'2026-12-01'),
+(11,'阿明','台北信義店','鮮奶綠',2,55,'2026-12-02'),
+(12,'小華','高雄巨蛋店','芋頭鮮奶',1,75,'2026-12-03');`;
+
+const M1_MEMBERS = `CREATE TABLE members(id INTEGER PRIMARY KEY, name TEXT, city TEXT, phone TEXT, points INTEGER);
+INSERT INTO members VALUES
+(1,'阿明','台北','0912-345-678',120),
+(2,'小華','台中',NULL,80),
+(3,'美玲','台北','',NULL),
+(4,'志豪',NULL,'0933-111-222',0),
+(5,'佳穎','高雄',NULL,200),
+(6,'冠宇','台中','0955-666-777',NULL);`;
+
+const M1_TYPES = `CREATE TABLE products(code TEXT, name TEXT, price INTEGER);
+INSERT INTO products VALUES
+('9','紅茶','30'),
+('10','綠茶','30'),
+('100','珍珠奶茶','60'),
+('2','季節限定','兩杯100'),
+('25','芋頭鮮奶',75.0);`;
+
+const M1_ARROW = (id) => `<defs><marker id="${id}" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" class="fill-ink"/></marker></defs>`;
+
+defineTerms({
+  '儲存類別': { en: 'storage class', def: 'SQLite 裡「值本身」的型別，只有五種：NULL、INTEGER、REAL、TEXT、BLOB。用 `typeof()` 查得到。', example: "`typeof('12')` 是 text，`typeof(12)` 是 integer。", lesson: '1-4' },
+});
+
+defineLessons({
+  '1-1': {
+    goals: [
+      '用 [[SELECT]] 挑欄、[[WHERE]] 篩列、[[ORDER BY]] 排序、LIMIT 取前幾筆',
+      '說出 SQL 的執行順序和書寫順序不同，以及這會影響什麼',
+      '用括號寫出正確的 AND／OR 組合條件',
+    ],
+    analogy: {
+      text: ['寫 SELECT 像**跟圖書館員說需求**：「給我 2020 年以後出版、跟資料庫有關的書，只要書名和作者，照年份排，前三本就好。」你只說要什麼，不說要去哪個書架、怎麼翻。'],
+      limit: ['圖書館員聽不懂會問你。SQL 完全照字面執行，條件寫錯不會報錯，只會安靜地給你錯的結果；所以要知道它到底怎麼解讀你的句子。'],
+    },
+    model: {
+      svg: `<svg viewBox="0 0 560 360" role="img" aria-label="左邊是書寫順序：SELECT、FROM、WHERE、ORDER BY、LIMIT。右邊是資料庫的執行順序：1 FROM、2 WHERE、3 SELECT、4 ORDER BY、5 LIMIT。箭頭把左邊每一段連到它實際執行的位置">
+        ${M1_ARROW('m1a1')}
+        <text x="120" y="28" text-anchor="middle" font-size="20" font-weight="900">你寫的順序</text>
+        <text x="440" y="28" text-anchor="middle" font-size="20" font-weight="900">資料庫做的順序</text>
+        ${['SELECT', 'FROM', 'WHERE', 'ORDER BY', 'LIMIT'].map((t, i) => `<rect x="20" y="${45 + i * 62}" width="200" height="46" class="fill-surface stroke-ink" stroke-width="4"/><text x="120" y="${75 + i * 62}" text-anchor="middle" font-size="20" class="mono">${t}</text>`).join('')}
+        ${['1 FROM', '2 WHERE', '3 SELECT', '4 ORDER BY', '5 LIMIT'].map((t, i) => `<rect x="340" y="${45 + i * 62}" width="200" height="46" style="fill:var(--m1)" class="stroke-ink" stroke-width="4"/><text x="440" y="${75 + i * 62}" text-anchor="middle" font-size="20" class="mono on-color">${t}</text>`).join('')}
+        <g class="stroke-ink" stroke-width="3" fill="none" marker-end="url(#m1a1)">
+          ${[[0, 2], [1, 0], [2, 1], [3, 3], [4, 4]].map(([a, b]) => `<path d="M220 ${68 + a * 62} L340 ${68 + b * 62}"/>`).join('')}
+        </g>
+      </svg>`,
+      caption: '先找來源（FROM）、再篩列（WHERE）、才挑欄和計算（SELECT），最後排序、截斷。',
+    },
+    define: [
+      { term: 'SELECT', en: 'SELECT statement', def: '查詢資料的 SQL 敘述。`SELECT` 後面列出要的欄或算式，`FROM` 指定來源的[[表]]，其他子句都是選用的。', example: '`SELECT name, points FROM members;`' },
+      { term: 'WHERE', en: 'WHERE clause', def: '篩選列的條件。每一列各算一次，結果為真的列才留下。', example: "`WHERE store = '台北信義店' AND qty >= 3`" },
+      { term: 'ORDER BY', en: 'ORDER BY clause', def: '指定結果的排序。預設由小到大（ASC），加 `DESC` 由大到小；沒寫 ORDER BY 時，列的順序沒有保證。', example: '`ORDER BY total DESC, id`' },
+    ],
+    examples: {
+      blocks: [
+        '這個模組都用同一張飲料店訂單表 `orders`：12 筆訂單，欄位是 `id`、`customer`（顧客）、`store`（門市）、`item`（品項）、`qty`（杯數）、`price`（單價）、`ordered_at`（日期）。',
+        '題目：**台北信義店金額最高的 3 筆訂單**，要看顧客、品項、金額。拆成四個小需求，各對應一個子句：',
+        { type: 'table', caption: '把一句話拆成子句', head: ['需求', '子句'], rows: [
+          ['只看台北信義店', "`WHERE store = '台北信義店'`"],
+          ['要顧客、品項、金額', '`SELECT customer, item, qty * price AS total`'],
+          ['金額由高到低', '`ORDER BY total DESC`'],
+          ['只要前 3 筆', '`LIMIT 3`'],
+        ] },
+        { type: 'code', lang: 'sql', title: '組起來', code: "SELECT customer, item, qty * price AS total\nFROM orders\nWHERE store = '台北信義店'\nORDER BY total DESC\nLIMIT 3;" },
+        '`qty * price AS total` 是「算出一個新欄，取名叫 total」。它不會改到表裡的資料，只存在這次的結果裡。下面一站一站看資料怎麼流過這個查詢：',
+        { type: 'widget', name: 'pipeflow', props: { stages: [
+          { cmd: 'FROM orders', out: ['#1 台北 2×60', '#2 台中 1×55', '#3 台北 3×75', '#4 高雄 1×50', '#5 台北 5×60', '#6 台中 2×75', '#7 台中 4×60', '#8 高雄 2×55', '#9 台北 1×50', '#10 高雄 3×60', '#11 台北 2×55', '#12 高雄 1×75'], note: '第 1 站：拿出整張表的 12 列。' },
+          { cmd: "WHERE store = '台北信義店'", out: ['#1 台北 2×60', '#3 台北 3×75', '#5 台北 5×60', '#9 台北 1×50', '#11 台北 2×55'], note: '第 2 站：每一列各檢查一次條件，留下 5 列。' },
+          { cmd: 'SELECT customer, item, qty * price AS total', out: ['阿明 珍珠奶茶 120', '美玲 芋頭鮮奶 225', '志豪 珍珠奶茶 300', '志豪 紅茶拿鐵 50', '阿明 鮮奶綠 110'], note: '第 3 站：只留三個欄位，並算出 total。到這一步 total 才存在。' },
+          { cmd: 'ORDER BY total DESC', out: ['志豪 珍珠奶茶 300', '美玲 芋頭鮮奶 225', '阿明 珍珠奶茶 120', '阿明 鮮奶綠 110', '志豪 紅茶拿鐵 50'], note: '第 4 站：依 total 由大到小排。' },
+          { cmd: 'LIMIT 3', out: ['志豪 珍珠奶茶 300', '美玲 芋頭鮮奶 225', '阿明 珍珠奶茶 120'], note: '第 5 站：只留前 3 列，這就是答案。' },
+        ] } },
+        { type: 'widget', name: 'sqlrun', props: {
+          title: '台北信義店金額最高的 3 筆',
+          setup: M1_ORDERS,
+          query: "SELECT customer, item, qty * price AS total\nFROM orders\nWHERE store = '台北信義店'\nORDER BY total DESC\nLIMIT 3;",
+          note: "預期：志豪 300、美玲 225、阿明 120。試著把條件換成 `WHERE ordered_at BETWEEN '2026-11-10' AND '2026-11-30'`，再拿掉 LIMIT。",
+        } },
+        { type: 'table', caption: 'WHERE 常用的比較', head: ['寫法', '意思', '例子'], rows: [
+          ['`=`、`<>`', '等於、不等於', "`store <> '台中公益店'`"],
+          ['`>`、`>=`、`<`、`<=`', '比大小', '`qty >= 3`'],
+          ['`BETWEEN a AND b`', '介於 a 和 b（含兩端）', "`ordered_at BETWEEN '2026-11-10' AND '2026-11-30'`"],
+          ['`IN (…)`', '等於其中任一個', "`store IN ('台中公益店', '高雄巨蛋店')`"],
+          ['`LIKE`', '模式比對，`%` 代表任意長度', "`item LIKE '%鮮奶%'`"],
+          ['`IS NULL`', '沒有值（1-3）', '`phone IS NULL`'],
+        ] },
+        '條件一多就要注意 AND 和 OR 的優先順序。題目「台北或高雄的店、而且一次買 3 杯以上」：',
+        { type: 'svg', svg: `<svg viewBox="0 0 560 250" role="img" aria-label="沒加括號時，資料庫把條件讀成：台北店，或者（高雄店而且杯數至少 3），結果 6 列。加了括號後是：（台北店或高雄店）而且杯數至少 3，結果 3 列">
+          <text x="10" y="26" font-size="19" font-weight="900">沒加括號：AND 先算（6 列）</text>
+          <rect x="10" y="55" width="130" height="40" style="fill:var(--m1)" class="stroke-ink" stroke-width="3"/>
+          <text x="75" y="82" text-anchor="middle" font-size="19" class="on-color">台北店</text>
+          <text x="170" y="82" text-anchor="middle" font-size="19" font-weight="900" class="mono">OR</text>
+          <rect x="200" y="40" width="350" height="70" fill="none" class="stroke-ink" stroke-width="3" stroke-dasharray="8 5"/>
+          <rect x="215" y="55" width="120" height="40" style="fill:var(--m1)" class="stroke-ink" stroke-width="3"/>
+          <text x="275" y="82" text-anchor="middle" font-size="19" class="on-color">高雄店</text>
+          <text x="372" y="82" text-anchor="middle" font-size="19" font-weight="900" class="mono">AND</text>
+          <rect x="410" y="55" width="125" height="40" class="fill-surface stroke-ink" stroke-width="3"/>
+          <text x="472" y="82" text-anchor="middle" font-size="19" class="mono">qty ≥ 3</text>
+          <text x="10" y="150" font-size="19" font-weight="900">加了括號：先算 OR（3 列）</text>
+          <rect x="10" y="164" width="350" height="70" fill="none" class="stroke-ink" stroke-width="3" stroke-dasharray="8 5"/>
+          <rect x="25" y="179" width="120" height="40" style="fill:var(--m1)" class="stroke-ink" stroke-width="3"/>
+          <text x="85" y="206" text-anchor="middle" font-size="19" class="on-color">台北店</text>
+          <text x="182" y="206" text-anchor="middle" font-size="19" font-weight="900" class="mono">OR</text>
+          <rect x="220" y="179" width="125" height="40" style="fill:var(--m1)" class="stroke-ink" stroke-width="3"/>
+          <text x="282" y="206" text-anchor="middle" font-size="19" class="on-color">高雄店</text>
+          <text x="397" y="206" text-anchor="middle" font-size="19" font-weight="900" class="mono">AND</text>
+          <rect x="430" y="179" width="120" height="40" class="fill-surface stroke-ink" stroke-width="3"/>
+          <text x="490" y="206" text-anchor="middle" font-size="19" class="mono">qty ≥ 3</text>
+        </svg>`, caption: 'AND 比 OR 先結合，像數學的乘法比加法先算。沒加括號時，台北店的每一筆都會進來，不管買幾杯。' },
+        'SELECT 後面不只能放欄名，還能放算式、函式、固定值，也能用 `DISTINCT` 拿掉重複的結果列：',
+        { type: 'table', caption: 'SELECT 後面可以放什麼', head: ['寫法', '意思', '在 orders 上的結果'], rows: [
+          ['`SELECT *`', '所有欄', '7 欄 12 列'],
+          ['`SELECT customer, item`', '只要這兩欄', '2 欄 12 列'],
+          ['`SELECT qty * price AS total`', '算式，取名 total', '每列的金額'],
+          ['`SELECT DISTINCT store`', '拿掉重複的列', '3 列：三間門市'],
+          ['`SELECT upper(item)`', '函式（1-4）', '每列套用一次'],
+        ] },
+        'SQL 不分大小寫，也不在乎換行和空白，`select * from orders` 一樣能跑。本書的習慣是關鍵字大寫、一個子句一行，讀的時候一眼就能看出結構。兩個減號 `--` 後面到行尾是註解，可以拿來暫時關掉一個條件。',
+        '別名（`AS total`）只影響結果的欄名，好處是讓結果和程式比較好讀；中文別名可以用，但要在程式裡取值時，英文別名比較不容易出錯。',
+        'ORDER BY 可以排好幾層：`ORDER BY store, total DESC` 先依門市排，同一間門市裡再依金額由大到小。每一欄各自決定 ASC 或 DESC，沒寫就是 ASC。',
+        '寫 WHERE 時有一個好習慣：先只寫 `SELECT * … WHERE …`，確認篩出來的列是對的，再改 SELECT 要的欄。條件錯了不會報錯，只會悄悄少列或多列，先看列數是最快的檢查。3-1 改資料時，這個習慣會變成「先 SELECT 預覽，再 UPDATE」。',
+        { type: 'heading', id: 'deep-order', text: '深入：執行順序解釋了哪些「怪事」' },
+        'SQL 是宣告式語言：你描述結果長什麼樣，資料庫自己決定怎麼做。上面的五站是「邏輯上」的順序，資料庫實際執行時可能用索引跳過很多列（5-1），但結果必須和照這個順序做的一樣。',
+        '這個順序解釋了一件常見的事：在標準 SQL 和 PostgreSQL 裡，`WHERE total > 200` 會報錯，因為 WHERE 執行時 SELECT 還沒算出 total。SQLite 比較寬鬆，會幫你把別名代回算式，所以能跑；同一句查詢搬到 PostgreSQL 就壞了（7-1）。保險的寫法是在 WHERE 裡寫完整的 `qty * price > 200`。',
+        '另一件事：沒有 ORDER BY 的 LIMIT，拿到的是「資料庫剛好先找到的那幾列」。今天剛好是 id 最小的幾列，加了索引或資料變多後就可能換人。要「最新的 10 筆」，一定要寫 `ORDER BY ordered_at DESC LIMIT 10`。',
+      ],
+    },
+    mistakes: [
+      { wrong: "`WHERE store = '台北信義店' OR store = '高雄巨蛋店' AND qty >= 3`", why: 'AND 先結合，實際意思是「台北店的全部，加上高雄店買 3 杯以上的」，結果 6 列而不是 3 列。', right: "加括號：`WHERE (store = '台北信義店' OR store = '高雄巨蛋店') AND qty >= 3`，或改寫成 `store IN (…) AND qty >= 3`。" },
+      { wrong: '`WHERE store = "台北信義店"`，字串用雙引號。', why: 'SQL 裡雙引號代表欄名或表名。新版 sqlite3 直接報錯 `no such column`；有些環境會悄悄當成字串，換個環境就壞。', right: "字串一律用單引號：`'台北信義店'`；字串裡要放單引號就寫兩個，例如 `'Joe''s'`。" },
+      { wrong: '`SELECT * FROM orders LIMIT 5`，以為拿到最新的 5 筆。', why: '沒有 ORDER BY 時，列的順序沒有保證。', right: '`SELECT * FROM orders ORDER BY ordered_at DESC, id DESC LIMIT 5`；日期相同時再用 id 決定先後。' },
+    ],
+    keypoints: [
+      'SELECT 挑欄、WHERE 篩列、ORDER BY 排序、LIMIT 截斷。',
+      '執行順序是 FROM → WHERE → SELECT → ORDER BY → LIMIT，和書寫順序不同。',
+      'AND 和 OR 混用時一定加括號；字串用單引號。',
+    ],
+    sources: ['m1-select', 'm1-quirks', 'm1-expr'],
+  },
+
+  '1-2': {
+    goals: [
+      '用 COUNT、SUM、AVG、MIN、MAX 把很多列算成一個數',
+      '用 [[GROUP BY]] 分組，每組各算一次',
+      '分清楚 WHERE 篩列、[[HAVING]] 篩組',
+    ],
+    analogy: {
+      text: ['打烊後把今天的發票**依門市放進不同的籃子**，每個籃子各自加總。GROUP BY 就是「依哪一欄分籃子」，[[彙總函式]]就是「每個籃子要算什麼」。'],
+      limit: ['真的籃子裡發票還在，隨時可以翻。GROUP BY 之後，每個籃子只剩一列結果，明細看不到了；要同時看明細和小計，要用 2-4 的視窗函式。'],
+    },
+    model: {
+      svg: `<svg viewBox="0 0 560 330" role="img" aria-label="左邊六列原始訂單，依門市分成台北、台中、高雄三個桶，每個桶算出一列結果：台北 645、台中 205、高雄 50">
+        ${M1_ARROW('m1a2')}
+        <text x="70" y="28" text-anchor="middle" font-size="19" font-weight="900">原始列</text>
+        <text x="270" y="28" text-anchor="middle" font-size="19" font-weight="900">分桶</text>
+        <text x="480" y="28" text-anchor="middle" font-size="19" font-weight="900">每桶一列</text>
+        ${[['台北', 120, 1], ['台中', 55, 2], ['台北', 225, 1], ['高雄', 50, 3], ['台中', 150, 2], ['台北', 300, 1]].map(([s, v, c], i) => `<rect x="10" y="${50 + i * 44}" width="120" height="34" style="fill:var(--m${c})" class="stroke-ink" stroke-width="3"/><text x="70" y="${74 + i * 44}" text-anchor="middle" font-size="18" class="on-color">${s} ${v}</text>`).join('')}
+        ${[['台北桶', '3 列', 1], ['台中桶', '2 列', 2], ['高雄桶', '1 列', 3]].map(([t, n, c], i) => `<rect x="200" y="${50 + i * 92}" width="140" height="80" class="fill-surface stroke-ink" stroke-width="3" stroke-dasharray="8 5"/><text x="270" y="${84 + i * 92}" text-anchor="middle" font-size="19" font-weight="900">${t}</text><text x="270" y="${112 + i * 92}" text-anchor="middle" font-size="18">${n}</text>`).join('')}
+        ${[['台北 645', 1], ['台中 205', 2], ['高雄 50', 3]].map(([t, c], i) => `<rect x="410" y="${70 + i * 92}" width="140" height="40" style="fill:var(--m${c})" class="stroke-ink" stroke-width="3"/><text x="480" y="${97 + i * 92}" text-anchor="middle" font-size="19" font-weight="900" class="on-color">${t}</text>`).join('')}
+        <g class="stroke-ink" stroke-width="3" fill="none" marker-end="url(#m1a2)"><path d="M130 182 H200"/><path d="M340 182 H410"/></g>
+      </svg>`,
+      caption: '分組之後，結果的每一列代表「一個桶」，不再代表一筆訂單。',
+    },
+    define: [
+      { term: '彙總函式', en: 'aggregate function', def: '把很多列的值算成一個值的函式：`COUNT`（幾列）、`SUM`（總和）、`AVG`（平均）、`MIN`、`MAX`。沒有 GROUP BY 時整張表算一次。', example: '`SELECT SUM(qty * price) FROM orders;` 得到 1665。' },
+      { term: 'GROUP BY', en: 'GROUP BY clause', def: '依一欄或多欄的值把列分組，彙總函式在每組裡各算一次，每組產生一列結果。', example: '`GROUP BY store` 依門市分組。' },
+      { term: 'HAVING', en: 'HAVING clause', def: '分組之後篩選「組」的條件，可以用彙總函式。WHERE 在分組前篩「列」，不能用彙總函式。', example: '`HAVING SUM(qty * price) > 420`' },
+    ],
+    examples: {
+      blocks: [
+        '先算整張表。不寫 GROUP BY 時，彙總函式把所有列當成一組：',
+        { type: 'code', lang: 'sql', title: '整張訂單表的摘要', code: 'SELECT COUNT(*)            AS 筆數,\n       SUM(qty * price)    AS 營業額,\n       AVG(qty * price)    AS 平均每筆,\n       MIN(qty * price)    AS 最小,\n       MAX(qty * price)    AS 最大\nFROM orders;\n-- 12 | 1665 | 138.75 | 50 | 300' },
+        '想知道「每間門市」的數字，就加 GROUP BY。下面用前 8 筆訂單一步步看分桶，最後再用 HAVING 拿掉營業額不到門檻的門市：',
+        { type: 'widget', name: 'm1group', props: {
+          title: '依門市分組，再篩掉營業額 200 以下的門市',
+          keys: ['台北信義店', '台中公益店', '高雄巨蛋店'],
+          rows: [
+            { id: 1, key: '台北信義店', value: 120 }, { id: 2, key: '台中公益店', value: 55 },
+            { id: 3, key: '台北信義店', value: 225 }, { id: 4, key: '高雄巨蛋店', value: 50 },
+            { id: 5, key: '台北信義店', value: 300 }, { id: 6, key: '台中公益店', value: 150 },
+            { id: 7, key: '台中公益店', value: 240 }, { id: 8, key: '高雄巨蛋店', value: 110 },
+          ],
+          having: { min: 200, text: 'HAVING SUM(qty * price) > 200' },
+        } },
+        '動畫裡的數字是金額（杯數 × 單價）。分完之後台北 645、台中 445、高雄 160，HAVING 拿掉了高雄。換成全部 12 筆，自己跑一次：',
+        { type: 'widget', name: 'sqlrun', props: {
+          title: '每間門市的筆數與營業額',
+          setup: M1_ORDERS,
+          query: 'SELECT store, COUNT(*) AS 筆數, SUM(qty * price) AS 營業額\nFROM orders\nGROUP BY store\nHAVING SUM(qty * price) > 420\nORDER BY 營業額 DESC;',
+          note: '預期兩列：台北信義店 5 筆 805、台中公益店 3 筆 445（高雄 415 被 HAVING 拿掉）。把 `store` 換成 `item`，看每個品項賣了多少。',
+        } },
+        '加上 GROUP BY 和 HAVING 後，完整的執行順序變成七站。分界在第 3 站：之前處理的是一筆筆訂單，之後處理的是一個個桶。',
+        { type: 'svg', svg: `<svg viewBox="0 0 560 420" role="img" aria-label="完整執行順序：1 FROM、2 WHERE 篩列、3 GROUP BY 分桶、4 HAVING 篩桶、5 SELECT 算欄、6 ORDER BY 排序、7 LIMIT 取前幾筆。1 到 2 處理的是列，3 到 4 處理的是桶，5 到 7 處理結果列">
+          ${M1_ARROW('m1a3')}
+          ${['1 FROM orders', '2 WHERE 篩列', '3 GROUP BY 分桶', '4 HAVING 篩桶', '5 SELECT 算欄', '6 ORDER BY 排序', '7 LIMIT 取前幾筆'].map((t, i) => `<rect x="20" y="${10 + i * 58}" width="280" height="44" class="${i === 2 || i === 3 ? '' : 'fill-surface '}stroke-ink"${i === 2 || i === 3 ? ' style="fill:var(--m1)"' : ''} stroke-width="3"/><text x="160" y="${39 + i * 58}" text-anchor="middle" font-size="19"${i === 2 || i === 3 ? ' class="on-color"' : ''}>${t}</text>`).join('')}
+          ${[0, 1, 2, 3, 4, 5].map((i) => `<path d="M160 ${54 + i * 58} V${68 + i * 58}" class="stroke-ink" stroke-width="3" marker-end="url(#m1a3)"/>`).join('')}
+          <text x="330" y="70" font-size="19">1–2 處理的是列</text>
+          <text x="330" y="186" font-size="19" font-weight="900">3–4 處理的是桶</text>
+          <text x="330" y="302" font-size="19">5–7 處理結果列</text>
+        </svg>`, caption: 'WHERE 在分桶之前，所以看不到 SUM；HAVING 在分桶之後，所以可以。' },
+        { type: 'table', caption: 'WHERE 和 HAVING 的分工', head: ['', 'WHERE', 'HAVING'], rows: [
+          ['什麼時候執行', '分組之前', '分組之後'],
+          ['篩的對象', '一列一列', '一組一組'],
+          ['能不能用 SUM、COUNT', '不能（會報 misuse of aggregate）', '可以'],
+          ['例子', "`WHERE item <> '紅茶拿鐵'`", '`HAVING COUNT(*) >= 3`'],
+        ] },
+        'GROUP BY 可以放好幾欄，意思是「這幾欄的值都一樣，才算同一組」。`GROUP BY store, customer` 會產生「台北信義店的阿明」「台北信義店的志豪」這樣的組，每組一列。再加 `HAVING COUNT(*) >= 2`，就是「在同一間店消費兩次以上的人」：台中公益店的小華、台北信義店的志豪和阿明。',
+        'COUNT 還有一個常用變化：`COUNT(DISTINCT 欄)` 只數不重複的值。`SELECT customer, COUNT(DISTINCT store) FROM orders GROUP BY customer` 算出每位顧客去過幾間門市，志豪 1 間，其他四位都是 2 間。',
+        { type: 'table', caption: '同一個需求的不同問法', head: ['想知道', '寫法重點'], rows: [
+          ['總共幾筆訂單', '`COUNT(*)`，不用 GROUP BY'],
+          ['每間門市幾筆', '`GROUP BY store` ＋ `COUNT(*)`'],
+          ['每間門市、每位顧客幾筆', '`GROUP BY store, customer`'],
+          ['每位顧客去過幾間店', '`GROUP BY customer` ＋ `COUNT(DISTINCT store)`'],
+          ['營業額超過 420 的門市', '`GROUP BY store` ＋ `HAVING SUM(qty * price) > 420`'],
+        ] },
+        '`AVG` 回傳的一定是浮點數：三間門市的平均每筆金額是台北 161、台中 148.33…、高雄 103.75。要顯示成整數或兩位小數，用 `round(AVG(qty * price), 1)` 或 `printf(\'%.2f\', …)`。',
+        '讀別人的彙總查詢時，先找 GROUP BY：它決定了「結果的一列代表什麼」。沒有 GROUP BY 就是整張表一列；`GROUP BY store` 就是一間門市一列。看懂這一點，SELECT 裡每個數字的意思就清楚了。',
+        { type: 'heading', id: 'deep-bare', text: '深入：SELECT 裡沒分組的欄，SQLite 會給什麼' },
+        '標準 SQL 規定：有 GROUP BY 時，SELECT 裡的欄要嘛出現在 GROUP BY，要嘛包在彙總函式裡。PostgreSQL 違反規則就報錯。SQLite 不檢查，允許所謂的「裸欄」（bare column）。',
+        '`SELECT store, MAX(qty * price), customer FROM orders GROUP BY store` 在 SQLite 能跑，而且當查詢裡只有一個 MAX 或 MIN 時，customer 會取自金額最大的那一列（台北是志豪 300）。這是 SQLite 特有的行為；有並列最大值時取哪一列沒有保證，用 SUM、AVG 時裸欄的值更是隨便一列。',
+        '實務建議：把裸欄當成錯誤來看待。要「每間店金額最大的那筆是誰」，用 2-4 的視窗函式寫，換到任何資料庫都一樣對。',
+      ],
+    },
+    mistakes: [
+      { wrong: '`SELECT store, SUM(qty * price) FROM orders WHERE SUM(qty * price) > 400 GROUP BY store`', why: 'WHERE 在分組前執行，那時還沒有 SUM 可以比。SQLite 回報 `misuse of aggregate: SUM()`。', right: '把條件搬到 GROUP BY 後面的 HAVING：`… GROUP BY store HAVING SUM(qty * price) > 400`。' },
+      { wrong: '`SELECT store, customer, SUM(qty * price) FROM orders GROUP BY store`，以為會列出每位顧客。', why: '只依門市分組，每間店只剩一列；customer 不在 GROUP BY 裡，SQLite 隨便給一個值，PostgreSQL 直接報錯。', right: '想要每間店每位顧客，就兩欄都分組：`GROUP BY store, customer`。' },
+      { wrong: "用 `HAVING store = '台北信義店'` 篩門市。", why: '能跑，但它先把所有門市都分組、算完，最後才丟掉其他店；意圖也不清楚。', right: "和彙總無關的條件放 WHERE：`WHERE store = '台北信義店'`，HAVING 只放彙總條件。" },
+    ],
+    practice: [
+      { level: '深入思考', type: 'reveal', q: ['老闆想要「每間門市賣最多杯的品項」。只用這一課學到的 GROUP BY，做得到嗎？卡在哪一步？'], answer: [
+        '第一步可以：`GROUP BY store, item` 加 `SUM(qty)`，得到每間店每個品項的杯數。問題在第二步：要從「每間店的好幾列」裡各挑出最大的一列，這等於要再分一次組，而且要保留品項名稱。',
+        '如果第二層也用 `GROUP BY store` 加 `MAX(…)`，品項名稱就變成上面說的裸欄，只有 SQLite 會給值，而且並列時不保證。正確做法是先把第一步存成子查詢或 CTE（2-3），再用視窗函式 `RANK()` 在每間店內排名取第 1（2-4）。',
+      ] },
+    ],
+    keypoints: [
+      '彙總函式把多列算成一個值；GROUP BY 決定「依什麼分組」。',
+      'WHERE 在分組前篩列，HAVING 在分組後篩組。',
+      'SELECT 裡沒有分組、也沒有被彙總的欄，在 SQLite 是不可靠的值。',
+    ],
+    sources: ['m1-aggfunc', 'm1-select', 'm1-quirks'],
+  },
+
+  '1-3': {
+    goals: [
+      '分辨 [[NULL]]、0、空字串三種不同的「沒有」',
+      '用 `IS NULL`、`COALESCE` 正確處理缺值',
+      '用[[三值邏輯]]解釋為什麼有些列在 WHERE 裡兩邊都不見',
+    ],
+    analogy: {
+      text: ['NULL 像**問卷上沒填的那一格**：不是填了 0，也不是填了空白，而是「不知道」。問「這格大於 50 嗎？」誠實的答案只能是「不知道」。'],
+      limit: ['看問卷的人一眼就知道那格沒填。SQL 會把「不知道」一路帶進運算：NULL + 1 還是 NULL，連 `NULL = NULL` 也是「不知道」，因為兩個不知道的值不一定相等。'],
+    },
+    model: {
+      svg: `<svg viewBox="0 0 560 270" role="img" aria-label="三張卡片：0 是知道、數量是零；空字串是知道、是空的文字；NULL 是不知道或沒有值。下方：0 加 1 得 1，空字串接 a 得 a，NULL 加 1 得 NULL；0 等於 0 為真，空字串等於空字串為真，NULL 等於 NULL 得到 NULL">
+        ${[['0', '知道：', '數量是零', 95, false], ["''", '知道：', '是空的文字', 280, false], ['NULL', '不知道', '或沒有值', 465, true]].map(([big, l1, l2, x, isNull]) => `<rect x="${x - 85}" y="20" width="170" height="160" class="${isNull ? '' : 'fill-surface '}stroke-ink"${isNull ? ' style="fill:var(--m1)"' : ''} stroke-width="4"/>
+        <text x="${x}" y="82" text-anchor="middle" font-size="34" font-weight="900" class="mono${isNull ? ' on-color' : ''}">${big}</text>
+        <text x="${x}" y="126" text-anchor="middle" font-size="19"${isNull ? ' class="on-color"' : ''}>${l1}</text>
+        <text x="${x}" y="156" text-anchor="middle" font-size="19"${isNull ? ' class="on-color"' : ''}>${l2}</text>`).join('')}
+        <g font-size="17" class="mono" text-anchor="middle">
+          <text x="95" y="215">0 + 1 → 1</text><text x="280" y="215">'' || 'a' → 'a'</text><text x="465" y="215">NULL + 1 → NULL</text>
+          <text x="95" y="250">0 = 0 → 1</text><text x="280" y="250">'' = '' → 1</text><text x="465" y="250">NULL = NULL → NULL</text>
+        </g>
+      </svg>`,
+      caption: '0 和空字串都是「已知的值」，可以比較、可以運算；NULL 是「值不存在」，碰到它的運算大多也變成 NULL。',
+    },
+    define: [
+      { term: 'NULL', en: 'NULL', def: '表示「沒有值、不知道」的特殊標記。它不是 0、不是空字串，和任何值比較（包括另一個 NULL）的結果都是 NULL。', example: '會員沒留電話，`phone` 就是 NULL。' },
+      { term: '三值邏輯', en: 'three-valued logic', def: 'SQL 的條件有三種結果：TRUE、FALSE、UNKNOWN（以 NULL 表示）。WHERE 只留下 TRUE 的列，FALSE 和 UNKNOWN 都丟掉。', example: '`points > 50` 對 points 為 NULL 的列是 UNKNOWN，所以不會留下。' },
+    ],
+    examples: {
+      blocks: [
+        '這一課用會員表 `members`：6 位會員，有人沒留電話、有人沒有點數記錄。注意美玲的電話是空字串 `\'\'`（填了但是空的），小華和佳穎的電話是 NULL（沒填）。',
+        '先看最常見的錯誤。想找「沒留電話的會員」，直覺會寫 `phone = NULL`：',
+        { type: 'widget', name: 'sqlrun', props: {
+          title: '= NULL 和 IS NULL',
+          setup: M1_MEMBERS,
+          query: 'SELECT name FROM members WHERE phone = NULL;',
+          note: '預期 0 列。改成 `WHERE phone IS NULL` 會得到小華、佳穎；再改成 `WHERE phone IS NULL OR phone = \'\'` 會多一位美玲。',
+        } },
+        '`phone = NULL` 對每一列的結果都是 UNKNOWN，WHERE 只收 TRUE，所以一列都不留。下面換成點數欄，切換不同條件，看每一列算出什麼：',
+        { type: 'widget', name: 'm1tvl', props: {
+          title: '每一列的條件結果',
+          col: 'points',
+          rows: [{ name: '阿明', v: 120 }, { name: '小華', v: 80 }, { name: '美玲', v: null }, { name: '志豪', v: 0 }, { name: '佳穎', v: 200 }, { name: '冠宇', v: null }],
+          conds: [
+            { sql: 'points > 50', test: (v) => (v === null ? null : v > 50), note: '兩個 NULL 是 UNKNOWN，被丟掉。' },
+            { sql: 'NOT (points > 50)', test: (v) => (v === null ? null : !(v > 50)), note: 'NOT UNKNOWN 還是 UNKNOWN。上一個條件留 3 列、這個留 1 列，加起來只有 4 列：美玲和冠宇兩邊都不見。' },
+            { sql: 'points = NULL', test: () => null, note: '每一列都是 UNKNOWN，一列都不留。' },
+            { sql: 'points IS NULL', test: (v) => v === null, note: '`IS NULL` 只回答 TRUE 或 FALSE，不會是 UNKNOWN。' },
+            { sql: 'COALESCE(points, 0) <= 50', test: (v) => (v === null ? 0 : v) <= 50, note: '先把 NULL 當成 0 再比較，「點數少的會員」就包含沒有記錄的人。這是一個業務決定，不是技術預設。' },
+          ],
+        } },
+        { type: 'svg', svg: `<svg viewBox="0 0 560 270" role="img" aria-label="AND 與 OR 的三值真值表。AND：T 且 T 為 T，T 且 F 為 F，T 且 U 為 U，F 且任何值為 F，U 且 U 為 U。OR：T 或任何值為 T，F 或 F 為 F，F 或 U 為 U，U 或 U 為 U">
+          ${[['AND', 20, [['T', 'F', 'U'], ['F', 'F', 'F'], ['U', 'F', 'U']]], ['OR', 300, [['T', 'T', 'T'], ['T', 'F', 'U'], ['T', 'U', 'U']]]].map(([op, x0, grid]) => `<text x="${x0 + 120}" y="30" text-anchor="middle" font-size="20" font-weight="900" class="mono">${op}</text>
+          <rect x="${x0}" y="44" width="240" height="176" class="fill-surface stroke-ink" stroke-width="3"/>
+          ${['', 'T', 'F', 'U'].map((h, j) => (j ? `<text x="${x0 + 30 + j * 60}" y="74" text-anchor="middle" font-size="20" font-weight="900" class="mono">${h}</text><text x="${x0 + 30}" y="${74 + j * 44}" text-anchor="middle" font-size="20" font-weight="900" class="mono">${h}</text>` : '')).join('')}
+          ${grid.map((row, i) => row.map((c, j) => `${c === 'U' ? `<rect x="${x0 + 64 + j * 60}" y="${92 + i * 44}" width="52" height="38" style="fill:var(--warning)"/>` : ''}<text x="${x0 + 90 + j * 60}" y="${118 + i * 44}" text-anchor="middle" font-size="20" class="mono${c === 'U' ? ' on-color' : ''}">${c}</text>`).join('')).join('')}
+          <path d="M${x0} 88 H${x0 + 240} M${x0 + 60} 44 V220" class="stroke-ink" stroke-width="3"/>`).join('')}
+          <text x="280" y="256" text-anchor="middle" font-size="18">T＝TRUE　F＝FALSE　U＝UNKNOWN（NULL）</text>
+        </svg>`, caption: '規則可以用「不知道的那個值換成 T 和 F 各試一次」推出來：兩次結果一樣就確定，不一樣就是 U。所以 F AND U 一定是 F，T OR U 一定是 T。' },
+        '彙總函式遇到 NULL 的規則不一樣：它們**直接跳過 NULL**，只有 `COUNT(*)` 數的是列數。',
+        { type: 'table', caption: 'members 表的彙總結果', head: ['寫法', '結果', '為什麼'], rows: [
+          ['`COUNT(*)`', '6', '數列，不看值'],
+          ['`COUNT(phone)`', '4', '跳過 2 個 NULL；空字串算有值'],
+          ['`SUM(points)`', '400', '跳過 NULL，等於 120+80+0+200'],
+          ['`AVG(points)`', '100', '400 ÷ 4，分母不含 NULL'],
+          ['`AVG(COALESCE(points, 0))`', '66.67', '400 ÷ 6，把 NULL 當 0'],
+        ] },
+        '處理 NULL 有三個常用函式，差別在「把什麼換成什麼」：',
+        { type: 'table', caption: '處理 NULL 的函式', head: ['寫法', '意思', '例子與結果'], rows: [
+          ['`COALESCE(a, b, …)`', '回傳第一個不是 NULL 的值', "`COALESCE(phone, '未填')`：小華得到「未填」"],
+          ['`IFNULL(a, b)`', '只有兩個參數的 COALESCE', '`IFNULL(points, 0)`：美玲得到 0'],
+          ['`NULLIF(a, b)`', 'a 等於 b 時回傳 NULL', "`NULLIF(phone, '')`：美玲的空字串變成 NULL"],
+        ] },
+        'NULL 也會一路傳染到運算和字串：`points + 10` 對美玲是 NULL，`name || \' \' || phone` 對小華是 NULL，整個字串都不見。顯示用的欄位，記得在拼接前先用 COALESCE 補值。',
+        '排序時 NULL 也要特別處理。依點數由高到低列會員，沒有點數記錄的人排在哪裡，要自己決定：',
+        { type: 'code', lang: 'sql', title: '點數排行，沒有記錄的人放最後', code: "SELECT name, points\nFROM members\nORDER BY points DESC NULLS LAST;\n-- 佳穎 200、阿明 120、小華 80、志豪 0、美玲 NULL、冠宇 NULL\n\nSELECT name, COALESCE(points, 0) AS pts\nFROM members\nORDER BY points;\n-- 由小到大時 NULL 預設排最前面：美玲、冠宇、志豪、小華、阿明、佳穎" },
+        '第二段的 SELECT 把 NULL 顯示成 0，但 ORDER BY 用的是原本的 points，所以美玲和冠宇仍然排在志豪前面。顯示用的值和排序用的值是兩件事，排序也要一致的話，改成 `ORDER BY pts`。',
+        '遇到 NULL 相關的怪結果，可以照這個順序檢查：條件裡有沒有 `= NULL` 或 `<> NULL`；用到的欄位有沒有 NULL（`SELECT COUNT(*) - COUNT(欄) FROM 表` 算出有幾個）；NOT、NOT IN、`<>` 這類否定條件有沒有把 NULL 的列一起排除掉。',
+        '什麼時候該存 NULL？當答案真的是「不知道」或「不適用」時。會員沒提供生日是 NULL；點數剛好用完是 0，不是 NULL。這兩種情況混在一起，平均點數、未填統計都會算錯，所以建表時就該決定每一欄允不允許 NULL（4-2 的 `NOT NULL`）。',
+        { type: 'heading', id: 'deep-notin', text: '深入：NOT IN 碰到 NULL 會整個失效' },
+        "`city NOT IN ('台北', NULL)` 會被展開成 `city <> '台北' AND city <> NULL`。後半永遠是 UNKNOWN，整個 AND 最好也只能是 UNKNOWN，所以**一列都不會留下**。在 members 表上跑，結果是 0 列。",
+        '這個陷阱最常出現在子查詢：`WHERE id NOT IN (SELECT member_id FROM orders)`，只要子查詢結果裡有一個 NULL，整個查詢就變成空的。2-3 會用 `NOT EXISTS` 改寫，它不受 NULL 影響。',
+        '另外兩個和 NULL 有關的細節：GROUP BY 會把所有 NULL 分進同一組；SQLite 排序時把 NULL 當成最小值，ASC 時排最前面，可以用 3.30.0（2019-10-04）起支援的 `NULLS LAST` 改到最後。SQLite 的 `a IS b` 也能比較兩個一般值，等於 PostgreSQL 的 `IS NOT DISTINCT FROM`。',
+      ],
+    },
+    mistakes: [
+      { wrong: '`WHERE phone = NULL` 或 `WHERE phone <> NULL`', why: '和 NULL 比較的結果永遠是 UNKNOWN，WHERE 一列都不收。', right: '`WHERE phone IS NULL`、`WHERE phone IS NOT NULL`。' },
+      { wrong: '用 `COUNT(phone)` 算會員人數。', why: 'COUNT(欄) 會跳過 NULL，算出來的是「有留電話的人數」。', right: '算列數用 `COUNT(*)`；`COUNT(欄)` 只在你真的要「有值的筆數」時用。' },
+      { wrong: '同一欄有時存 NULL、有時存空字串，查「沒電話」只寫一種。', why: 'NULL 和 `\'\'` 是兩個不同的值，只查一種會漏另一種。', right: "查詢時用 `NULLIF(phone, '') IS NULL` 一次處理兩種；長期做法是寫入時統一成 NULL，並用約束擋掉空字串（4-2）。" },
+    ],
+    keypoints: [
+      'NULL 表示不知道；0 和空字串是已知的值。',
+      '和 NULL 比較得到 UNKNOWN，WHERE 只留 TRUE，所以要用 IS NULL。',
+      '彙總函式跳過 NULL；COUNT(*) 數列、COUNT(欄) 數有值的列。',
+    ],
+    sources: ['m1-nulls', 'm1-aggfunc', 'm1-nullslast', 'm1-datatype'],
+  },
+
+  '1-4': {
+    goals: [
+      '用 `typeof()` 看出值實際的型別，說出 SQLite [[型別親和性]]會怎麼轉換',
+      '把日期存成 `YYYY-MM-DD` 文字，用 `date()`、`strftime()` 計算',
+      '用常見的字串函式和 LIKE 處理文字',
+    ],
+    analogy: {
+      text: ['SQLite 的欄位型別像**收件櫃上的「建議放」標籤**：標「數字」的櫃子收到寫著 "12" 的紙條，會替你換成數字 12 放進去；收到「兩杯100」這種換不了的，也照收不誤。'],
+      limit: ['真的收件櫃不會改你的東西。SQLite 會在能無損轉換時改掉值的型別；PostgreSQL 這類資料庫則直接拒收不合型別的值，所以同一份資料搬過去時可能失敗。'],
+    },
+    model: {
+      svg: `<svg viewBox="0 0 560 290" role="img" aria-label="上方：SQLite 的值只有五種儲存類別：NULL、INTEGER、REAL、TEXT、BLOB。下方：把文字 '12' 寫進 INTEGER 親和性的 price 欄，存成整數 12；把文字 'two' 寫進同一欄，轉不了，存成文字 two">
+        ${M1_ARROW('m1a4')}
+        <text x="280" y="26" text-anchor="middle" font-size="19" font-weight="900">值本身的型別（儲存類別）</text>
+        ${['NULL', 'INTEGER', 'REAL', 'TEXT', 'BLOB'].map((t, i) => `<rect x="${10 + i * 110}" y="40" width="100" height="44" style="fill:var(--m${i + 1})" class="stroke-ink" stroke-width="3"/><text x="${60 + i * 110}" y="68" text-anchor="middle" font-size="18" class="mono on-color">${t}</text>`).join('')}
+        <text x="280" y="130" text-anchor="middle" font-size="18">欄的型別只是建議：能轉就轉，轉不了照收</text>
+        <rect x="10" y="150" width="180" height="50" class="fill-surface stroke-ink" stroke-width="3"/>
+        <text x="100" y="181" text-anchor="middle" font-size="18" class="mono">INSERT '12'</text>
+        <rect x="10" y="225" width="180" height="50" class="fill-surface stroke-ink" stroke-width="3"/>
+        <text x="100" y="256" text-anchor="middle" font-size="18" class="mono">INSERT 'two'</text>
+        <rect x="220" y="150" width="180" height="125" style="fill:var(--m1)" class="stroke-ink" stroke-width="3"/>
+        <text x="310" y="205" text-anchor="middle" font-size="18" class="on-color mono">price 欄</text>
+        <text x="310" y="230" text-anchor="middle" font-size="17" class="on-color">INTEGER 親和性</text>
+        <rect x="430" y="150" width="120" height="50" style="fill:var(--success)" class="stroke-ink" stroke-width="3"/>
+        <text x="490" y="171" text-anchor="middle" font-size="17" class="on-color mono">12</text>
+        <text x="490" y="193" text-anchor="middle" font-size="17" class="on-color mono">integer</text>
+        <rect x="430" y="225" width="120" height="50" style="fill:var(--warning)" class="stroke-ink" stroke-width="3"/>
+        <text x="490" y="246" text-anchor="middle" font-size="17" class="on-color mono">'two'</text>
+        <text x="490" y="268" text-anchor="middle" font-size="17" class="on-color mono">text</text>
+        <g class="stroke-ink" stroke-width="3" fill="none" marker-end="url(#m1a4)"><path d="M190 175 H220"/><path d="M190 250 H220"/><path d="M400 175 H430"/><path d="M400 250 H430"/></g>
+      </svg>`,
+      caption: '在 SQLite 裡，型別屬於「值」，不屬於「欄」。同一欄可以混著放數字和文字。',
+    },
+    define: [
+      { term: '型別親和性', en: 'type affinity', def: 'SQLite 欄位宣告的型別所代表的「偏好」：寫入時，如果值可以無損轉成偏好的型別就轉，轉不了就照原樣存。宣告型別含 INT 就是 INTEGER 親和性，含 CHAR、CLOB、TEXT 就是 TEXT 親和性。', example: "把 `'30'` 寫進 `price INTEGER`，存成整數 30；把 `'兩杯100'` 寫進去，存成文字。" },
+    ],
+    examples: {
+      blocks: [
+        '下面的商品表 `products` 是一份從試算表匯入的資料：`code` 宣告成 TEXT、`price` 宣告成 INTEGER，但匯入時每個值都是文字。用 `typeof()` 看看實際存了什麼：',
+        { type: 'widget', name: 'sqlrun', props: {
+          title: '值實際的型別',
+          setup: M1_TYPES,
+          query: 'SELECT code, typeof(code), name, price, typeof(price)\nFROM products;',
+          note: "預期：code 全是 text；price 的 '30'、'60' 被轉成 integer，75.0 被存成 integer 75，'兩杯100' 轉不了，留在 text。",
+        } },
+        '型別混在一起，排序就會出事。`code` 是文字，文字排序是**一個字一個字比**，所以 `\'10\'` 排在 `\'9\'` 前面：',
+        { type: 'code', lang: 'sql', title: '文字排序和數字排序', code: "SELECT code FROM products ORDER BY code;\n-- 10, 100, 2, 25, 9（逐字比較）\n\nSELECT code FROM products ORDER BY CAST(code AS INTEGER);\n-- 2, 9, 10, 25, 100（先轉成數字再排）" },
+        '日期也一樣。SQLite 沒有日期型別，官方建議存成 ISO 8601 文字 `YYYY-MM-DD`：年月日由大到小、位數固定，逐字比較的結果剛好等於時間先後。換成 `2026/12/4` 這種寫法就不成立：',
+        { type: 'svg', svg: `<svg viewBox="0 0 560 230" role="img" aria-label="文字一個字一個字比：2026/12/4 和 2026/12/10 前 8 個字都一樣，第 9 個字是 4 和 1，4 比較大，所以 2026/12/4 被排在 2026/12/10 後面，但實際上 12 月 4 日比較早">
+          <text x="10" y="26" font-size="19" font-weight="900">文字是一個字一個字比</text>
+          <text x="40" y="78" text-anchor="middle" font-size="19" font-weight="900">A</text>
+          <text x="40" y="128" text-anchor="middle" font-size="19" font-weight="900">B</text>
+          ${[['2026/12/4', 50], ['2026/12/10', 100]].map(([s, y]) => [...s].map((ch, i) => `<rect x="${70 + i * 44}" y="${y}" width="44" height="40" class="${i === 8 ? '' : 'fill-surface '}stroke-ink"${i === 8 ? ' style="fill:var(--warning)"' : ''} stroke-width="2"/><text x="${92 + i * 44}" y="${y + 27}" text-anchor="middle" font-size="20" class="mono${i === 8 ? ' on-color' : ''}">${ch}</text>`).join('')).join('')}
+          <text x="10" y="180" font-size="18">第 9 個字 '4' 大於 '1'，A 被排在 B 後面，但 A 比較早</text>
+          <text x="10" y="212" font-size="18">寫成 2026-12-04 和 2026-12-10，逐字比較就和日期一致</text>
+        </svg>`, caption: '月和日補零（`12-04`）是讓文字排序正確的關鍵。' },
+        '存成 ISO 8601 後，SQLite 的日期函式可以直接用。以 2026-12-04 為例：',
+        { type: 'table', caption: '常用的日期函式', head: ['寫法', '結果', '用途'], rows: [
+          ["`date('2026-12-04', '+1 month')`", '2027-01-04', '加減天、月、年'],
+          ["`date('2026-12-04', 'start of month', '+1 month', '-1 day')`", '2026-12-31', '這個月的最後一天'],
+          ["`julianday('2026-12-25') - julianday('2026-12-04')`", '21', '兩個日期差幾天'],
+          ["`strftime('%Y-%m', ordered_at)`", '2026-11', '取出年月，拿來分組'],
+          ["`date('now', 'localtime')`", '今天（本機時區）', "`'now'` 是 UTC，台灣要加 `'localtime'`"],
+        ] },
+        { type: 'widget', name: 'sqlrun', props: {
+          title: '每個月的營業額',
+          setup: M1_ORDERS,
+          query: "SELECT strftime('%Y-%m', ordered_at) AS 月份,\n       COUNT(*) AS 筆數,\n       SUM(qty * price) AS 營業額\nFROM orders\nGROUP BY 月份\nORDER BY 月份;",
+          note: "預期：2026-11 有 9 筆 1300 元，2026-12 有 3 筆 365 元。試試 `SELECT date('2026/12/4');`，會得到 NULL：SQLite 不認得斜線格式。",
+        } },
+        { type: 'table', caption: '常用的字串函式', head: ['寫法', '結果'], rows: [
+          ["`length('珍珠奶茶')`", '4（算的是字數，不是位元組）'],
+          ["`substr('2026-12-04', 1, 7)`", '2026-12'],
+          ["`replace('0912-345-678', '-', '')`", '0912345678'],
+          ["`trim('  阿明 ')`", '阿明'],
+          ["`'台北' || '信義店'`", '台北信義店（`||` 是接字串）'],
+          ["`'Latte' LIKE 'latte'`", '1：LIKE 對英文字母不分大小寫'],
+        ] },
+        'LIKE 有兩個萬用字元：`%` 代表任意長度（包括 0 個字），`_` 代表剛好一個字。`item LIKE \'%鮮奶%\'` 找出名字含「鮮奶」的品項；`phone LIKE \'09__-%\'` 找出 09 開頭、第 5 個字是減號的手機號碼。LIKE 對英文不分大小寫，中文沒有大小寫問題。',
+        '從 CSV 或試算表匯入的資料最容易出型別問題，因為匯入時每個值都是文字。匯入後先跑一次 `SELECT typeof(price), COUNT(*) FROM products GROUP BY 1`，看每種型別各有幾列；出現 text 的列就是要清理的資料。',
+        '錢怎麼存也和型別有關。台幣沒有小數，存 INTEGER 就好；有小數的幣別，常見做法是存成最小單位的整數（美元存「分」），避免浮點數誤差。用 REAL 存金額時，`0.1 + 0.2` 會得到 0.30000000000000004，加總越多筆誤差越明顯。',
+        { type: 'table', caption: '型別轉換速查', head: ['寫法', '結果', '說明'], rows: [
+          ["`CAST('12' AS INTEGER)`", '12', '文字轉整數'],
+          ["`CAST('12abc' AS INTEGER)`", '12', '取開頭能轉的部分，後面丟掉'],
+          ["`CAST(7 AS REAL)`", '7.0', '整數轉浮點數'],
+          ["`'10' = 10`", '0（不相等）', '兩邊都是沒有欄位親和性的字面值，不會自動轉換'],
+          ["`typeof(x)`", 'integer／real／text／blob／null', '查值實際的型別'],
+        ] },
+        { type: 'heading', id: 'case', text: 'CASE：依條件換成不同的值' },
+        '`CASE WHEN 條件 THEN 值 … ELSE 值 END` 會由上往下檢查條件，第一個成立的就用它的值，都不成立就用 `ELSE`。沒有寫 `ELSE` 時，結果是 NULL。判斷 NULL 要放在最前面，因為 `price >= 80` 遇到 NULL 是 UNKNOWN（見 1-3），會直接掉到 `ELSE`。',
+        { type: 'widget', name: 'sqlrun', props: {
+          title: '把價格分成三個價位',
+          setup: "CREATE TABLE products(name TEXT, price INTEGER);\nINSERT INTO products VALUES ('珍奶',65),('拿鐵',90),('紅茶',35),('蛋糕',NULL);",
+          query: "SELECT name, price,\n  CASE\n    WHEN price IS NULL THEN '未定價'\n    WHEN price >= 80 THEN '高'\n    ELSE '一般'\n  END AS 價位\nFROM products\nORDER BY price DESC;",
+          note: '預期：拿鐵 90 高、珍奶 65 一般、紅茶 35 一般、蛋糕 NULL 未定價。把 `WHEN price IS NULL` 那一行刪掉再執行，蛋糕會變成「一般」。',
+        } },
+        { type: 'heading', id: 'deep-strict', text: '深入：要嚴格的型別，用 STRICT 表' },
+        '彈性型別讓匯入很少失敗，代價是錯的資料也進得來，問題延後到排序、加總時才爆發。SQLite 3.37.0（2021-11-27）起可以在建表時加 `STRICT`，欄位只能宣告 INT、INTEGER、REAL、TEXT、BLOB、ANY，型別不合就拒絕寫入。',
+        "例如 `CREATE TABLE s(id INTEGER, price INTEGER) STRICT;` 之後，寫入 `'abc'` 會得到 `cannot store TEXT value in INTEGER column`；寫入 `'12'` 仍然會被轉成 12，因為這是無損轉換。新專案建議預設用 STRICT，4-2 會再搭配 CHECK 約束。",
+        "數字運算還有兩個常見陷阱。整數相除會捨去小數：`7 / 2` 是 3，要寫 `7 / 2.0` 或 `CAST(7 AS REAL) / 2` 才是 3.5。月份加減遇到月底會往後溢出：`date('2026-01-31', '+1 month')` 是 2026-03-03，想要 2 月底要在後面加 `'floor'` 修飾詞。",
+      ],
+    },
+    mistakes: [
+      { wrong: "日期存成 `'2026/12/4'` 或 `'12/4/2026'`。", why: '逐字比較的順序和時間先後不一致，而且 `date()` 等函式不認得，回傳 NULL。', right: "一律存 `'2026-12-04'`（需要時間就 `'2026-12-04 14:30:00'`），顯示時再用 `strftime()` 轉格式。" },
+      { wrong: '用 `SUM(qty) / COUNT(*)` 算平均杯數，得到整數。', why: '兩個整數相除，SQLite 會捨去小數。', right: '用 `AVG(qty)`，或寫成 `SUM(qty) * 1.0 / COUNT(*)`。' },
+      { wrong: "用 `date('now')` 記錄台灣的「今天」，晚上 11 點的訂單變成明天。", why: "`'now'` 是 UTC 時間，比台灣慢 8 小時；清晨 0 點到 8 點之間，日期會差一天。", right: "資料統一存 UTC，查詢顯示時加 `'localtime'`；要直接取台灣日期就寫 `date('now', 'localtime')`。" },
+    ],
+    keypoints: [
+      'SQLite 的型別屬於值：欄的型別只是親和性，能轉就轉、轉不了照收。',
+      '日期存成 YYYY-MM-DD 文字，排序和日期函式才會正確。',
+      '要嚴格的型別就用 STRICT 表；整數相除會捨去小數。',
+    ],
+    sources: ['m1-datatype', 'm1-strict', 'm1-datefunc', 'm1-corefunc'],
+  },
+});
+
+defineSources({
+  'm1-select': { title: 'SQLite：SELECT', url: 'https://www.sqlite.org/lang_select.html' },
+  'm1-expr': { title: 'SQLite：SQL Language Expressions（運算子優先順序）', url: 'https://www.sqlite.org/lang_expr.html' },
+  'm1-quirks': { title: 'SQLite：Quirks, Caveats, and Gotchas In SQLite', url: 'https://www.sqlite.org/quirks.html' },
+  'm1-aggfunc': { title: 'SQLite：Built-in Aggregate Functions', url: 'https://www.sqlite.org/lang_aggfunc.html' },
+  'm1-nulls': { title: 'SQLite：NULL Handling in SQLite', url: 'https://www.sqlite.org/nulls.html' },
+  'm1-nullslast': { title: 'SQLite 3.30.0 release notes（NULLS FIRST／NULLS LAST）', url: 'https://www.sqlite.org/releaselog/3_30_0.html' },
+  'm1-datatype': { title: 'SQLite：Datatypes In SQLite', url: 'https://www.sqlite.org/datatype3.html' },
+  'm1-strict': { title: 'SQLite：STRICT Tables', url: 'https://www.sqlite.org/stricttables.html' },
+  'm1-datefunc': { title: 'SQLite：Date And Time Functions', url: 'https://www.sqlite.org/lang_datefunc.html' },
+  'm1-corefunc': { title: 'SQLite：Built-In Scalar SQL Functions', url: 'https://www.sqlite.org/lang_corefunc.html' },
+});
+}
+</script>

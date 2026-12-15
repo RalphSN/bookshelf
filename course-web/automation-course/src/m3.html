@@ -1,0 +1,464 @@
+<script>
+/* ==========================================================================
+   模組 3：檔案與資料
+   ========================================================================== */
+defineTerms({
+  '備份': { en: 'backup', def: '把資料另外存一份在不同的地方，原本的壞掉、被刪、被加密勒索時，還能拿回來。', example: '每天把「文件」同步到外接硬碟。', lesson: '3-1' },
+  '增量同步': { en: 'incremental sync', def: '只複製「新增或改過」的檔案，沒變的跳過；第一次很慢，之後很快。', example: '`robocopy`、`rsync` 預設都用檔案大小與修改時間判斷要不要複製。', lesson: '3-1' },
+  'CSV': { en: 'Comma-Separated Values', def: '用逗號分隔欄位、一行一筆資料的純文字表格。含逗號或換行的欄位要用雙引號包起來。', example: '`name,city,amount`、`Amy,台北,1200`。', lesson: '3-2' },
+  'JSON': { en: 'JavaScript Object Notation', def: '用 `{}` 表示物件、`[]` 表示清單、可以一層包一層的資料格式，是 API 最常用的格式。', example: '`{"id": "A01", "customer": {"city": "台北"}}`。', lesson: '3-2' },
+  'jq': { en: 'jq', def: '在終端機處理 JSON 的小工具：取欄位、篩選、轉成 CSV，一行指令完成。', example: '`jq \'.[] | .id\' orders.json`。', lesson: '3-2' },
+  'xlsx': { en: 'Office Open XML Workbook', def: 'Excel 的檔案格式，其實是一包壓縮起來的 XML；不用打開 Excel，程式也能直接寫出來。', example: 'PowerShell 的 ImportExcel 模組、Python 的 openpyxl。', lesson: '3-3' },
+  '應用程式密碼': { en: 'app password', def: '有些郵件服務給舊式程式用的另一組專用密碼，可以單獨撤銷；Google 說明它不建議使用，多數情況也不需要。', example: 'Gmail 開了兩步驟驗證後，才能產生 16 位數的應用程式密碼。', lesson: '3-3' },
+});
+
+defineSources({
+  'm3-robocopy': { title: 'robocopy（Microsoft Learn）', url: 'https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/robocopy' },
+  'm3-rsync': { title: 'rsync(1) manual page', url: 'https://download.samba.org/pub/rsync/rsync.1' },
+  'm3-openrsync': { title: 'openrsync(1) man page（macOS 15 起內建）', url: 'https://keith.github.io/xcode-man-pages/openrsync.1.gz.html' },
+  'm3-export-csv': { title: 'Export-Csv（PowerShell 7.6，Microsoft Learn）', url: 'https://learn.microsoft.com/en-us/powershell/module/microsoft.powershell.utility/export-csv' },
+  'm3-convertto-json': { title: 'ConvertTo-Json（PowerShell 7.6，Microsoft Learn）', url: 'https://learn.microsoft.com/en-us/powershell/module/microsoft.powershell.utility/convertto-json' },
+  'm3-rfc4180': { title: 'RFC 4180：Common Format and MIME Type for CSV Files', url: 'https://www.rfc-editor.org/rfc/rfc4180' },
+  'm3-jq': { title: 'jq Manual', url: 'https://jqlang.org/manual/' },
+  'm3-importexcel': { title: 'ImportExcel（PowerShell Gallery）', url: 'https://www.powershellgallery.com/packages/ImportExcel' },
+  'm3-openpyxl': { title: 'openpyxl documentation', url: 'https://openpyxl.readthedocs.io/en/stable/' },
+  'm3-chrome-headless': { title: 'Chrome Headless mode（Chrome for Developers）', url: 'https://developer.chrome.com/docs/chromium/headless' },
+  'm3-send-mailmessage': { title: 'Send-MailMessage（已過時，Microsoft Learn）', url: 'https://learn.microsoft.com/en-us/powershell/module/microsoft.powershell.utility/send-mailmessage' },
+  'm3-google-app-pw': { title: 'Sign in with app passwords（Google 帳戶說明）', url: 'https://support.google.com/accounts/answer/185833' },
+});
+
+/* 3-1、3-3 共用：四格橫向流程圖 */
+function m3FlowSvg(label, boxes, footer) {
+  const arrows = [0, 1, 2].map((i) => `<path d="M${130 + i * 140} 75 H${140 + i * 140}" class="stroke-ink" stroke-width="3"/><polygon points="${140 + i * 140},67 ${140 + i * 140},83 ${150 + i * 140},75" class="fill-ink"/>`).join('');
+  const cells = boxes.map(([t, sub, c], i) => `<rect x="${10 + i * 140}" y="30" width="120" height="90" style="fill:var(--${c})" class="stroke-ink" stroke-width="3"/><text x="${70 + i * 140}" y="68" text-anchor="middle" font-size="20" font-weight="900" class="on-color">${t}</text><text x="${70 + i * 140}" y="98" text-anchor="middle" font-size="18" class="on-color">${sub}</text>`).join('');
+  return `<svg viewBox="0 0 560 180" role="img" aria-label="${label}">${cells}${arrows}<text x="280" y="160" text-anchor="middle" font-size="18">${footer}</text></svg>`;
+}
+
+defineLessons({
+  '3-1': {
+    goals: [
+      '寫一支批次改名腳本，預設只預覽，確認後才真的改',
+      '依副檔名或日期把檔案分到資料夾，並處理撞名',
+      '用 `robocopy` 或 `rsync` 做增量備份，分清楚「複製」和「鏡像」',
+    ],
+    analogy: {
+      text: ['整理檔案的腳本像搬家公司：先在每個箱子貼上「要搬到哪個房間」的標籤，你看過清單點頭，才開始搬。最怕的是沒看清單就搬，搬完才發現兩箱東西被塞進同一個抽屜。', '[[備份]]則像把重要文件影印一份放在公司。影印很快，但要記得：如果原稿被你畫壞了，下次影印時是照「畫壞的版本」印。'],
+      limit: ['搬家搬錯了還能搬回來；改名或刪除檔案通常沒有「復原」鍵，資源回收筒也不一定收得到腳本刪掉的東西。所以預覽這一步不能省。'],
+    },
+    model: {
+      svg: m3FlowSvg('整理檔案的四步：列出檔案、算出新名字、預覽確認、真的執行；第三步就是 dry-run，只看不改', [['列出', '哪些檔案', 'm1'], ['算新名', '還沒動手', 'm2'], ['預覽', '人看一次', 'm0'], ['執行', '寫進日誌', 'm3']], '第 3 格就是 dry-run：只看不改'),
+      caption: '前兩格只讀不寫，所以怎麼試都不會壞；第 4 格才會改變檔案。把這條線劃清楚，腳本就不可怕（[[dry-run]]，8-2）。',
+    },
+    define: [
+      { term: '備份', en: 'backup', def: '另外存一份在不同的地方，原本的壞了還能拿回來。', example: '每天同步到外接硬碟。' },
+      { term: '增量同步', en: 'incremental sync', def: '只複製新增或改過的檔案。', example: '`robocopy /E`、`rsync -a`。' },
+    ],
+    examples: {
+      blocks: [
+        { type: 'heading', id: 'rename', text: '批次改名：先看預覽' },
+        '目標：把相機或手機匯出的 `IMG 0001.JPG` 改成 `2026-11-20_img-0001.jpg`，日期用檔案的修改日期。下面的預覽器用同樣的規則計算，勾選或取消規則，看看哪些組合會撞名。',
+        { type: 'widget', name: 'm3rename', props: { files: [
+          { name: 'IMG 0001.JPG', date: '2026-11-20' },
+          { name: 'IMG 0002.JPG', date: '2026-11-20' },
+          { name: 'Report Final.PDF', date: '2026-11-21' },
+          { name: 'report-final.pdf', date: '2026-11-21' },
+          { name: '2026-11-18_meeting.docx', date: '2026-11-18' },
+          { name: 'notes.txt', date: '2026-11-22' },
+        ] } },
+        '`Report Final.PDF` 和 `report-final.pdf` 在「空白改成 -」加上「全部小寫」之後會變成同一個名字。Windows 和 macOS 預設都不分大小寫，所以就算只差大小寫，也算撞名。',
+        { type: 'code', lang: 'powershell', title: 'rename-photos.ps1（Windows）', code: String.raw`# 預設只預覽；加上 -Apply 才真的改名
+param(
+  [string]$Folder = (Join-Path $HOME 'Pictures\Inbox'),
+  [switch]$Apply
+)
+
+$planned = @{}   # 這一輪已經排定的新名字（預覽時檔案還沒改，也要能抓到撞名）
+Get-ChildItem -LiteralPath $Folder -File | ForEach-Object {
+  if ($_.BaseName -match '^\d{4}-\d{2}-\d{2}_') { return }   # 已經改過：跳過，重跑也安全
+  $date = $_.LastWriteTime.ToString('yyyy-MM-dd')
+  $base = ($_.BaseName -replace '\s+', '-').ToLower()
+  $new  = '{0}_{1}{2}' -f $date, $base, $_.Extension.ToLower()
+  if ($planned.ContainsKey($new) -or (Test-Path -LiteralPath (Join-Path $Folder $new))) {
+    Write-Warning "撞名，跳過：$($_.Name) → $new"
+    return
+  }
+  $planned[$new] = $true
+  Rename-Item -LiteralPath $_.FullName -NewName $new -WhatIf:(-not $Apply)
+}` },
+        { type: 'code', lang: 'zsh', title: 'rename-photos.sh（macOS）', code: `#!/bin/zsh
+# 預設只預覽；第二個參數寫 --apply 才真的改名
+folder="\${1:-$HOME/Pictures/Inbox}"
+apply="\${2:-}"
+typeset -A planned                                # 這一輪已經排定的新名字
+
+for f in "$folder"/*(.N); do                     # (.N)：只要一般檔案，沒有檔案時不報錯
+  name="\${f:t}"                                  # :t 取檔名
+  [[ "$name" == <->-<->-<->_* ]] && continue      # 已經有日期前綴：跳過
+  day=$(stat -f %Sm -t %Y-%m-%d "$f")             # 修改日期
+  new="\${day}_\${(L)name// /-}"                   # 空白換成 -，(L) 轉小寫
+  if [[ -n "\${planned[$new]}" || -e "$folder/$new" ]]; then echo "撞名，跳過：$name → $new"; continue; fi
+  planned[$new]=1
+  if [[ "$apply" == "--apply" ]]; then mv -n "$f" "$folder/$new"; else echo "預覽：$name → $new"; fi
+done` },
+        { type: 'table', caption: '兩支腳本共同的安全設計', head: ['設計', 'PowerShell', 'zsh'], rows: [
+          ['預設只預覽', '`-WhatIf:(-not $Apply)`', '沒有 `--apply` 就只 `echo`'],
+          ['重跑不會改兩次', '名字已經有日期就 `return`', '名字已經有日期就 `continue`'],
+          ['不覆蓋別的檔案', '`Test-Path` 先檢查', '`[[ -e ]]` 先檢查，`mv -n` 再保險一次'],
+          ['檔名有特殊字元也安全', '`-LiteralPath`（`[` `]` 不會被當萬用字元）', '變數一律加雙引號'],
+        ] },
+        { type: 'heading', id: 'sort', text: '依副檔名分類' },
+        '分類就是「改名」的一種：新名字前面多了資料夾。下面這段把下載資料夾裡的檔案依副檔名分到子資料夾，一樣先預覽。',
+        { type: 'code', lang: 'powershell', title: 'sort-by-extension.ps1', code: String.raw`param([string]$Folder = (Join-Path $HOME 'Downloads'), [switch]$Apply)
+
+Get-ChildItem -LiteralPath $Folder -File | ForEach-Object {
+  $ext  = if ($_.Extension) { $_.Extension.TrimStart('.').ToLower() } else { 'other' }
+  $dest = Join-Path $Folder $ext
+  if ($Apply) { New-Item -ItemType Directory -Force -Path $dest | Out-Null }
+  if (Test-Path -LiteralPath (Join-Path $dest $_.Name)) { Write-Warning "已存在，跳過：$ext\$($_.Name)"; return }
+  Move-Item -LiteralPath $_.FullName -Destination $dest -WhatIf:(-not $Apply)
+}` },
+        { type: 'heading', id: 'backup', text: '備份：增量同步' },
+        '自己寫迴圈複製檔案很慢，也很難處理「只複製改過的」。Windows 內建 `robocopy`，macOS 內建 `rsync`，兩個都是[[增量同步]]：比對大小與修改時間，只複製有差別的檔案。',
+        { type: 'code', lang: 'powershell', title: 'backup-documents.ps1（Windows）', code: String.raw`$src = Join-Path $HOME 'Documents'
+$dst = 'D:\Backup\Documents'
+$log = Join-Path $HOME 'backup.log'
+
+# 1. 先預覽：/L 只列出，不複製、不刪除、不改時間
+robocopy $src $dst /E /L /NP /NJH
+
+# 2. 確認後真的執行：/R:2 /W:5 遇到被鎖住的檔案只重試 2 次、每次等 5 秒
+robocopy $src $dst /E /R:2 /W:5 /NP /LOG+:$log
+if ($LASTEXITCODE -ge 8) { throw "robocopy 有檔案複製失敗，結束代碼 $LASTEXITCODE，詳見 $log" }` },
+        { type: 'code', lang: 'zsh', title: 'backup-documents.sh（macOS）', code: `src="$HOME/Documents/"            # 結尾的 / 代表「這個資料夾裡面的東西」
+dst="/Volumes/Backup/Documents/"
+log="$HOME/backup.log"
+
+[[ -d /Volumes/Backup ]] || { echo "外接硬碟沒有接上" >&2; exit 1; }
+
+rsync -a -n -v "$src" "$dst"                 # 1. 先預覽：-n 不做任何改變
+rsync -a -v "$src" "$dst" >> "$log" 2>&1     # 2. 確認後真的執行` },
+        { type: 'table', caption: '`robocopy` 的結束代碼不是「0 才成功」', head: ['代碼', '意思', '算成功嗎'], rows: [
+          ['0', '沒有檔案需要複製', '是'],
+          ['1', '全部複製成功', '是'],
+          ['2、3', '目的地有來源沒有的檔案（3：也有複製）', '是'],
+          ['5、6、7', '有不一致的檔案，但沒有失敗', '是，但值得看一下日誌'],
+          ['8 以上', '至少一個檔案複製失敗', '否'],
+        ] },
+        '排程備份時一定要檢查 `$LASTEXITCODE -ge 8`，而不是 `-ne 0`，否則每次成功複製（代碼 1）都會被當成失敗。',
+        { type: 'heading', id: 'mirror', text: '複製 vs 鏡像：刪除會不會跟過去' },
+        '`robocopy /MIR` 和 `rsync --delete` 會讓備份和來源「一模一樣」，包括刪除備份裡多出來的檔案。聽起來很整齊，但如果來源的檔案是被你誤刪、或被勒索軟體加密，鏡像會把錯誤也同步過去。',
+        { type: 'widget', name: 'm3sync', props: {
+          src: [{ name: '合約.pdf', ver: '11/20' }, { name: '報價單.xlsx', ver: '11/25' }, { name: '新提案.pptx', ver: '11/26' }],
+          dst: [{ name: '合約.pdf', ver: '11/20' }, { name: '報價單.xlsx', ver: '11/18' }, { name: '客戶名單.xlsx', ver: '11/10' }],
+        } },
+        { type: 'svg', svg: `<svg viewBox="0 0 560 230" role="img" aria-label="來源不小心刪掉客戶名單之後：只複製模式的備份仍保留客戶名單，可以救回；鏡像模式的備份也把客戶名單刪掉，救不回來">
+          <text x="280" y="28" text-anchor="middle" font-size="18" font-weight="900">來源誤刪了「客戶名單」之後</text>
+          <rect x="10" y="48" width="260" height="130" style="fill:var(--m3)" class="stroke-ink" stroke-width="3"/>
+          <text x="140" y="84" text-anchor="middle" font-size="20" font-weight="900" class="on-color">只複製（/E、-a）</text>
+          <text x="140" y="118" text-anchor="middle" font-size="18" class="on-color">備份還留著</text>
+          <text x="140" y="150" text-anchor="middle" font-size="18" class="on-color">可以救回</text>
+          <rect x="290" y="48" width="260" height="130" style="fill:var(--m7)" class="stroke-ink" stroke-width="3"/>
+          <text x="420" y="84" text-anchor="middle" font-size="20" font-weight="900" class="on-color">鏡像（/MIR）</text>
+          <text x="420" y="118" text-anchor="middle" font-size="18" class="on-color">備份也刪掉</text>
+          <text x="420" y="150" text-anchor="middle" font-size="18" class="on-color">救不回來</text>
+          <text x="280" y="212" text-anchor="middle" font-size="18">鏡像適合「同步」，不適合當唯一的備份</text>
+        </svg>`, caption: '只複製模式的代價是備份裡會累積舊檔案，偶爾要人工清理；這個代價通常比救不回來小得多。' },
+        { type: 'heading', id: 'deep-sync', text: '深入：同步怎麼判斷「改過」，以及同步不等於備份' },
+        '`rsync` 預設用「快速檢查」：檔案大小或修改時間不同，才認為改過；加上 `-c` 才會逐一計算檢查碼，比較準但慢很多。`robocopy` 也是比時間與大小。邊界情況是：有些程式改了內容卻保留原本的修改時間，或兩個檔案系統的時間精度不同（FAT 格式的隨身碟只到 2 秒），這時會漏複製或重複複製；`robocopy` 有 `/FFT` 專門處理 FAT 的時間精度。',
+        'macOS 從 15（Sequoia）起內建的 `rsync` 換成了 openrsync，常用的 `-a`、`-n`、`-v`、`--delete` 都支援，但部分長選項（例如 `--log-file`）在早期版本不支援。腳本如果依賴 rsync 3.x 的進階選項，用 Homebrew 另外安裝，並在腳本裡寫完整路徑。',
+        '最後，同步只保留「最新一份」。如果要回到上週二的版本，需要的是有歷史版本的備份工具，例如 macOS 的時光機；或在同步之外，每週把資料夾另外壓縮存一份帶日期的檔案。',
+      ],
+    },
+    mistakes: [
+      { wrong: '寫完改名腳本直接對真正的資料夾執行。', why: '規則寫錯時，幾百個檔案一次被改壞，而且沒有復原鍵。', right: '預設只預覽（`-WhatIf`、`echo`），看過清單才加 `-Apply`；第一次先複製一份資料夾來試。' },
+      { wrong: '排程備份檢查 `robocopy` 的結束代碼是不是 0。', why: '`robocopy` 的 1 代表「有複製且成功」，3、5、7 也都不是失敗。', right: '用 `$LASTEXITCODE -ge 8` 判斷失敗。' },
+      { wrong: '用 `/MIR` 或 `--delete` 當唯一的備份。', why: '來源誤刪或被加密時，鏡像會把刪除和加密也同步過去。', right: '備份用只複製模式；需要鏡像時，另外保留有歷史版本的備份。' },
+    ],
+    practice: [
+      { level: '深入思考', type: 'reveal', q: ['你的改名腳本加了「名字已經有日期就跳過」。某天你發現相機的時間設錯了一年，想要重新改名。這條保護規則現在變成阻礙，你會怎麼調整，又不失去「重跑安全」的好處？'], answer: ['推理：「有日期就跳過」把「是否已處理」藏在檔名裡；檔名對了才有用。現在日期本身錯了，所以需要一個明確的「重新處理」路徑，而不是拿掉保護。', '一個做法：加一個 `-Redo` 參數，開啟時先把開頭的 `yyyy-MM-dd_` 去掉再套用規則，而且仍然預設預覽。另一個做法：改名時另外寫一份 CSV 對照表（原名、新名、時間），要修正就依對照表改回原名再重來。常見的錯誤想法是「暫時把檢查註解掉」，這樣下次重跑就會變成 `2026-…_2025-…_img` 這種雙重前綴。'] },
+    ],
+    keypoints: [
+      '改名、分類、刪除的腳本，預設只預覽，確認後才真的執行。',
+      '`robocopy` 失敗看 `$LASTEXITCODE -ge 8`；`rsync` 先用 `-n` 預覽，來源路徑結尾的 `/` 有意義。',
+      '鏡像會連刪除一起同步，不能當唯一的備份。',
+    ],
+    sources: ['m3-robocopy', 'm3-rsync', 'm3-openrsync'],
+  },
+
+  '3-2': {
+    goals: [
+      '讀懂 CSV 的引號規則，用程式讀進來篩選與加總',
+      '用 PowerShell 或 jq 從巢狀的 JSON 取出需要的欄位',
+      '寫出 Excel 打開不會亂碼的中文 CSV',
+    ],
+    analogy: {
+      text: ['[[CSV]] 像一張只有格線的紙本表格：每一行一筆，每一格用逗號隔開。[[JSON]] 像一組有標籤的收納盒：盒子裡可以再放盒子，每個東西都貼著名字。', '自動化大部分的工作，都是把資料從一種盒子倒進另一種：從系統匯出 CSV、從 API 拿到 JSON（4-1）、最後整理成報表（3-3）。'],
+      limit: ['紙本表格寫錯一格，人一眼就看出來；CSV 少一個引號，程式會安靜地把後面整排資料錯位，而且不會報錯。'],
+    },
+    model: {
+      svg: `<svg viewBox="0 0 560 260" role="img" aria-label="同一筆資料的兩種樣子：左邊 CSV 是平的表格，一行一筆，含逗號的欄位用引號包起來；右邊 JSON 是巢狀的，客戶裡面還有城市，標籤是一個清單">
+        <rect x="10" y="10" width="260" height="240" class="fill-surface stroke-ink" stroke-width="3"/>
+        <rect x="10" y="10" width="260" height="40" style="fill:var(--m2)" class="stroke-ink" stroke-width="3"/>
+        <text x="140" y="38" text-anchor="middle" font-size="20" font-weight="900" class="on-color">CSV：平的</text>
+        <text x="24" y="86" font-size="18" class="mono">id,city,amount</text>
+        <text x="24" y="118" font-size="18" class="mono">A01,台北,1200</text>
+        <text x="24" y="150" font-size="18" class="mono">A02,"台中,西屯",800</text>
+        <text x="24" y="210" font-size="18">引號裡的逗號不算分隔</text>
+        <rect x="290" y="10" width="260" height="240" class="fill-surface stroke-ink" stroke-width="3"/>
+        <rect x="290" y="10" width="260" height="40" style="fill:var(--m5)" class="stroke-ink" stroke-width="3"/>
+        <text x="420" y="38" text-anchor="middle" font-size="20" font-weight="900" class="on-color">JSON：巢狀</text>
+        <text x="304" y="86" font-size="18" class="mono">{"id": "A01",</text>
+        <text x="304" y="118" font-size="18" class="mono"> "tags": ["vip"],</text>
+        <text x="304" y="150" font-size="18" class="mono"> "customer": {</text>
+        <text x="304" y="182" font-size="18" class="mono">   "city": "台北"}}</text>
+        <text x="304" y="226" font-size="18">盒子裡還有盒子</text>
+      </svg>`,
+      caption: '要給人用 Excel 看、資料是一張表，用 CSV；資料有層次、要給程式或 API 用，用 JSON。',
+    },
+    define: [
+      { term: 'CSV', en: 'Comma-Separated Values', def: '逗號分隔、一行一筆的純文字表格。', example: '`A02,"台中,西屯",800`。' },
+      { term: 'JSON', en: 'JavaScript Object Notation', def: '可以巢狀的物件與清單格式。', example: '`{"customer": {"city": "台北"}}`。' },
+      { term: 'jq', en: 'jq', def: '在終端機處理 JSON 的工具。', example: '`jq \'.[].id\'`。' },
+    ],
+    examples: {
+      blocks: [
+        { type: 'heading', id: 'csv-rules', text: 'CSV 的引號規則' },
+        'CSV 看起來簡單，但有三條規則：欄位裡有逗號、換行或雙引號，整格要用雙引號包起來；欄位裡的雙引號要寫兩次（`""`）；每一列的欄位數要一樣。下面的範例可以直接改，比較「照規則解析」和「用逗號硬切」的差別。',
+        { type: 'widget', name: 'm3csv', props: { samples: [
+          { label: '地址裡有逗號', text: 'id,city,amount\nA01,台北,1200\nA02,"台中,西屯",800\nA03,高雄,450' },
+          { label: '欄位裡有引號與換行', text: 'id,note\nB01,"他說""明天到"""\nB02,"第一行\n第二行"' },
+          { label: '歐洲格式：分號分隔', text: 'id;price\nC01;12,50\nC02;7,00' },
+        ] } },
+        '第三個範例用分號分隔，因為歐洲很多地區的小數點是逗號。用逗號解析會整個錯位；把分隔符號改成分號才正確。拿到別人的 CSV，先打開看第一行再決定。',
+        { type: 'heading', id: 'ps-csv', text: '讀 CSV、篩選、加總、寫回去' },
+        { type: 'code', lang: 'powershell', title: 'summarize-sales.ps1', code: String.raw`# sales.csv 欄位：date,dept,amount
+$rows = Import-Csv -LiteralPath '.\sales.csv' -Encoding UTF8
+
+# Import-Csv 讀進來的每一格都是文字：加總前要轉成數字
+$summary = $rows |
+  Group-Object dept |
+  ForEach-Object {
+    [pscustomobject]@{
+      dept  = $_.Name
+      count = $_.Count
+      total = ($_.Group | ForEach-Object { [decimal]$_.amount } | Measure-Object -Sum).Sum
+    }
+  } |
+  Sort-Object total -Descending
+
+$summary | Format-Table
+$summary | Export-Csv -LiteralPath '.\summary.csv' -NoTypeInformation -Encoding UTF8   # 5.1 的 UTF8 會加 BOM` },
+        { type: 'code', lang: 'python', title: 'summarize_sales.py（macOS、Windows 都能跑）', code: `import csv
+from collections import defaultdict
+from decimal import Decimal
+
+totals = defaultdict(Decimal)
+with open('sales.csv', encoding='utf-8-sig', newline='') as f:     # utf-8-sig：有沒有 BOM 都能讀
+    for row in csv.DictReader(f):
+        totals[row['dept']] += Decimal(row['amount'])
+
+with open('summary.csv', 'w', encoding='utf-8-sig', newline='') as f:  # 寫出帶 BOM 的 UTF-8
+    writer = csv.writer(f)
+    writer.writerow(['dept', 'total'])
+    for dept, total in sorted(totals.items(), key=lambda kv: kv[1], reverse=True):
+        writer.writerow([dept, total])
+
+print(f'{len(totals)} 個部門，已寫入 summary.csv')` },
+        { type: 'svg', svg: `<svg viewBox="0 0 560 230" role="img" aria-label="Excel 雙擊打開 CSV 時怎麼判斷編碼：檔案開頭有 BOM 三個位元組 EF BB BF，就當成 UTF-8，中文正常；沒有 BOM，就用系統預設的編碼，中文變成亂碼">
+          <rect x="190" y="10" width="180" height="50" class="fill-surface stroke-ink" stroke-width="3"/>
+          <text x="280" y="42" text-anchor="middle" font-size="18" font-weight="900">開頭有 BOM 嗎？</text>
+          <path d="M240 60 L140 96" class="stroke-ink" stroke-width="3"/><polygon points="130,92 142,86 146,100" class="fill-ink"/>
+          <path d="M320 60 L420 96" class="stroke-ink" stroke-width="3"/><polygon points="430,92 418,86 414,100" class="fill-ink"/>
+          <rect x="10" y="100" width="250" height="90" style="fill:var(--success)" class="stroke-ink" stroke-width="3"/>
+          <text x="135" y="134" text-anchor="middle" font-size="18" font-weight="900" class="on-color">有：EF BB BF</text>
+          <text x="135" y="166" text-anchor="middle" font-size="18" class="on-color">當 UTF-8，中文正常</text>
+          <rect x="300" y="100" width="250" height="90" style="fill:var(--danger)" class="stroke-ink" stroke-width="3"/>
+          <text x="425" y="134" text-anchor="middle" font-size="18" font-weight="900" class="on-color">沒有</text>
+          <text x="425" y="166" text-anchor="middle" font-size="18" class="on-color">用系統編碼，亂碼</text>
+          <text x="280" y="220" text-anchor="middle" font-size="18">給 Excel 的中文 CSV：存成帶 BOM 的 UTF-8</text>
+        </svg>`, caption: 'PowerShell 7 的 `Export-Csv` 預設是不帶 BOM 的 UTF-8，要給 Excel 用就加 `-Encoding utf8BOM`；Windows PowerShell 5.1 的 `-Encoding UTF8` 會帶 BOM。[[編碼]]的原理見 1-4。' },
+        { type: 'heading', id: 'json', text: 'JSON：從巢狀資料裡取值' },
+        'API 回傳的 JSON 常常是好幾層。取值的思路都一樣：先找到清單，逐筆展開，篩選，再挑出要的欄位。下面用同一份 `orders.json`，一步一步看資料怎麼變少。',
+        { type: 'widget', name: 'pipeflow', props: { stages: [
+          { cmd: 'cat orders.json', out: ['[', '  {"id":"A01","amount":1200,"customer":{"city":"台北"}},', '  {"id":"A02","amount":300,"customer":{"city":"台中"}},', '  {"id":"A03","amount":2500,"customer":{"city":"高雄"}}', ']'], note: '原始資料：一個清單，裡面有 3 筆訂單，每筆的 customer 又是一個物件。' },
+          { cmd: "jq -c '.[]'", out: ['{"id":"A01","amount":1200,"customer":{"city":"台北"}}', '{"id":"A02","amount":300,"customer":{"city":"台中"}}', '{"id":"A03","amount":2500,"customer":{"city":"高雄"}}'], note: '`.[]` 把清單拆開，一筆一行（`-c` 讓每筆擠成一行）。' },
+          { cmd: "jq -c '.[] | select(.amount > 1000)'", out: ['{"id":"A01","amount":1200,"customer":{"city":"台北"}}', '{"id":"A03","amount":2500,"customer":{"city":"高雄"}}'], note: '`select(條件)` 只留下符合的；A02 只有 300，被濾掉。' },
+          { cmd: "jq -r '.[] | select(.amount > 1000) | [.id, .customer.city] | @csv'", out: ['"A01","台北"', '"A03","高雄"'], note: '`.customer.city` 往下走一層；`@csv` 轉成 CSV，`-r` 輸出純文字。JSON 變回了一張表。' },
+        ] } },
+        { type: 'code', lang: 'powershell', title: '同一件事，PowerShell 的寫法', code: String.raw`Get-Content -LiteralPath '.\orders.json' -Raw -Encoding UTF8 |
+  ConvertFrom-Json |
+  ForEach-Object { $_ } |
+  Where-Object { $_.amount -gt 1000 } |
+  Select-Object id, @{ Name = 'city'; Expression = { $_.customer.city } } |
+  Export-Csv -LiteralPath '.\big-orders.csv' -NoTypeInformation -Encoding UTF8` },
+        '中間的 `ForEach-Object { $_ }` 是為了 Windows PowerShell 5.1：它的 `ConvertFrom-Json` 會把整個清單當成「一個」物件送進管線，要先拆開；PowerShell 7 不需要這一行，但留著也沒有影響。',
+        { type: 'table', caption: '什麼時候用哪一種格式', head: ['情境', '選擇', '原因'], rows: [
+          ['給同事用 Excel 打開', 'CSV（帶 BOM 的 UTF-8）或直接做 xlsx（3-3）', 'Excel 雙擊就能看'],
+          ['設定檔、要保留層次', 'JSON', '可以巢狀、程式好讀'],
+          ['和 API 交換資料', 'JSON', '幾乎所有 API 都用它（4-1）'],
+          ['資料很大、要一行一行處理', 'CSV 或 JSON Lines（一行一筆 JSON）', '不用整個讀進記憶體'],
+        ] },
+        { type: 'heading', id: 'deep-format', text: '深入：沒有「標準」的 CSV，與 JSON 的深度陷阱' },
+        'CSV 最接近標準的是 RFC 4180，但它的類別是「Informational」，只是整理常見寫法，不是大家都遵守的規格。所以分隔符號、換行字元、有沒有標題列、編碼，都要看產生它的程式。可靠的做法是一律用語言內建的 CSV 函式庫（`Import-Csv`、Python 的 `csv`），不要自己 `split(",")`。',
+        '另一個常見的坑在 Excel：打開 CSV 時，它會自動把 `0912345678` 變成數字、去掉開頭的 0，把 `3-4` 變成日期。資料本身沒壞，是 Excel 顯示時轉型了；如果存檔，轉型後的值就會寫回去。需要保留原樣的欄位，改做 xlsx 並把欄位設成文字（3-3）。',
+        'JSON 這邊，PowerShell 的 `ConvertTo-Json` 預設只往下展開 2 層，第 3 層以後會被轉成一串型別名稱；PowerShell 7.1 起至少會出警告。處理 API 資料時固定加 `-Depth 10` 之類的值，是最便宜的保險。',
+      ],
+    },
+    mistakes: [
+      { wrong: '用 `split(",")` 或 `-split \',\'` 自己切 CSV。', why: '引號裡的逗號、欄位裡的換行都會被切錯，而且不會報錯。', right: '用 `Import-Csv`、Python 的 `csv` 模組這類照規則解析的工具。' },
+      { wrong: '把 `ConvertTo-Json` 的結果存回檔案，內層資料卻變成 `System.Collections.Hashtable` 這類字。', why: '`ConvertTo-Json` 預設只展開 2 層。', right: '加上 `-Depth 10`（最多 100），並看一下有沒有深度警告。' },
+      { wrong: '中文 CSV 存成不帶 BOM 的 UTF-8，同事用 Excel 雙擊打開全是亂碼。', why: 'Excel 沒看到 BOM，就用系統預設的編碼讀。', right: 'PowerShell 7 用 `-Encoding utf8BOM`，Python 用 `utf-8-sig`。' },
+    ],
+    practice: [
+      { level: '深入思考', type: 'reveal', q: ['你每天從系統匯出一份 CSV，用腳本加總金額。某天總數突然少了一大截，但腳本沒有任何錯誤訊息。依照本課的內容，列出你會依序檢查的三個可能原因，以及怎麼讓腳本下次自己發現。'], answer: ['推理：「沒有錯誤但結果不對」通常是解析悄悄錯了。依序檢查：一、某筆資料多了逗號或換行，而產生的系統沒加引號，造成欄位錯位，金額欄被讀成文字而略過；二、分隔符號或編碼被改了（例如系統更新後改成分號、或標題列多了 BOM 讓第一個欄位名稱變成 `\\uFEFFdate`），導致欄位名稱對不上；三、金額欄多了千分位逗號（`1,200`），轉數字失敗。', '讓腳本自己發現：讀完後檢查每列欄位數一致、必要欄位存在、金額欄每一格都能轉成數字，任何一項不符就停下來並通知（7-2）；另外記錄每天的筆數與總額，和前一天差太多就警告。常見的錯誤想法是「沒報錯就是對的」，資料處理最危險的就是安靜的錯誤。'] },
+    ],
+    keypoints: [
+      'CSV 的引號規則讓欄位能含逗號與換行，一律用函式庫解析，不要自己切。',
+      'JSON 取值四步：找到清單、展開、篩選、挑欄位；`jq` 和 PowerShell 思路相同。',
+      '給 Excel 的中文 CSV 要帶 BOM；`ConvertTo-Json` 記得加 `-Depth`。',
+    ],
+    sources: ['m3-rfc4180', 'm3-export-csv', 'm3-convertto-json', 'm3-jq'],
+  },
+
+  '3-3': {
+    goals: [
+      '用 PowerShell 或 Python 直接產生 Excel 檔，不用打開 Excel',
+      '用 Chrome 的無頭模式把 HTML 報表轉成 PDF',
+      '安全地把報表寄出去：密碼不寫進程式、預設先預覽',
+    ],
+    analogy: {
+      text: ['自動報表像每週出刊的社區報：稿件（資料）收齊、排版（Excel 或 PDF）、印好、送到每一戶（寄信或放共用資料夾）。前兩課處理的是稿件，這一課處理排版和送報。', '手動做報表最花時間的往往不是計算，而是「打開 Excel、貼上、調格式、另存 PDF、寫信、夾附件」這串重複的手續，這正是程式最擅長的部分。'],
+      limit: ['社區報印錯一期，下週更正就好；自動寄出的報表一旦寄錯對象或寄出錯誤數字，信是收不回來的。所以送報那一步要特別保守。'],
+    },
+    model: {
+      svg: m3FlowSvg('報表的四步：資料來自 CSV 或 API，整理成彙總，產出 xlsx 或 PDF，送出寄信或放共用資料夾', [['資料', 'CSV、API', 'm2'], ['整理', '分組加總', 'm4'], ['產出', 'xlsx、PDF', 'm5'], ['送出', '信、資料夾', 'm3']], '前三步可以一直重跑；最後一步要先預覽'),
+      caption: '把「產出」和「送出」拆成兩支腳本：產出可以隨時重跑檢查，送出只在確認過後才執行。',
+    },
+    define: [
+      { term: 'xlsx', en: 'Office Open XML Workbook', def: 'Excel 的檔案格式，程式不用打開 Excel 也能寫出來。', example: 'ImportExcel、openpyxl。' },
+      { term: '應用程式密碼', en: 'app password', def: '給舊式程式用的專用密碼，可以單獨撤銷。', example: 'Gmail 開了兩步驟驗證後才能產生。' },
+    ],
+    examples: {
+      blocks: [
+        { type: 'heading', id: 'xlsx', text: '產生 Excel：兩種做法' },
+        'Windows 上最順手的是 PowerShell 的 ImportExcel 模組，它不需要電腦裝 Excel；要跨平台就用 Python 的 openpyxl。兩者都是第三方套件，第一次要安裝。',
+        { type: 'code', lang: 'powershell', title: 'make-report.ps1（ImportExcel）', code: String.raw`# 第一次：Install-Module ImportExcel -Scope CurrentUser
+Import-Module ImportExcel
+
+$rows = Import-Csv -LiteralPath '.\sales.csv' -Encoding UTF8 |
+  Select-Object date, dept, @{ Name = 'amount'; Expression = { [decimal]$_.amount } }
+
+$excelArgs = @{
+  Path          = '.\report.xlsx'
+  WorksheetName = '明細'
+  TableName     = 'Sales'
+  AutoSize      = $true
+  FreezeTopRow  = $true
+  ClearSheet    = $true          # 重跑時先清掉舊內容
+}
+$rows | Export-Excel @excelArgs` },
+        { type: 'code', lang: 'python', title: 'make_report.py（openpyxl）', code: `# 第一次：python3 -m pip install openpyxl
+import csv
+from collections import defaultdict
+from decimal import Decimal
+from openpyxl import Workbook
+from openpyxl.styles import Font
+
+totals = defaultdict(Decimal)
+with open('sales.csv', encoding='utf-8-sig', newline='') as f:
+    for row in csv.DictReader(f):
+        totals[row['dept']] += Decimal(row['amount'])
+
+wb = Workbook()
+ws = wb.active
+ws.title = '部門加總'
+ws.append(['部門', '金額'])
+for cell in ws[1]:
+    cell.font = Font(bold=True)
+for dept, amount in sorted(totals.items()):
+    ws.append([dept, float(amount)])
+ws.append(['合計', f'=SUM(B2:B{ws.max_row})'])   # 寫進去的是公式，Excel 打開時才計算
+ws.column_dimensions['A'].width = 16
+wb.save('report.xlsx')
+print(f'已寫入 {len(totals)} 個部門')` },
+        { type: 'heading', id: 'pdf', text: '產生 PDF：讓瀏覽器幫你列印' },
+        '最省事的 PDF 做法，是先產生一個 HTML 報表（表格、圖表都能用網頁技術畫），再請 Chrome 在背景「列印成 PDF」。Chrome 的無頭模式（[[無頭瀏覽器]]，4-3）就是不開視窗的 Chrome。',
+        { type: 'code', lang: 'powershell', title: 'Windows', code: String.raw`$chrome = 'C:\Program Files\Google\Chrome\Application\chrome.exe'
+$html = (Resolve-Path '.\report.html').Path
+& $chrome --headless --no-pdf-header-footer "--print-to-pdf=$PWD\report.pdf" $html` },
+        { type: 'code', lang: 'zsh', title: 'macOS', code: `chrome="/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
+"$chrome" --headless --no-pdf-header-footer --print-to-pdf="$PWD/report.pdf" "file://$PWD/report.html"` },
+        'HTML 裡用 CSS 的 `@media print` 和 `@page { size: A4; margin: 15mm; }` 控制紙張與邊界；表格加上 `thead { display: table-header-group; }`，跨頁時每頁都會重複表頭。',
+        { type: 'heading', id: 'roi', text: '值不值得：報表自動化的時間帳' },
+        '報表是最常見、也最容易算清楚[[時間帳]]的自動化。拉動下面的數字，看要多久才回本（[[維護成本]]見 0-2）。',
+        { type: 'widget', name: 'knobs', props: { title: '自動報表多久回本（實際計算）', sliders: [
+          { id: 'manual', label: '手動做一次報表', min: 5, max: 180, step: 5, value: 30, unit: '分鐘' },
+          { id: 'freq', label: '每個月做幾次', min: 1, max: 30, step: 1, value: 4, unit: '次' },
+          { id: 'build', label: '寫自動化要花', min: 1, max: 40, step: 1, value: 6, unit: '小時' },
+          { id: 'maint', label: '每個月維護與檢查', min: 0, max: 120, step: 5, value: 20, unit: '分鐘' },
+        ], compute: (v) => {
+          const saved = v.manual * v.freq - v.maint;
+          const months = saved > 0 ? (v.build * 60) / saved : Infinity;
+          const yearNet = saved * 12 - v.build * 60;
+          return { rows: [
+            { label: '每月淨省下', value: `${saved} 分鐘`, ratio: Math.max(0, Math.min(1, saved / 600)) },
+            { label: '回本需要', value: Number.isFinite(months) ? `${months.toFixed(1)} 個月` : '永遠不會回本', ratio: Number.isFinite(months) ? Math.min(1, months / 24) : 1 },
+            { label: '第一年淨省', value: `${(yearNet / 60).toFixed(1)} 小時`, ratio: Math.max(0, Math.min(1, yearNet / 6000)) },
+          ], note: '預設：每次 30 分鐘、每月 4 次，扣掉每月 20 分鐘維護，每月淨省 100 分鐘；6 小時的開發約 3.6 個月回本，第一年淨省 14 小時。把「維護」拉高到 120 分鐘，就會變成永遠不會回本。' };
+        } } },
+        { type: 'heading', id: 'send', text: '送出：寄信的安全寫法' },
+        'PowerShell 內建的 `Send-MailMessage` 已被官方標為過時，原因是它不保證和郵件伺服器之間的連線是安全的；官方也沒有提供內建的替代品。跨平台最直接的是 Python 標準函式庫的 `smtplib`。帳號與密碼放在[[環境變數]]，不寫在程式裡（8-1）。',
+        { type: 'code', lang: 'python', title: 'send_report.py', code: `import os
+import smtplib
+import sys
+from email.message import EmailMessage
+
+msg = EmailMessage()
+msg['Subject'] = '每週銷售報表'
+msg['From'] = os.environ['REPORT_SMTP_USER']
+msg['To'] = os.environ['REPORT_TO']                 # 多位收件人用逗號分隔
+msg.set_content('附件是本週的銷售報表。這封信由排程自動寄出。')
+with open('report.pdf', 'rb') as f:
+    msg.add_attachment(f.read(), maintype='application', subtype='pdf', filename='report.pdf')
+
+if os.environ.get('DRY_RUN', '1') == '1':           # 預設只預覽，DRY_RUN=0 才真的寄
+    print(f"預覽：寄給 {msg['To']}，主旨「{msg['Subject']}」，附件 report.pdf")
+    sys.exit(0)
+
+host = os.environ.get('REPORT_SMTP_HOST', 'smtp.gmail.com')
+with smtplib.SMTP_SSL(host, 465) as smtp:
+    smtp.login(os.environ['REPORT_SMTP_USER'], os.environ['REPORT_SMTP_PASSWORD'])
+    smtp.send_message(msg)
+print('已寄出')` },
+        { type: 'svg', svg: `<svg viewBox="0 0 560 240" role="img" aria-label="兩種送出方式比較：寄附件，每個人收到一份副本，版本散落，寄錯收不回；放共用資料夾再寄連結，只有一份檔案，權限可以收回，信件很小">
+          <rect x="10" y="10" width="260" height="220" style="fill:var(--m4)" class="stroke-ink" stroke-width="3"/>
+          <text x="140" y="48" text-anchor="middle" font-size="20" font-weight="900" class="on-color">寄附件</text>
+          <text x="140" y="96" text-anchor="middle" font-size="18" class="on-color">每人一份副本</text>
+          <text x="140" y="132" text-anchor="middle" font-size="18" class="on-color">版本散落各信箱</text>
+          <text x="140" y="168" text-anchor="middle" font-size="18" class="on-color">寄錯收不回</text>
+          <rect x="290" y="10" width="260" height="220" style="fill:var(--m3)" class="stroke-ink" stroke-width="3"/>
+          <text x="420" y="48" text-anchor="middle" font-size="20" font-weight="900" class="on-color">放資料夾＋寄連結</text>
+          <text x="420" y="96" text-anchor="middle" font-size="18" class="on-color">只有一份檔案</text>
+          <text x="420" y="132" text-anchor="middle" font-size="18" class="on-color">權限可以收回</text>
+          <text x="420" y="168" text-anchor="middle" font-size="18" class="on-color">信件很小</text>
+        </svg>`, caption: '對內的定期報表，放共用資料夾再通知通常比較好；對外、需要留存的正式文件，才用附件。' },
+        { type: 'heading', id: 'deep-report', text: '深入：公式、登入方式與「寄出」的不可逆' },
+        'openpyxl 寫進去的公式只是文字，它不會計算；Excel 打開時才算出結果。如果之後又用 openpyxl 以 `data_only=True` 讀回這個檔案，從來沒被 Excel 打開存檔過的公式格會讀到空值。需要在程式裡用到計算結果，就在 Python 裡先算好再寫入數字，公式只給人看。',
+        '登入方式是另一個取捨。Gmail 的應用程式密碼要先開兩步驟驗證，而且 Google 自己說明不建議使用、多數情況不需要；公司信箱多半走 Microsoft 365，PowerShell 官方文件建議 Exchange Online 改用 Microsoft Graph PowerShell SDK 的 `Send-MgUserMail`。個人小工具用應用程式密碼可以接受，但要放在環境變數或系統的鑰匙圈裡，並在不用時撤銷。',
+        '最後，寄信是自動化流程裡少數「不可逆」的動作。本課的 `send_report.py` 預設只預覽，就是把不可逆的那一步和其他步驟分開；排程時先連續幾天只預覽、把預覽結果寄給自己，確認收件人和數字都對，才把 `DRY_RUN` 改成 0（6-3 的人工確認點也是同一個想法）。',
+      ],
+    },
+    mistakes: [
+      { wrong: '把 SMTP 密碼直接寫在 `send_report.py` 裡，再把腳本推到 GitHub。', why: '密碼跟著程式碼散出去，任何看得到 repo 的人都能用你的信箱寄信。', right: '密碼放環境變數或系統鑰匙圈；推上去之前搜尋一次有沒有密碼字樣（8-1）。' },
+      { wrong: '新寫的寄信腳本第一次就直接寄給全部門。', why: '收件人、附件、數字任何一個錯了，信都收不回來。', right: '預設 `DRY_RUN=1` 只預覽；第一週只寄給自己。' },
+      { wrong: '用 openpyxl 寫入公式後，又用程式讀回同一格的值來做判斷。', why: 'openpyxl 不計算公式，讀回來是公式文字或空值。', right: '在程式裡先算好數字；公式只寫給人在 Excel 裡看。' },
+    ],
+    keypoints: [
+      'Excel 用 ImportExcel 或 openpyxl 直接產生，PDF 用 Chrome 無頭模式列印 HTML。',
+      '`Send-MailMessage` 已過時；寄信用 `smtplib` 或服務的 API，密碼放環境變數。',
+      '產出和送出分成兩步：產出隨時可重跑，送出預設只預覽。',
+    ],
+    sources: ['m3-importexcel', 'm3-openpyxl', 'm3-chrome-headless', 'm3-send-mailmessage', 'm3-google-app-pw'],
+  },
+});
+</script>

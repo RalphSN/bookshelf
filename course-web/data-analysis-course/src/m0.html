@@ -1,0 +1,495 @@
+<script>
+/* ==========================================================================
+   模組 0：起點：分析在做什麼
+   ========================================================================== */
+defineTerms({
+  '資料分析': { en: 'data analysis', def: '為了回答一個具體問題，取得資料、清理、計算，再把結果說清楚的整個過程。重點在問題，不在工具。', example: '「哪家門市 5–10 月營業額最高？」→ 讀銷售表 → 依門市加總 → 畫一張長條圖。', lesson: '0-1' },
+  '探索式資料分析': { en: 'exploratory data analysis, EDA', def: '還沒有明確假設時，先用摘要數字與圖表了解資料長什麼樣子：有幾列、欄位型別、缺值、範圍、異常值。目的是發現問題與想法，不是證明結論。', example: '`df.info()`、`df.describe()`、畫直方圖。', lesson: '0-3' },
+  'Jupyter': { en: 'Jupyter Notebook', def: '把程式碼、執行結果、圖表與文字放在同一份文件（.ipynb）的工具。程式碼分成一格一格，可以單獨執行、立刻看結果。', example: 'VS Code 開 `analysis.ipynb`，按 Shift＋Enter 執行一格。', lesson: '0-2' },
+  'uv': { en: 'uv', def: 'Astral 公司用 Rust 寫的 Python 專案管理工具：安裝 Python、建立虛擬環境、安裝與鎖定套件版本，一個工具搞定。', example: '`uv init`、`uv add pandas`、`uv run python main.py`。', lesson: '0-2' },
+  '虛擬環境': { en: 'virtual environment', def: '專案專用的一份 Python 與套件，放在專案資料夾的 `.venv`。不同專案可以裝不同版本的套件，互不干擾。', example: 'A 專案用 pandas 3.1，B 專案停在 2.2，各自的 `.venv` 各裝各的。', lesson: '0-2' },
+});
+
+defineSources({
+  'm0-nist-eda': { title: 'NIST/SEMATECH e-Handbook：What is EDA?', url: 'https://www.itl.nist.gov/div898/handbook/eda/section1/eda11.htm' },
+  'm0-gelman-forking': { title: 'Gelman & Loken：The garden of forking paths（2013）', url: 'http://www.stat.columbia.edu/~gelman/research/unpublished/p_hacking.pdf' },
+  'm0-taipower-2026': { title: '聯合新聞網：夏月電價今實施（2026-06-01，費率與去年相同）', url: 'https://udn.com/news/story/7238/9538957' },
+  'm0-uv-install': { title: 'uv 文件：Installation', url: 'https://docs.astral.sh/uv/getting-started/installation/' },
+  'm0-uv-init': { title: 'uv 文件：Creating projects（v0.12 起預設定義 build system）', url: 'https://docs.astral.sh/uv/concepts/projects/init/' },
+  'm0-uv-layout': { title: 'uv 文件：Project structure and files（.venv、uv.lock）', url: 'https://docs.astral.sh/uv/concepts/projects/layout/' },
+  'm0-uv-jupyter': { title: 'uv 文件：Using uv with Jupyter', url: 'https://docs.astral.sh/uv/guides/integration/jupyter/' },
+  'm0-uv-pypi': { title: 'PyPI：uv（版本紀錄）', url: 'https://pypi.org/project/uv/' },
+  'm0-vscode-jupyter': { title: 'VS Code 文件：Jupyter Notebooks in VS Code', url: 'https://code.visualstudio.com/docs/datascience/jupyter-notebooks' },
+  'm0-python-dl': { title: 'python.org：Downloads（各版本狀態）', url: 'https://www.python.org/downloads/' },
+  'm0-pandas-whatsnew': { title: 'pandas 文件：Release notes', url: 'https://pandas.pydata.org/docs/whatsnew/index.html' },
+  'm0-jupyterlab-pypi': { title: 'PyPI：jupyterlab', url: 'https://pypi.org/project/jupyterlab/' },
+  'm0-pandas-describe': { title: 'pandas 文件：DataFrame.describe', url: 'https://pandas.pydata.org/docs/reference/api/pandas.DataFrame.describe.html' },
+  'm0-pandas-info': { title: 'pandas 文件：DataFrame.info', url: 'https://pandas.pydata.org/docs/reference/api/pandas.DataFrame.info.html' },
+});
+
+/* 圖用的小工具：方框、箭頭 */
+function m0Box(x, y, w, h, color, title, sub) {
+  const look = color ? `style="fill:var(--${color})" class="stroke-ink"` : 'class="fill-surface stroke-ink"';
+  const ink = color ? ' class="on-color"' : '';
+  const ty = sub ? y + h / 2 - 4 : y + h / 2 + 7;
+  return `<rect x="${x}" y="${y}" width="${w}" height="${h}" ${look} stroke-width="3"/>`
+    + `<text x="${x + w / 2}" y="${ty}" text-anchor="middle" font-size="19" font-weight="900"${ink}>${title}</text>`
+    + (sub ? `<text x="${x + w / 2}" y="${y + h / 2 + 20}" text-anchor="middle" font-size="18"${ink}>${sub}</text>` : '');
+}
+function m0Marker(id) {
+  return `<defs><marker id="${id}" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" class="fill-ink"/></marker></defs>`;
+}
+function m0Line(d, id) { return `<path d="${d}" class="stroke-ink" stroke-width="3" fill="none" marker-end="url(#${id})"/>`; }
+
+/* 0-1 範例資料：兩個月一期的電費帳單 */
+const M0_BILL_CSV = `period,kwh,fee
+2025-01/02,420,"1,105"
+2025-03/04,390,"1,019"
+2025-05/06,610,"1,987"
+2025-07/08,880,"3,412"
+2025-09/10,640,"2,108"
+2025-11/12,410,"1,078"
+2026-01/02,430,"1,132"
+2026-03/04,400,"1,046"
+2026-05/06,650,"2,168"
+2026-07/08,930,"3,705"
+2026-09/10,700,"2,372"
+`;
+
+const M0_BILL_PY = `# 1 問題：今年夏天（5–10 月）的電費比去年多多少？是用電變多，還是每度變貴？
+import pandas as pd
+
+# 2 取得：從電費帳單抄下來的 CSV
+df = pd.read_csv('bill.csv', thousands=',')   # 3 清理：金額有千分位逗號
+
+# 4 分析：拆出年份，標出夏季帳單（5/6、7/8、9/10 月）
+df['year'] = df['period'].str[:4]
+df['summer'] = df['period'].str[5:7].isin(['05', '07', '09'])
+summer = df[df['summer']].groupby('year')[['kwh', 'fee']].sum()
+summer['per_kwh'] = (summer['fee'] / summer['kwh']).round(2)
+print(summer)
+
+# 5 溝通：寫成一句話
+fee_up = summer.loc['2026', 'fee'] / summer.loc['2025', 'fee'] - 1
+kwh_up = summer.loc['2026', 'kwh'] / summer.loc['2025', 'kwh'] - 1
+print(f'夏季電費多了 {fee_up:.1%}，用電量多了 {kwh_up:.1%}')`;
+
+/* 0-3 範例資料：四家門市 2026 年 5–10 月營業額（萬元）與來客數 */
+const M0_SALES_CSV = `month,store,amount,customers
+2026-05,Taipei,182,4237
+2026-05,Taichung,121,3354
+2026-05,Kaohsiung,98,3129
+2026-05,Tainan,76,2506
+2026-06,Taipei,175,4284
+2026-06,Taichung,118,3403
+2026-06,Kaohsiung,101,3131
+2026-06,Tainan,80,2774
+2026-07,Taipei,190,4514
+2026-07,Taichung,127,3556
+2026-07,Kaohsiung,104,3160
+2026-07,Tainan,79,
+2026-08,Taipei,201,4969
+2026-08,Taichung,133,3650
+2026-08,Kaohsiung,112,3368
+2026-08,Tainan,85,2977
+2026-09,Taipei,236,5664
+2026-09,Taichung,150,4074
+2026-09,Kaohsiung,1260,3984
+2026-09,Tainan,96,3264
+2026-10,Taipei,268,6303
+2026-10,Taichung,171,4884
+2026-10,Kaohsiung,140,4297
+2026-10,Tainan,110,3665
+`;
+
+/* 0-3 長條圖：高雄店每月營業額（萬元），9 月多打一個 0 */
+const M0_KAOHSIUNG = [['5 月', 98], ['6 月', 101], ['7 月', 104], ['8 月', 112], ['9 月', 1260], ['10 月', 140]];
+function m0KaohsiungSvg() {
+  const base = 240;
+  const scale = 200 / 1300;
+  const bars = M0_KAOHSIUNG.map(([label, v], i) => {
+    const x = 84 + i * 76;
+    const h = Math.round(v * scale * 10) / 10;
+    const top = Math.round((base - h) * 10) / 10;
+    const isOdd = v > 1000;
+    return `<rect x="${x}" y="${top}" width="50" height="${h}" style="fill:var(--${isOdd ? 'm7' : 'm2'})" class="stroke-ink" stroke-width="2"/>`
+      + `<text x="${x + 25}" y="${Math.round(top - 8)}" text-anchor="middle" font-size="18" font-weight="${isOdd ? 900 : 400}">${v}</text>`
+      + `<text x="${x + 25}" y="268" text-anchor="middle" font-size="18">${label}</text>`;
+  }).join('');
+  return `<svg viewBox="0 0 560 290" role="img" aria-label="高雄店 2026 年 5 到 10 月營業額長條圖：5 月 98、6 月 101、7 月 104、8 月 112、9 月 1260、10 月 140 萬元。9 月的長條比其他月份高出約 10 倍，其他月份被壓成矮矮的一排">
+    <path d="M70 30 V240 H550" class="stroke-ink" stroke-width="3" fill="none" data-free-ends="座標軸"/>
+    ${bars}
+    <text x="376" y="100" text-anchor="end" font-size="18">比其他月大約 10 倍</text>
+  </svg>`;
+}
+
+defineLessons({
+  '0-1': {
+    goals: [
+      '說出資料分析的五個步驟，以及為什麼常常要回頭',
+      '把模糊的問題改寫成可以用資料回答的問題',
+      '從問題反推需要哪些欄位，再決定要不要動手',
+    ],
+    analogy: {
+      text: ['[[資料分析]]像看醫生。醫生不會一進門就開藥：先問哪裡不舒服（問題），再量血壓、抽血（取得資料），排除弄錯的檢驗單（清理），對照數值判讀（分析），最後用你聽得懂的話說明（溝通）。', '病人說「我不舒服」時，醫生會追問「哪裡痛、痛多久」。分析也一樣，第一步是把問題問清楚。'],
+      limit: ['醫生有標準的檢驗流程；分析常常要自己決定看哪些數字。而且資料不會主動說「我被抄錯了」，清理要靠你去懷疑。'],
+    },
+    model: {
+      svg: `<svg viewBox="0 0 560 210" role="img" aria-label="資料分析的五個步驟由左到右：問題、取得、清理、分析、溝通。清理時發現缺資料會回到取得；溝通完的答案常引出新問題，回到第一步">
+        ${m0Marker('m0a1')}
+        <text x="224" y="22" text-anchor="middle" font-size="18">缺資料就回頭</text>
+        <path d="M280 60 V32 H168 V56" class="stroke-ink" stroke-width="3" fill="none" marker-end="url(#m0a1)"/>
+        ${m0Box(10, 60, 92, 70, 'm1', '問題', '問什麼')}
+        ${m0Box(122, 60, 92, 70, 'm2', '取得', '找資料')}
+        ${m0Box(234, 60, 92, 70, 'm3', '清理', '修錯')}
+        ${m0Box(346, 60, 92, 70, 'm4', '分析', '計算')}
+        ${m0Box(458, 60, 92, 70, 'm5', '溝通', '說清楚')}
+        ${m0Line('M102 95 H120', 'm0a1')}${m0Line('M214 95 H232', 'm0a1')}${m0Line('M326 95 H344', 'm0a1')}${m0Line('M438 95 H456', 'm0a1')}
+        <path d="M504 130 V165 H56 V134" class="stroke-ink" stroke-width="3" fill="none" marker-end="url(#m0a1)"/>
+        <text x="280" y="195" text-anchor="middle" font-size="18">答案引出新問題</text>
+      </svg>`,
+      caption: '五個步驟是一個循環，不是一條直線。這本書的模組 1–7 依序對應取得、清理、分析與溝通。',
+    },
+    define: [
+      { term: '資料分析', en: 'data analysis', def: '為了回答具體問題，取得、清理、計算資料，再把結果說清楚的過程。', example: '問題 → CSV → 加總 → 長條圖 → 一句結論。' },
+    ],
+    examples: {
+      blocks: [
+        { type: 'heading', id: 'question', text: '第一步：把問題問到可以回答' },
+        '「我們生意好不好？」沒辦法用資料回答，因為「好」沒有定義。改寫成「2026 年 5–10 月，四家門市哪一家營業額最高？」就可以：對象、期間、指標、比較基準都講清楚了。',
+        { type: 'svg', svg: `<svg viewBox="0 0 560 340" role="img" aria-label="把問題拆成四個部分：誰（四家門市）、何時（5 到 10 月）、量什麼（營業額）、跟誰比（彼此比較）。四個部分合起來決定需要的欄位：store、month、amount">
+          ${m0Marker('m0a2')}
+          ${m0Box(30, 10, 500, 70, 'm1', '哪家門市 5–10 月的營業額最高？', '')}
+          ${m0Box(10, 130, 126, 80, '', '誰', '四家門市')}
+          ${m0Box(148, 130, 126, 80, '', '何時', '5–10 月')}
+          ${m0Box(286, 130, 126, 80, '', '量什麼', '營業額')}
+          ${m0Box(424, 130, 126, 80, '', '跟誰比', '彼此比較')}
+          ${m0Line('M73 80 V128', 'm0a2')}${m0Line('M211 80 V128', 'm0a2')}${m0Line('M349 80 V128', 'm0a2')}${m0Line('M487 80 V128', 'm0a2')}
+          ${m0Box(30, 260, 500, 70, 'm3', '需要的欄位', 'store、month、amount')}
+          ${m0Line('M73 210 V258', 'm0a2')}${m0Line('M211 210 V258', 'm0a2')}${m0Line('M349 210 V258', 'm0a2')}${m0Line('M487 210 V258', 'm0a2')}
+        </svg>`, caption: '問題拆完，需要的欄位就出來了。手上的資料沒有這些欄位，先回頭找資料，不要硬算。' },
+        { type: 'table', head: ['模糊的問題', '可以回答的問題', '需要的欄位'], rows: [
+          ['生意好不好？', '5–10 月哪家門市營業額最高？', '門市、月份、營業額'],
+          ['捷運很擠嗎？', '平日早上 8 點，哪 5 站進站人次最多？', '車站、日期、時段、進站人次'],
+          ['電費變貴了？', '今年夏季帳單比去年多幾 %，用電量多幾 %？', '帳單期間、度數、金額'],
+          ['新功能有用嗎？', '上線後 4 週，用過的人回訪率比沒用過的人高幾個百分點？', '使用者、日期、是否使用、是否回訪'],
+        ], caption: '職場、生活、產品各有例子：可以回答的問題都有對象、期間、指標與比較基準。' },
+        { type: 'heading', id: 'worked', text: '完整範例：五個步驟跑一次' },
+        '情境：家裡的電費帳單兩個月一期，你想知道「今年夏天電費比去年貴多少，是用電變多還是每度變貴」。下面的程式用註解標出五個步驟；按「執行」就會在瀏覽器裡跑。',
+        { type: 'widget', name: 'pyrun', props: {
+          title: '電費帳單：五個步驟',
+          packages: ['pandas'],
+          files: { 'bill.csv': M0_BILL_CSV },
+          code: M0_BILL_PY,
+          note: '輸出：2025 年夏季 2130 度、7507 元，每度 3.52 元；2026 年 2280 度、8245 元，每度 3.62 元；「夏季電費多了 9.8%，用電量多了 7.0%」。',
+        } },
+        '這裡的語法先看懂大意就好：`read_csv` 讀表格，`groupby` 分組加總，1-1 到 3-1 會一個一個教。現在要看的是結構：每一行程式都對應到某一個步驟。',
+        '結果是電費漲得比用電量快，每度從 3.52 元變 3.62 元。直覺會說「電價漲了」，但 2026 年夏月電價和 2025 年相同（凍漲）。真正的原因是住宅電價採累進費率：用得越多，多出來的度數落在越貴的級距，平均每度就變貴。',
+        { type: 'callout', variant: 'tip', title: '分析的價值在最後那句話', body: ['同樣兩個數字，「電費多 9.8%」只是描述；「多用 7% 的電，帳單多 9.8%，因為多的度數落在高級距」才能幫人做決定，例如夏天把冷氣溫度調高一度。'] },
+        '結論可以照固定的四段寫：數字（多了 9.8%）、比較基準（和去年同期比）、原因（用電多 7%，多出來的度數落在高級距）、限制（只有兩年資料，沒算天氣差異）。少了比較基準，數字沒有意義；少了限制，讀者會把它當成確定的事。',
+        { type: 'heading', id: 'map', text: '這本書怎麼對應五個步驟' },
+        { type: 'table', head: ['步驟', '要做的事', '在哪一課'], rows: [
+          ['問題', '定義對象、期間、指標、比較基準', '0-1（本課）'],
+          ['取得', '讀 CSV、Excel、資料庫', '1-3'],
+          ['清理', '缺值、型別、文字、日期、重複、異常值', '2-1～2-3'],
+          ['分析', '選取篩選、分組彙總、合併、統計思考', '1-2、3-1～4-3、6-1～6-2'],
+          ['溝通', '選對圖表、設計、自動產出報告', '5-1～5-3、7-1～7-2'],
+        ] },
+        { type: 'table', head: ['步驟', '這一步的產出', '最常見的陷阱'], rows: [
+          ['問題', '一句可以回答的問題＋要的欄位', '問題太大（「分析一下業績」），做完不知道算不算完成'],
+          ['取得', '一份來源清楚的原始檔，存好不改', '不知道資料是誰、為了什麼記錄的：POS 記結帳、不記退貨，就會高估營業額'],
+          ['清理', '一段可以重跑的清理程式', '在 Excel 裡手改，下次拿到新資料又要重來'],
+          ['分析', '回答問題的數字，附計算方式', '只算平均，不看分布；把相關當成因果'],
+          ['溝通', '一句結論＋一張圖＋限制', '貼一張圖就結束，沒寫「所以呢」'],
+        ], caption: '每一步都要留下產出，下一步才接得起來；回頭時也知道要從哪一份重做。' },
+        '取得這一步特別容易被跳過。拿到一張表時先問三件事：資料從哪個系統出來、每一列代表什麼（一筆交易？一天？一家店？）、什麼情況不會被記錄。電費帳單的例子裡，一列是「兩個月一期」，不是一個月；沒注意到這點，就會把夏季算錯月份。',
+        '動手前可以用這張清單檢查自己的問題。勾選會存在這個瀏覽器裡，下次打開還在。',
+        { type: 'widget', name: 'checklist', props: { key: 'm0-question', items: [
+          '問題裡有**對象**（哪些門市、哪些人、哪些車站）',
+          '問題裡有**期間**（哪幾個月、上線前後幾週）',
+          '問題裡有**指標**和單位（營業額萬元、人次、回訪率 %）',
+          '問題裡有**比較基準**（彼此比、跟去年比、跟沒用過的人比）',
+          '寫得出「答案會讓誰做什麼決定」',
+          '列得出需要的欄位，而且知道去哪裡拿',
+        ] } },
+        { type: 'heading', id: 'deep', text: '深入：先有問題，還是先看資料？' },
+        '兩種都對，但要分清楚自己在做哪一種。統計學家 John Tukey 把「先看資料、讓資料提示可能的模式」稱為[[探索式資料分析]]，和「先有假設、再用資料檢驗」的驗證式分析相對（NIST 統計手冊的說法）。探索用來找想法，驗證用來下結論。',
+        '問題出在把探索當成驗證。看了很多種切法之後，挑出最驚人的那一個當結論，就算資料只是隨機波動，也很容易「找到」差異。Gelman 與 Loken 把這叫做分叉小徑的花園（garden of forking paths）：每一個看似合理的選擇（排除哪些月份、怎麼分組）都在偷偷增加碰巧成立的機會。',
+        { type: 'table', head: ['做法', '適合', '代價'], rows: [
+          ['先寫問題再看資料', '要做決定、要對外報告', '可能錯過沒想到的現象'],
+          ['先探索再提問', '剛拿到陌生資料、找方向', '容易把巧合當發現；結論要用新資料再確認'],
+          ['兩段式：探索 → 寫下問題 → 用另一段時間的資料驗證', '多數實務情況', '要多花一次取資料的時間'],
+        ] },
+        '比較基準也要公平。拿今年夏天比今年春天，差異大多來自季節；拿四家店的總額比，大店天生比較多。常用的公平比法有三種：同期比（今年 9 月比去年 9 月）、同店比（只比兩期都有營業的店）、比率比（客單價、每坪營業額）。選哪一種，回到問題本身：你想排除的是什麼差異？',
+        '實務上最省力的防護是動手前寫一段分析計畫：問題、要用的欄位、怎麼算、什麼結果會讓你改變決定。寫在筆記本第一格就好，不用正式文件。分析完回頭對照，如果結論來自計畫外的切法，就在報告裡標成「探索發現，待驗證」，讀者就知道該信幾分。',
+      ],
+    },
+    mistakes: [
+      { wrong: '拿到資料就開始畫圖，畫到有趣的再說。', why: '沒有問題就沒有判斷標準，畫了二十張圖還是不知道該看哪一張。', right: '先寫下一句可以回答的問題，再決定要算什麼、畫什麼。' },
+      { wrong: '問題沒有比較基準，例如「營業額是 1252 萬」。', why: '單一數字無法判斷好壞：1252 萬是多還是少？', right: '加上比較：跟其他門市比、跟去年同期比、跟目標比。' },
+      { wrong: '看到數字變化就直接解釋原因，例如「每度變貴，所以電價漲了」。', why: '同一個數字可能有好幾種原因；電價凍漲時，每度變貴來自累進級距。', right: '先列出所有可能的原因，再找資料排除，結論只寫被資料支持的那個。' },
+    ],
+    practice: [
+      { level: '深入思考', type: 'reveal', q: ['主管問：「上個月推的會員折扣活動有沒有效？」請把它改寫成可以用資料回答的問題，並說明需要哪些欄位、要跟什麼比，以及哪一個比較方式可能會騙人。'], answer: ['先定義「有效」：例如活動期間 4 週，參加活動的會員平均消費金額是否比活動前 4 週高。對象是會員、期間是前後各 4 週、指標是每人消費金額、比較基準是活動前。', '需要的欄位：會員編號、交易日期、金額、是否參加活動。', '會騙人的比較：只比「參加的人」和「沒參加的人」。會主動參加活動的，本來就是比較常來的熟客，差異可能來自人不同，不是活動造成的。比較好的做法是同一群人前後比，或拿去年同期當對照；4-2 會再談這種混淆。'] },
+    ],
+    keypoints: [
+      '分析的五個步驟：問題、取得、清理、分析、溝通，常常要回頭。',
+      '可以回答的問題有對象、期間、指標、比較基準；拆完就知道要哪些欄位。',
+      '探索用來找想法，驗證用來下結論；不要把看了很多切法後最驚人的那個當結論。',
+    ],
+    sources: ['m0-nist-eda', 'm0-gelman-forking', 'm0-taipower-2026'],
+  },
+
+  '0-2': {
+    goals: [
+      '在 Windows 與 macOS 安裝 uv，建立一個資料分析專案',
+      '說出 pyproject.toml、uv.lock、.venv 各自的用途',
+      '在 VS Code 或 JupyterLab 打開筆記本，選對核心',
+    ],
+    analogy: {
+      text: ['[[uv]] 像幫每道菜準備專屬廚房的管家。你說「這個專案要 pandas 和 matplotlib」，它就在專案資料夾裡備好一間廚房（[[虛擬環境]]），照清單把食材買齊，還把每樣食材的批號記下來。', '[[Jupyter]] 筆記本是廚房裡的試味台：一次做一小步、立刻嚐味道，不滿意就只重做那一步。'],
+      limit: ['真的廚房搬家很麻煩；虛擬環境刪掉再建只要幾秒，所以 `.venv` 不用備份、也不放進 git。要保存的是清單（pyproject.toml）和批號（uv.lock）。'],
+    },
+    model: {
+      svg: `<svg viewBox="0 0 560 360" role="img" aria-label="資料分析專案的結構：專案資料夾裡有 pyproject.toml 記錄要裝的套件、uv.lock 記錄確切版本、.venv 放 Python 與套件、analysis.ipynb 是筆記本。uv 負責建立 .venv；VS Code 或 Jupyter 開啟筆記本，並用 .venv 裡的 Python 當核心">
+        ${m0Marker('m0a3')}
+        <rect x="10" y="10" width="540" height="250" class="fill-surface stroke-ink" stroke-width="3"/>
+        <text x="26" y="40" font-size="19" font-weight="900">sales-analysis/（專案資料夾）</text>
+        ${m0Box(26, 60, 250, 80, 'm0', 'pyproject.toml', '要裝哪些套件')}
+        ${m0Box(290, 60, 244, 80, 'm0', 'uv.lock', '每個套件的確切版本')}
+        ${m0Box(26, 160, 250, 85, 'm2', '.venv/', 'Python＋pandas…')}
+        ${m0Box(290, 160, 244, 85, 'm5', 'analysis.ipynb', '筆記本')}
+        ${m0Line('M290 202 H280', 'm0a3')}
+        ${m0Box(10, 290, 200, 60, 'm4', 'uv', '建立、安裝、鎖版本')}
+        ${m0Box(350, 290, 200, 60, 'm1', 'VS Code／Jupyter', '開啟筆記本')}
+        ${m0Line('M110 290 V249', 'm0a3')}${m0Line('M450 290 V249', 'm0a3')}
+      </svg>`,
+      caption: 'uv 依 pyproject.toml 建立 .venv 並寫下 uv.lock；筆記本用 .venv 裡的 Python 執行（中間那個箭頭）。',
+    },
+    define: [
+      { term: 'uv', en: 'uv', def: '安裝 Python、建立虛擬環境、安裝並鎖定套件版本的工具。', example: '`uv add pandas`。' },
+      { term: '虛擬環境', en: 'virtual environment', def: '專案專用的 Python 與套件，放在 `.venv`。', example: '刪掉 `.venv` 後 `uv sync` 會重建。' },
+      { term: 'Jupyter', en: 'Jupyter Notebook', def: '程式碼、結果、圖表與文字放在同一份 .ipynb 的工具。', example: 'Shift＋Enter 執行一格。' },
+    ],
+    examples: {
+      blocks: [
+        '為什麼不直接 `pip install pandas` 到電腦裡的 Python？因為一年後你會有好幾個分析專案，各自需要不同版本的套件；全部裝在同一個 Python，升級一個就可能弄壞另一個。每個專案一個 `.venv`，就不會互相影響。',
+        'uv 的語法與原理在《Python 完整入門》5-1 有完整說明，這課只做資料分析需要的部分。終端機的基本操作見《終端機指令》。',
+        { type: 'heading', id: 'install', text: '安裝 uv' },
+        { type: 'tabs', label: '作業系統', tabs: [
+          { label: 'Windows（PowerShell）', blocks: [
+            { type: 'code', lang: 'powershell', title: '擇一：官方安裝腳本，或 WinGet', code: 'powershell -ExecutionPolicy ByPass -c "irm https://astral.sh/uv/install.ps1 | iex"\n\n# 或\nwinget install --id=astral-sh.uv -e' },
+            '裝完關掉 PowerShell 再開一個新的，讓 PATH 生效，然後 `uv --version` 確認。電腦裡不需要先有 Python：uv 需要時會自己下載。',
+          ] },
+          { label: 'macOS（zsh）', blocks: [
+            { type: 'code', lang: 'zsh', title: '擇一：官方安裝腳本，或 Homebrew', code: 'curl -LsSf https://astral.sh/uv/install.sh | sh\n\n# 或\nbrew install uv' },
+            '裝完開一個新的終端機分頁，`uv --version` 確認。macOS 內建的 `python3` 不用動，uv 會另外管理自己的 Python。',
+          ] },
+        ] },
+        { type: 'callout', variant: 'tip', title: '先看再跑', body: ['「下載腳本直接執行」是官方提供的安裝方式。想先看內容，把網址貼到瀏覽器打開，讀完再執行；或改用 WinGet、Homebrew 這類套件管理器。'] },
+        { type: 'heading', id: 'project', text: '建立分析專案' },
+        '下面的終端機播放器一步一步示範。兩個系統的指令一樣，差別在路徑寫法；按「下一步」或「播放」。',
+        { type: 'tabs', label: '作業系統', tabs: [
+          { label: 'Windows（PowerShell）', blocks: [
+            { type: 'widget', name: 'term', props: { shell: 'pwsh', title: '建立 sales-analysis 專案', steps: [
+              { cmd: 'uv init --no-package sales-analysis', out: 'Initialized project `sales-analysis` at `C:\\Users\\you\\sales-analysis`', note: '`--no-package`：分析專案不需要打包成套件，會得到一個簡單的 `main.py`。' },
+              { cmd: 'cd sales-analysis', out: '', note: '進到專案資料夾。' },
+              { cmd: 'uv add pandas matplotlib', out: 'Using CPython 3.14.6\nCreating virtual environment at: .venv\nResolved 13 packages in 1.2s\nInstalled 12 packages in 3.4s\n + matplotlib==3.11.2\n + numpy==2.5.5\n + pandas==3.1.2\n …', cwd: 'C:\\Users\\you\\sales-analysis', note: '第一次 `uv add` 會建立 `.venv`，並把套件寫進 `pyproject.toml` 與 `uv.lock`。' },
+              { cmd: 'uv add --dev ipykernel', out: 'Installed 18 packages in 2.1s\n + ipykernel==7.4.0\n …', cwd: 'C:\\Users\\you\\sales-analysis', note: '`ipykernel` 讓 VS Code 能用這個 `.venv` 當筆記本的核心；`--dev` 表示只在開發時需要。' },
+              { cmd: 'uv run python -c "import pandas; print(pandas.__version__)"', out: '3.1.2', cwd: 'C:\\Users\\you\\sales-analysis', note: '`uv run` 會用專案的 `.venv` 執行，不用先「啟用」虛擬環境。' },
+            ] } },
+          ] },
+          { label: 'macOS（zsh）', blocks: [
+            { type: 'widget', name: 'term', props: { shell: 'zsh', title: '建立 sales-analysis 專案', steps: [
+              { cmd: 'uv init --no-package sales-analysis', out: 'Initialized project `sales-analysis` at `/Users/you/sales-analysis`', note: '`--no-package`：分析專案不需要打包成套件，會得到一個簡單的 `main.py`。' },
+              { cmd: 'cd sales-analysis', out: '', note: '進到專案資料夾。' },
+              { cmd: 'uv add pandas matplotlib', out: 'Using CPython 3.14.6\nCreating virtual environment at: .venv\nResolved 13 packages in 1.1s\nInstalled 12 packages in 2.9s\n + matplotlib==3.11.2\n + numpy==2.5.5\n + pandas==3.1.2\n …', cwd: '~/sales-analysis', note: '第一次 `uv add` 會建立 `.venv`，並把套件寫進 `pyproject.toml` 與 `uv.lock`。' },
+              { cmd: 'uv add --dev ipykernel', out: 'Installed 18 packages in 1.8s\n + ipykernel==7.4.0\n …', cwd: '~/sales-analysis', note: '`ipykernel` 讓 VS Code 能用這個 `.venv` 當筆記本的核心；`--dev` 表示只在開發時需要。' },
+              { cmd: 'uv run python -c "import pandas; print(pandas.__version__)"', out: '3.1.2', cwd: '~/sales-analysis', note: '`uv run` 會用專案的 `.venv` 執行，不用先「啟用」虛擬環境。' },
+            ] } },
+          ] },
+        ] },
+        '做完之後，`pyproject.toml` 的 `dependencies` 會多出 `pandas>=3.1.2` 和 `matplotlib>=3.11.2`。別台電腦拿到這個資料夾（不含 `.venv`），在裡面跑 `uv sync` 就會裝出一模一樣的版本。',
+        { type: 'heading', id: 'notebook', text: '打開筆記本：VS Code 或 JupyterLab' },
+        { type: 'svg', svg: `<svg viewBox="0 0 560 300" role="img" aria-label="筆記本與核心的關係：左邊的筆記本只是畫面，有三格程式碼；按執行時把程式碼送到右邊的核心，也就是 .venv 裡的 Python。變數 df、total 存在核心的記憶體裡，結果再傳回筆記本顯示。重開核心，記憶體就清空">
+          ${m0Marker('m0a4')}
+          <rect x="10" y="20" width="250" height="260" class="fill-surface stroke-ink" stroke-width="3"/>
+          <text x="135" y="52" text-anchor="middle" font-size="19" font-weight="900">筆記本（畫面）</text>
+          ${m0Box(26, 72, 218, 50, '', '[1] 讀 CSV', '')}
+          ${m0Box(26, 140, 218, 50, '', '[2] 清理', '')}
+          ${m0Box(26, 208, 218, 50, '', '[3] 畫圖', '')}
+          <rect x="330" y="20" width="220" height="260" style="fill:var(--m2)" class="stroke-ink" stroke-width="3"/>
+          <text x="440" y="56" text-anchor="middle" font-size="19" font-weight="900" class="on-color">核心（kernel）</text>
+          <text x="440" y="100" text-anchor="middle" font-size="18" class="on-color">.venv 裡的 Python</text>
+          <text x="440" y="150" text-anchor="middle" font-size="18" class="on-color">記憶體裡有</text>
+          <text x="440" y="178" text-anchor="middle" font-size="18" class="on-color">df、total…</text>
+          <text x="440" y="240" text-anchor="middle" font-size="18" class="on-color">重開就清空</text>
+          <text x="295" y="98" text-anchor="middle" font-size="18">執行</text>
+          ${m0Line('M262 110 H328', 'm0a4')}
+          <text x="295" y="178" text-anchor="middle" font-size="18">結果</text>
+          ${m0Line('M330 190 H264', 'm0a4')}
+        </svg>`, caption: '筆記本只是畫面；變數活在核心的記憶體裡。這就是為什麼一定要選對核心：選錯了，`import pandas` 會說找不到。' },
+        { type: 'tabs', label: '用哪個工具開筆記本', tabs: [
+          { label: 'VS Code（推薦）', blocks: [
+            { type: 'list', ordered: true, items: [
+              '從 code.visualstudio.com 安裝 VS Code，在擴充功能裝 Microsoft 的 **Jupyter**；它會建議一併安裝 Python 擴充功能，兩個都裝。',
+              '「檔案 → 開啟資料夾」選 `sales-analysis`。',
+              '命令選擇區（Windows `Ctrl+Shift+P`、macOS `⌘+Shift+P`）輸入 `Create: New Jupyter Notebook`，存成 `analysis.ipynb`。',
+              '右上角「Select Kernel」→「Python Environments」→ 選 `.venv`。Windows 顯示為 `.venv\\Scripts\\python.exe`，macOS 為 `.venv/bin/python`。',
+              '第一格輸入 `import pandas as pd; pd.__version__`，按 Shift＋Enter，看到 `3.1.2` 就完成了。',
+            ] },
+            '推薦 VS Code 的原因：筆記本、`.py` 腳本、git 與 Claude Code 都在同一個視窗，後面的課會在筆記本探索、在 `.py` 寫成可重跑的報表（7-2）。',
+          ] },
+          { label: 'JupyterLab（瀏覽器）', blocks: [
+            { type: 'code', lang: 'shell', title: '在專案資料夾裡執行（Windows 與 macOS 相同）', code: 'uv run --with jupyter jupyter lab' },
+            '`--with jupyter` 讓 Jupyter 跑在臨時環境裡，不寫進專案的套件清單；筆記本裡仍然可以 import 專案裝的 pandas。瀏覽器會打開 `http://localhost:8888/lab`，關掉時在終端機按 `Ctrl+C`。',
+            '在筆記本裡要加套件，寫 `!uv add 套件名`，不要寫 `!pip install`：後者會裝進 Jupyter 的臨時環境，下次啟動就不見了（uv 官方文件的說明）。',
+          ] },
+        ] },
+        '最後跑一次環境檢查：',
+        { type: 'widget', name: 'checklist', props: { key: 'm0-env', items: [
+          '`uv --version` 印得出版本',
+          '專案資料夾裡有 `pyproject.toml`、`uv.lock`、`.venv`',
+          '`uv run python -c "import pandas; print(pandas.__version__)"` 印出 3.x',
+          'VS Code 筆記本右上角顯示的核心是 `.venv`',
+          '`.gitignore` 裡有 `.venv`（`uv init` 會自動加）',
+        ] } },
+        { type: 'table', head: ['做法', '適合', '代價'], rows: [
+          ['uv 專案（本書）', '自己電腦上長期做分析、要能重現', '要學幾個指令'],
+          ['頁面裡的「執行」按鈕', '跟著課本試、手邊沒有電腦環境', '瀏覽器版 Python（Pyodide），第一次載入要等；不能讀你電腦裡的檔案'],
+          ['Google Colab 等雲端筆記本', '臨時用、要 GPU', '資料要上傳到雲端；套件版本由平台決定'],
+          ['conda／Anaconda', '需要非 Python 的科學套件', '安裝檔大；企業使用的授權條款要另外確認'],
+        ] },
+        { type: 'timely', body: ['查證到 2026-12-10：uv 最新版 0.13.14；Python 3.15.3 與 3.14.11（12 月 8 日釋出）是修補中的版本；pandas 3.1.2（11 月 30 日，需要 Python 3.11 以上）；JupyterLab 4.6.7。本機實測 `uv add pandas matplotlib` 裝到 pandas 3.1.2、matplotlib 3.11.2、numpy 2.5.5。', '頁面裡的「執行」按鈕用 Pyodide 314.0.8，內含 Python 3.14.2、pandas 3.0.2、matplotlib 3.10.8，比本機舊一點；本書的範例在兩邊結果相同。'] },
+        { type: 'heading', id: 'deep', text: '深入：筆記本的隱藏狀態與可重現' },
+        '筆記本可以不照順序執行：先跑第 3 格、改第 1 格、再跑第 3 格。畫面上的程式碼和核心記憶體裡的變數就對不上了，這叫隱藏狀態。交出結果前，先「重新啟動核心並全部執行」（VS Code 的 Restart、再 Run All），從頭跑得通才算數。',
+        'uv 的 `uv.lock` 是跨平台的：同一份檔案同時記下 Windows、macOS、Linux 該裝的版本，所以公司 Windows 和家裡 Mac 用 `uv sync` 會得到一樣的套件。`.venv` 則各自在本機建立，不進 git。',
+        '另一個版本細節：uv 從 0.12 版起，`uv init` 預設會建立可打包的專案（`src/` 資料夾加 build system）。分析專案用不到打包，所以本課加 `--no-package`，得到最單純的結構；之後要做成可安裝的工具再改也不遲。',
+      ],
+    },
+    mistakes: [
+      { wrong: '在筆記本裡寫 `!pip install pandas`，或在終端機直接 `pip install`。', why: '套件裝到哪一個 Python 不確定，常常裝進全域或 Jupyter 的臨時環境；下次打開就不見，別台電腦也重現不了。', right: '在專案資料夾用 `uv add pandas`；筆記本裡要裝就寫 `!uv add pandas`。' },
+      { wrong: 'VS Code 的核心選了系統的 Python 或別的專案。', why: '`import pandas` 會找不到，或用到別的版本，結果和同事不一樣。', right: '右上角選 `.venv`（Windows `.venv\\Scripts\\python.exe`、macOS `.venv/bin/python`）。' },
+      { wrong: '把 `.venv` 放進 git，或用雲端硬碟同步整個資料夾。', why: '`.venv` 有幾百 MB，而且綁定作業系統，Windows 建的拿到 Mac 不能用。', right: '只保存 `pyproject.toml` 與 `uv.lock`，換電腦跑 `uv sync` 重建。' },
+    ],
+    practice: [
+      { level: '深入思考', type: 'reveal', q: ['你在公司 Windows 做完分析並把專案推上 GitHub。回家用 Mac `git pull` 後打開筆記本，第 5 格出現 `NameError: name \'sales\' is not defined`，但在公司明明跑得動。可能的原因有哪些？依序要怎麼查？'], answer: ['先分兩類：環境問題（套件、核心）與筆記本狀態問題。`NameError` 是變數沒定義，不是套件找不到，所以先懷疑狀態。', '在公司時，`sales` 可能是在某一格定義後，那一格被刪掉或改名了；公司的核心記憶體裡還留著舊變數，所以一直跑得動。回家開新核心，從頭執行就露出問題。查法：在公司那台也「重新啟動核心並全部執行」，會在同一格出錯。', '如果從頭跑沒問題，再查環境：Mac 上的核心是不是選了 `.venv`？有沒有先 `uv sync`？這兩步確定後，錯誤應該消失。結論：交出結果前一定要從頭全部執行一次。'] },
+    ],
+    keypoints: [
+      '一個專案一個 `.venv`；用 `uv add` 裝套件，`uv run` 執行，換電腦 `uv sync`。',
+      '`pyproject.toml` 寫要什麼，`uv.lock` 寫確切版本，兩個都進 git，`.venv` 不進。',
+      '筆記本要選對核心（`.venv`），交出前重新啟動核心並全部執行一次。',
+    ],
+    sources: ['m0-uv-install', 'm0-uv-init', 'm0-uv-layout', 'm0-uv-jupyter', 'm0-uv-pypi', 'm0-vscode-jupyter', 'm0-python-dl', 'm0-pandas-whatsnew', 'm0-jupyterlab-pypi'],
+  },
+
+  '0-3': {
+    goals: [
+      '用六個指令在十分鐘內看懂一份陌生的表格',
+      '從 describe() 的平均數與中位數差距抓出異常值',
+      '回答一個問題並畫出第一張圖',
+    ],
+    analogy: {
+      text: ['急診的醫生遇到新病人，先量生命徵象：體溫、血壓、心跳、血氧。不用十分鐘就知道哪裡可能有問題，再決定要做什麼檢查。', '拿到一份新資料，也有一組固定的生命徵象要先量：幾列幾欄、欄位型別、缺值、數值範圍。這就是[[探索式資料分析]]的第一輪。'],
+      limit: ['生命徵象有公認的正常範圍；資料的正常範圍要靠你對業務的了解。營業額 1260 萬是不是錯的，程式不會告訴你，要知道「這家店平常一個月約一百萬」才看得出來。'],
+    },
+    model: {
+      svg: `<svg viewBox="0 0 560 290" role="img" aria-label="十分鐘看懂資料的六個步驟：1 形狀 df.shape、2 長相 df.head()、3 型別 df.info()、4 缺值 isna().sum()、5 範圍 describe()、6 分組加一張圖 groupby">
+        ${m0Marker('m0a5')}
+        ${m0Box(10, 20, 160, 90, 'm2', '1 形狀', 'df.shape')}
+        ${m0Box(200, 20, 160, 90, 'm2', '2 長相', 'df.head()')}
+        ${m0Box(390, 20, 160, 90, 'm2', '3 型別', 'df.info()')}
+        ${m0Box(10, 180, 160, 90, 'm4', '4 缺值', 'isna().sum()')}
+        ${m0Box(200, 180, 160, 90, 'm4', '5 範圍', 'describe()')}
+        ${m0Box(390, 180, 160, 90, 'm4', '6 分組＋圖', 'groupby')}
+        ${m0Line('M170 65 H198', 'm0a5')}${m0Line('M360 65 H388', 'm0a5')}
+        <path d="M470 110 V145 H90 V176" class="stroke-ink" stroke-width="3" fill="none" marker-end="url(#m0a5)"/>
+        ${m0Line('M170 225 H198', 'm0a5')}${m0Line('M360 225 H388', 'm0a5')}
+      </svg>`,
+      caption: '前三步看「長什麼樣」，後三步看「哪裡怪、能回答什麼」。每份新資料都先跑一次，熟練之後十分鐘內就能跑完。',
+    },
+    define: [
+      { term: '探索式資料分析', en: 'exploratory data analysis, EDA', def: '還沒有明確假設時，先用摘要數字與圖了解資料的樣子。', example: '`df.describe()` 發現最大值大得不合理。' },
+    ],
+    examples: {
+      blocks: [
+        '情境：你剛接手四家門市（台北、台中、高雄、台南）2026 年 5–10 月的月營業額表，單位萬元，另有來客數。主管想知道「哪家店貢獻最多」。先別急著算，照六個步驟看一遍。',
+        { type: 'heading', id: 'look', text: '步驟 1–3：形狀、長相、型別' },
+        { type: 'widget', name: 'pyrun', props: {
+          title: '先看長什麼樣',
+          packages: ['pandas'],
+          files: { 'sales.csv': M0_SALES_CSV },
+          code: "import pandas as pd\n\ndf = pd.read_csv('sales.csv')\nprint(df.shape)\nprint(df.head())\nprint()\ndf.info()",
+          note: '輸出：`(24, 4)`，24 列、4 欄；`info()` 顯示 customers 只有 23 個非空值，型別是 float64。',
+        } },
+        { type: 'table', head: ['看到的', '代表什麼'], rows: [
+          ['`(24, 4)`', '4 家店 × 6 個月 = 24 列，數量對得上，沒有漏月份或重複'],
+          ['month、store 是 `str`', 'pandas 3 起文字欄預設是字串型別 `str`；舊版顯示 `object`'],
+          ['customers 是 `float64`、23 non-null', '有 1 個缺值；整數欄只要出現缺值，就會被存成小數（2-1 會教怎麼處理）'],
+          ['amount 是 `int64`', '營業額是整數，可以直接加總'],
+        ] },
+        { type: 'heading', id: 'range', text: '步驟 4–5：缺值與範圍' },
+        { type: 'widget', name: 'pyrun', props: {
+          title: '找缺值與怪數字',
+          packages: ['pandas'],
+          files: { 'sales.csv': M0_SALES_CSV },
+          code: "import pandas as pd\n\ndf = pd.read_csv('sales.csv')\nprint(df.describe().round(1))\nprint()\nprint(df.isna().sum())\nprint()\nprint(df.sort_values('amount', ascending=False).head(3))",
+          note: '輸出：amount 的平均（mean）183.9、中位數（50%）124.0、最大值（max）1260；排序後第一名是 2026-09 的 Kaohsiung，1260。',
+        } },
+        '看 `describe()` 時先比兩個數字：平均數 183.9，中位數 124。四家店每個月大多在 76 到 270 之間，平均數卻比中位數高了快 60，代表有極端值。排序一看，高雄店 9 月 1260 萬，是其他月份的十倍多。',
+        { type: 'svg', svg: m0KaohsiungSvg(), caption: '畫成長條圖更明顯：一個錯的數字把其他月份壓成一排矮柱。前後月份都在 100–140 萬，9 月的 1260 很可能是 126 多打了一個 0。' },
+        '這時候該做的是查證，不是刪掉：問負責的同事，或對照原始的 POS 報表。假設已確認是 126，下一步在程式裡修正並寫下理由；原始檔不要動，下一次有人重跑才知道改了什麼。',
+        { type: 'heading', id: 'answer', text: '步驟 6：回答問題，畫一張圖' },
+        { type: 'widget', name: 'pyrun', props: {
+          title: '哪家店貢獻最多？',
+          packages: ['pandas', 'matplotlib'],
+          files: { 'sales.csv': M0_SALES_CSV },
+          code: "import pandas as pd\nimport matplotlib.pyplot as plt\n\ndf = pd.read_csv('sales.csv')\nfix = df['amount'] > 1000                     # 已和門市確認：1260 是 126 多打一個 0\ndf.loc[fix, 'amount'] = df.loc[fix, 'amount'] // 10\n\ntotal = df.groupby('store')['amount'].sum().sort_values()\nprint(total)\nprint('Taipei share:', round(total['Taipei'] / total.sum() * 100, 1), '%')\n\ntotal.plot(kind='barh', color='#3b6fd8')\nplt.title('Total sales by store, May-Oct 2026 (10k NTD)')\nplt.xlabel('10k NTD')\nplt.tight_layout()",
+          note: '輸出：Tainan 526、Kaohsiung 681、Taichung 820、Taipei 1252；Taipei share: 38.2 %。圖表文字用英文，因為瀏覽器版 Python 沒有中文字型（5-2 會教本機怎麼設定）。',
+        } },
+        '結論可以寫成一句話：「5–10 月四家店合計 3279 萬，台北店 1252 萬占 38.2%，是第二名台中店的 1.5 倍。」數字有出處、有比較，主管讀完就能用。',
+        { type: 'table', head: ['指令', '看什麼', '警訊'], rows: [
+          ['`df.shape`', '幾列幾欄', '列數和預期對不上：漏資料或重複'],
+          ['`df.head()`', '前 5 列長怎樣', '欄名跑到資料列、整欄都是同一個值'],
+          ['`df.info()`', '型別與非空值數', '數字欄變成 `str`：裡面混了逗號或文字'],
+          ['`df.isna().sum()`', '每欄缺幾個', '重要欄位大量缺值'],
+          ['`df.describe()`', '平均、中位數、最小最大', '平均和中位數差很多、最小值是負的'],
+          ['`groupby(...).sum()`＋一張圖', '回答原本的問題', '某一組大得不合理：回頭查'],
+        ], caption: '十分鐘檢查表：每份新資料都先跑一次。' },
+        { type: 'heading', id: 'ratio', text: '再問一個問題：每位客人花多少' },
+        '台北店營業額最高，是因為客人多，還是每位客人花得多？把營業額除以來客數，就是客單價。這是一個比率，比率常常比總數更能看出店和店之間的差別。',
+        { type: 'widget', name: 'pyrun', props: {
+          title: '客單價：營業額 ÷ 來客數',
+          packages: ['pandas'],
+          files: { 'sales.csv': M0_SALES_CSV },
+          code: "import pandas as pd\n\ndf = pd.read_csv('sales.csv')\nfix = df['amount'] > 1000\ndf.loc[fix, 'amount'] = df.loc[fix, 'amount'] // 10\n\ndf['per_customer'] = (df['amount'] * 10000 / df['customers']).round(0)   # 萬元 → 元\nprint(df.groupby('store')['per_customer'].agg(['mean', 'min', 'max', 'count']).round(0))\nprint(df[df['per_customer'].isna()])",
+          note: '輸出：客單價平均 Taipei 418 元、Taichung 358、Kaohsiung 323、Tainan 294；Tainan 的 count 是 5，因為 7 月來客數是缺值，相除後也是 NaN。',
+        } },
+        '台北店不只客人多，每位客人也比其他店多花 60 到 124 元，兩個原因都有。另外看 count：台南只有 5 個月有客單價，缺值會一路傳下去。平均的時候 pandas 預設跳過 NaN，所以台南的平均是 5 個月的平均，報告裡要註明。',
+        { type: 'heading', id: 'deep', text: '深入：describe() 沒告訴你的事' },
+        '`describe()` 預設只摘要數字欄，文字欄（store）會被略過；要看文字欄用 `df.describe(include="all")` 或 `df["store"].value_counts()`。另外 count 只算非空值，customers 的 count 是 23 而不是 24，這正是發現缺值的線索。',
+        '平均數對極端值很敏感，中位數不會：一個 1260 讓平均從 136.6 跳到 183.9，中位數只從 123.5 變成 124。兩者差距大，就是「有東西在拉」的訊號；4-1 會談什麼時候該報平均、什麼時候該報中位數。',
+        '文字欄要另外看。`df["store"].value_counts()` 會列出每個值出現幾次，四家店各 6 次才對；如果冒出 `Taipei ` 多一個空白或 `taipei` 小寫，就會變成第五家店，之後分組全部算錯。這類問題 2-2 會教怎麼清理，現在先學會用 value_counts 看出來。',
+        '數字欄也可以用同樣的眼光看：`df["amount"].nunique()` 告訴你有幾種不同的值。營業額有 24 列卻只有 3 種值，多半是有人整欄複製貼上；來客數全部是整百，可能是估計值而不是實際計數。這些都不是錯誤訊息，要靠你停下來想「真實世界的數字會長這樣嗎」。',
+        '十分鐘跑完六步之後，手上應該有三樣東西：一份「資料長什麼樣」的筆記（幾列、哪些欄、缺什麼）、一張可疑清單（1260、台南 7 月的缺值）、一個初步答案。可疑清單交給負責資料的人確認，初步答案等清理完再定稿，不要在第一輪就寫成正式報告。',
+        '比率也是抓錯的好工具。如果沒修正 1260，高雄 9 月的客單價會是 3163 元，其他月份都在 313 到 333 元之間，一眼就看出問題。總數看不出來的錯，換成比率常常就跳出來了。',
+        '最後一個習慣：修正寫在程式裡，不在 Excel 裡手改原始檔。程式裡的 `fix = df["amount"] > 1000` 加上註解，就是一份修改紀錄；下個月拿到新資料重跑，同樣的檢查會自動再做一次。',
+      ],
+    },
+    mistakes: [
+      { wrong: '拿到資料直接 `groupby` 加總、畫圖交差。', why: '沒先看範圍，1260 這種打錯的數字會讓高雄店多出 1134 萬，排名整個錯。', right: '先跑六步檢查，平均與中位數差很多時先找出極端值。' },
+      { wrong: '發現怪數字就在 Excel 裡直接改掉原始檔。', why: '沒有紀錄，別人不知道改過；下次拿到新資料又要手改一次。', right: '原始檔不動，在程式裡修正並寫註解說明理由與確認來源。' },
+      { wrong: '用 `print(df)` 看一份幾萬列的表。', why: 'pandas 只會顯示頭尾幾列，中間的問題看不到，還以為看完了。', right: '用 `info()`、`describe()`、`isna().sum()` 看整體，用排序或篩選把可疑的列找出來。' },
+    ],
+    practice: [
+      { level: '深入思考', type: 'reveal', q: ['同一份資料，如果打錯的不是高雄 9 月的 1260，而是台北 9 月寫成 23.6（少打一個 0）。六步檢查還抓得到嗎？哪一步最可能發現？'], answer: ['`describe()` 的最小值會從 76 變成 23.6，但 23.6 不算離譜，平均數只會稍微下降，和中位數的差距也不明顯。少打 0 比多打 0 難抓。', '比較可能發現的是第 6 步之後換個角度看：畫每家店的月趨勢線，台北店會在 9 月突然掉到谷底再彈回 268。或者把 amount 除以 customers 算客單價，台北 9 月會低得不合理。', '另一個線索在 `info()`：原本整欄都是整數，出現 23.6 後 amount 會變成 float64。結論：檢查要從多個角度看（整體分布、時間趨勢、比率），單看最大最小值不夠。'] },
+    ],
+    keypoints: [
+      '每份新資料先跑六步：形狀、長相、型別、缺值、範圍、分組＋一張圖。',
+      '平均數和中位數差很多，代表有極端值；先查證再修正。',
+      '修正寫在程式裡並註明理由，原始檔不動。',
+    ],
+    sources: ['m0-pandas-info', 'm0-pandas-describe', 'm0-nist-eda'],
+  },
+});
+</script>

@@ -1,0 +1,462 @@
+<script>
+/* ==========================================================================
+   模組 8：安全與一頁地圖
+   ========================================================================== */
+defineTerms({
+  '秘密': { en: 'secret', def: '一旦外流就能冒用你身分或存取資料的字串：密碼、API 金鑰、存取權杖（token）、資料庫連線字串。', example: '`WEATHER_API_KEY=sk-...` 這一行裡等號右邊的值。', lesson: '8-1' },
+  '環境變數': { en: 'environment variable', def: '作業系統交給每個執行中程式的「名稱＝值」清單。腳本用名稱讀值，值本身不寫在程式碼裡。', example: 'PowerShell 用 `$env:API_TOKEN`，bash／zsh 用 `$API_TOKEN`。', lesson: '8-1' },
+  '最小權限': { en: 'least privilege', def: '每個帳號、金鑰、腳本只拿到完成工作所需的最少權限，而且只在需要的期間有效。', example: '只需要讀報表的腳本，金鑰就只開「讀取」，不開「刪除」。', lesson: '8-2' },
+  '服務帳號': { en: 'service account', def: '專門給自動化使用的帳號，不是任何真人的帳號；權限單獨設定、可以單獨停用。', example: '叫 `report-bot` 的帳號，只能讀取共用資料夾裡的報表。', lesson: '8-2' },
+  'dry-run': { en: 'dry run', def: '只列出「會做什麼」、實際上不做任何修改的執行方式。危險操作前先跑一次，確認清單正確。', example: 'PowerShell 的 `-WhatIf`、`git clean -n`、`robocopy /L`。', lesson: '8-2' },
+  '執行手冊': { en: 'runbook', def: '一頁說明：這個自動化做什麼、什麼時候跑、怎麼停、怎麼還原、出事找誰。', example: '寫在專案的 `RUNBOOK.md`，排程名稱、秘密名稱、備份位置都列在上面。', lesson: '8-3' },
+});
+
+defineSources({
+  'm8-secretstore': { title: 'Microsoft Learn：Get started with the SecretStore module（模組已停止新功能開發，SecretManagement 1.1.2、SecretStore 1.0.6）', url: 'https://learn.microsoft.com/en-us/powershell/utility-modules/secretmanagement/get-started/using-secretstore' },
+  'm8-secretstore-auto': { title: 'Microsoft Learn：Use the SecretStore in automation', url: 'https://learn.microsoft.com/en-us/powershell/utility-modules/secretmanagement/how-to/using-secrets-in-automation' },
+  'm8-set-secret': { title: 'Microsoft Learn：Set-Secret（不給值時會遮蔽輸入）', url: 'https://learn.microsoft.com/en-us/powershell/module/microsoft.powershell.secretmanagement/set-secret' },
+  'm8-cmdkey': { title: 'Microsoft Learn：cmdkey', url: 'https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/cmdkey' },
+  'm8-credman-ext': { title: 'PowerShell Gallery：SecretManagement.JustinGrote.CredMan（社群擴充，非微軟官方）', url: 'https://www.powershellgallery.com/packages/SecretManagement.JustinGrote.CredMan' },
+  'm8-mac-security': { title: 'Apple 開放原始碼：security(1) 手冊頁', url: 'https://opensource.apple.com/source/Security/Security-57336.1.9/SecurityTool/security.1.auto.html' },
+  'm8-node-envfile': { title: 'Node.js 文件：--env-file（v20.6.0 加入，v22.21.0／v24.10.0 起不再是實驗功能）', url: 'https://nodejs.org/api/cli.html#--env-filefile' },
+  'm8-gh-secrets': { title: 'GitHub Docs：Using secrets in GitHub Actions', url: 'https://docs.github.com/en/actions/how-tos/write-workflows/choose-what-workflows-do/use-secrets' },
+  'm8-gh-secrets-ref': { title: 'GitHub Docs：Secrets reference（數量與 48 KB 上限、命名規則）', url: 'https://docs.github.com/en/actions/reference/security/secrets' },
+  'm8-gh-token': { title: 'GitHub Docs：About the GITHUB_TOKEN（permissions 設定）', url: 'https://docs.github.com/en/actions/automating-your-workflow-with-github-actions/authenticating-with-the-github_token' },
+  'm8-push-protection': { title: 'GitHub Docs：Push protection for users', url: 'https://docs.github.com/en/code-security/how-tos/secure-your-secrets/prevent-future-leaks/push-protection-for-users' },
+  'm8-shouldprocess': { title: 'Microsoft Learn：Everything you wanted to know about ShouldProcess', url: 'https://learn.microsoft.com/en-us/powershell/scripting/learn/deep-dives/everything-about-shouldprocess' },
+  'm8-robocopy': { title: 'Microsoft Learn：robocopy（/L 只列出、/MIR 鏡像含刪除）', url: 'https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/robocopy' },
+  'm8-git-clean': { title: 'Git 文件：git-clean（-n／--dry-run）', url: 'https://git-scm.com/docs/git-clean' },
+});
+
+/* 8-1：秘密不能停留的地方 */
+const M8_LEAK_SPOTS = [['程式碼', 20], ['git 歷史', 200], ['日誌輸出', 380]];
+/* 8-1：GitHub Actions secrets 的四站 */
+const M8_GHA_STEPS = [
+  ['① gh secret set：加密存進 GitHub', 'm2'],
+  ['② 工作開始：注入成環境變數', 'm3'],
+  ['③ 腳本用名稱讀值', 'm4'],
+  ['④ 日誌裡出現就換成 ***', 'm5'],
+];
+/* 8-2：權限範圍比較 */
+const M8_SCOPE_ROWS = [['讀取報表', true], ['寫入檔案', false], ['刪除整個 repo', false], ['管理成員', false]];
+/* 8-2：護欄六站，[標題, 說明, x, y] */
+const M8_GUARD_NODES = [
+  ['① 篩選', '找出目標', 20, 20], ['② dry-run', '只印不做', 205, 20], ['③ 上限', '太多就停', 390, 20],
+  ['④ 備份', '先複製一份', 390, 150], ['⑤ 執行', '真的刪', 205, 150], ['⑥ 記錄', '寫進日誌', 20, 150],
+];
+/* 8-2：模擬用的下載資料夾 */
+const M8_GUARD_FILES = [
+  { name: 'setup-old.exe', days: 92 },
+  { name: 'invoice-0815.pdf', days: 45 },
+  { name: 'screenshot.png', days: 31 },
+  { name: '家人照片.zip', days: 10 },
+  { name: 'data.csv', days: 7 },
+  { name: '合約-簽名版.pdf', days: 3 },
+  { name: '本週報表.xlsx', days: 1 },
+  { name: 'notes.txt', days: 0 },
+];
+/* 8-3：從零到第一個自動化的六步 */
+const M8_ROUTE = [
+  '挑一件每週重複的小事（0-2）',
+  '手動做一次，把步驟寫下來',
+  '寫成腳本，先 dry-run（1-1、8-2）',
+  '掛上排程或觸發（2-1）',
+  '加日誌與失敗通知（7-2、7-3）',
+  '一個月後回頭算時間帳（0-2）',
+];
+
+defineLessons({
+  '8-1': {
+    goals: [
+      '說出秘密不能停留的地方：程式碼、git 歷史、日誌、指令列',
+      '在 Windows 用 SecretManagement、在 macOS 用鑰匙圈存取秘密',
+      '用 .env 檔與 GitHub Actions secrets 把秘密交給腳本',
+    ],
+    analogy: {
+      text: [
+        '家門鑰匙不會用膠帶黏在門上，而是收在口袋，開門時才拿出來。[[秘密]]也一樣：不寫在[[腳本]]裡，而是收在保險箱（作業系統的密碼庫或雲端的 secrets），腳本執行的那一刻才拿到。',
+        '寫死在程式碼裡的金鑰，就像黏在門上的鑰匙：程式碼被複製到哪裡，鑰匙就跟到哪裡，包括 git 歷史、備份、貼給同事或 AI 的片段。',
+      ],
+      limit: ['實體鑰匙被拿走，你會發現少了一把；數位秘密被複製了，你手上的那份還在，所以外洩常常很久以後才被發現。這就是為什麼除了藏好，還要能隨時換掉（輪替）。'],
+    },
+    model: {
+      svg: `<svg viewBox="0 0 560 320" role="img" aria-label="秘密的路徑：保險箱（鑰匙圈、SecretStore）在執行時把秘密交給腳本；程式碼、git 歷史、日誌輸出這三個地方都不能出現秘密">
+        <rect x="20" y="30" width="220" height="120" style="fill:var(--m2)" class="stroke-ink" stroke-width="4"/>
+        <text x="130" y="80" text-anchor="middle" font-size="24" font-weight="900" class="on-color">保險箱</text>
+        <text x="130" y="114" text-anchor="middle" font-size="18" class="on-color">鑰匙圈、SecretStore</text>
+        <rect x="320" y="30" width="220" height="120" style="fill:var(--m4)" class="stroke-ink" stroke-width="4"/>
+        <text x="430" y="80" text-anchor="middle" font-size="24" font-weight="900" class="on-color">你的腳本</text>
+        <text x="430" y="114" text-anchor="middle" font-size="18" class="on-color">執行時才拿到</text>
+        <path d="M240 96 H306" class="stroke-ink" stroke-width="4"/>
+        <polygon points="320,96 306,88 306,104" class="fill-ink"/>
+        <text x="280" y="80" text-anchor="middle" font-size="18" font-weight="700">讀取</text>
+        <text x="280" y="190" text-anchor="middle" font-size="20" font-weight="700">秘密不能停留的地方</text>
+        ${M8_LEAK_SPOTS.map(([t, x]) => `<rect x="${x}" y="212" width="160" height="90" class="fill-surface stroke-ink" stroke-width="4" stroke-dasharray="10 6"/><text x="${x + 80}" y="250" text-anchor="middle" font-size="20" font-weight="900">${t}</text><text x="${x + 80}" y="282" text-anchor="middle" font-size="18">✕ 不能出現</text>`).join('')}
+      </svg>`,
+      caption: '程式碼裡只留秘密的「名稱」，值在執行時才從保險箱或[[環境變數]]拿到。',
+    },
+    define: [
+      { term: '秘密', en: 'secret', def: '外流就能冒用身分或存取資料的字串：密碼、API 金鑰、token、連線字串。', example: '天氣服務的 API 金鑰。' },
+      { term: '環境變數', en: 'environment variable', def: '作業系統交給程式的「名稱＝值」清單；腳本用名稱讀值。', example: '`$env:API_TOKEN`、`$API_TOKEN`。' },
+    ],
+    examples: {
+      compare: [{
+        title: '同一支腳本：寫死金鑰 vs 從環境變數讀',
+        kind: '程式碼對照',
+        code: true,
+        badLabel: '寫死在程式碼',
+        goodLabel: '只寫名稱，值從外面來',
+        bad: '# report.py\nAPI_KEY = "sk-live-8f3a..."   # 跟著 git、備份、截圖一起走\nfetch_weather(API_KEY)',
+        good: '# report.py\nimport os\nAPI_KEY = os.environ["WEATHER_API_KEY"]   # 沒設定就直接報錯\nfetch_weather(API_KEY)',
+        badResult: '只要 commit 過一次，刪掉這行也還在 git 歷史裡。',
+        why: ['程式碼可以公開、分享、貼給 AI 協助除錯，秘密不行；兩者要分開存放', '換金鑰時只改保險箱，不用改程式碼、不用重新 commit', '少了變數時立刻報錯，比用空字串去呼叫 API 好查'],
+      }],
+      blocks: [
+        { type: 'heading', id: 'm8-1-where', text: '四種保險箱，各用在哪裡' },
+        { type: 'table', caption: '依「腳本在哪裡跑」選保險箱', head: ['腳本在哪裡跑', '保險箱', '腳本怎麼拿到值'], rows: [
+          ['自己的 Windows 電腦', 'SecretManagement ＋ SecretStore（PowerShell 模組）', '`Get-Secret -Name 名稱 -AsPlainText`'],
+          ['自己的 Mac', '鑰匙圈（Keychain），用 `security` 指令', '`security find-generic-password -s 名稱 -w`'],
+          ['任何電腦的開發階段', '`.env` 檔（不進 git）', '`node --env-file=.env`、python-dotenv、`source`'],
+          ['GitHub Actions 雲端排程', 'Repository secrets', '`${{ secrets.名稱 }}` 轉成環境變數'],
+        ] },
+        '下面這個對照器，把同一件事「存入、讀出、在腳本裡用」在四種殼層並排。PowerShell 欄是 SecretManagement，zsh 欄是 macOS 鑰匙圈，bash 欄是 `.env` 檔的做法，cmd 欄是 Windows 認證管理員的 `cmdkey`。',
+        { type: 'widget', name: 'rosetta', props: { tasks: [
+          { label: '一次性準備', pwsh: 'Install-Module Microsoft.PowerShell.SecretManagement, Microsoft.PowerShell.SecretStore -Scope CurrentUser\nRegister-SecretVault -Name LocalStore -ModuleName Microsoft.PowerShell.SecretStore -DefaultVault', zsh: '# 鑰匙圈是 macOS 內建的，不用安裝\nsecurity list-keychains', bash: '# 建一個 .env，並先讓 git 忽略它\nprintf ".env\\n" >> .gitignore\ntouch .env && chmod 600 .env', cmd: 'cmdkey /list', note: 'SecretStore 第一次使用會要你設定一組保險箱密碼。`chmod 600` 讓 `.env` 只有自己讀得到。' },
+          { label: '存入秘密', pwsh: 'Set-Secret -Name WeatherApiKey\n# 不給值：會出現 SecureStringSecret: 提示，輸入時不顯示', zsh: 'security add-generic-password -a "$USER" -s weather-api-key -w\n# -w 放最後、不給值：會提示輸入兩次', bash: '# 用編輯器打開 .env，加一行（不要用 echo，會留在殼層歷史）\nWEATHER_API_KEY=貼上你的金鑰', cmd: 'cmdkey /generic:weather-api /user:report-bot\n:: 不給 /pass：會提示輸入密碼', note: '三種做法都刻意**不把值打在指令上**：打在指令上的值會留在殼層歷史，也可能被同一台電腦的其他程式看到。' },
+          { label: '讀出秘密', pwsh: 'Get-Secret -Name WeatherApiKey -AsPlainText', zsh: 'security find-generic-password -s weather-api-key -w', bash: 'set -a; source .env; set +a\nprintf "%s\\n" "${WEATHER_API_KEY:?沒有設定}" | head -c 6; echo "…"', cmd: null, note: '`cmdkey` 只能新增、列出、刪除，**不會顯示已存的密碼**；腳本要讀認證管理員，得透過 PowerShell 模組（例如社群的 CredMan 擴充），所以 cmd 欄是空的。bash 欄只印前 6 個字元確認有讀到。' },
+          { label: '在腳本裡用', pwsh: '$env:WEATHER_API_KEY = Get-Secret -Name WeatherApiKey -AsPlainText\npython report.py', zsh: 'WEATHER_API_KEY="$(security find-generic-password -s weather-api-key -w)" python3 report.py', bash: 'node --env-file=.env report.js\n# 或：set -a; source .env; set +a; python3 report.py', cmd: null, note: '四種寫法最後都變成同一件事：腳本收到一個叫 `WEATHER_API_KEY` 的環境變數。所以同一支 `report.py` 在 Windows、Mac、雲端都不用改。' },
+        ] } },
+        { type: 'heading', id: 'm8-1-gha', text: '雲端排程：GitHub Actions secrets' },
+        '腳本放到 GitHub Actions 跑（2-3）時，保險箱換成 repository secrets。用 `gh secret set 名稱` 存入，CLI 會提示你輸入值；workflow 裡用 `${{ secrets.名稱 }}` 把它放進 `env:`，腳本照樣讀環境變數。',
+        { type: 'code', lang: 'yaml', title: '.github/workflows/daily-report.yml', code: [
+          'name: daily-report',
+          'on:',
+          '  schedule:',
+          "    - cron: '0 1 * * *'        # UTC 01:00＝台灣 09:00",
+          '  workflow_dispatch:',
+          'permissions:',
+          '  contents: read               # 只給讀取（下一課）',
+          'jobs:',
+          '  report:',
+          '    runs-on: ubuntu-latest',
+          '    steps:',
+          '      - uses: actions/checkout@v6',
+          '      - name: Run report',
+          '        env:',
+          '          WEATHER_API_KEY: ${{ secrets.WEATHER_API_KEY }}',
+          '        run: python report.py',
+        ].join('\n') },
+        { type: 'svg', svg: `<svg viewBox="0 0 560 316" role="img" aria-label="GitHub Actions secrets 的四站：用 gh secret set 加密存進 GitHub；工作開始時注入成環境變數；腳本用名稱讀值；日誌裡出現就換成三個星號">
+          ${M8_GHA_STEPS.map(([t, c], i) => `<rect x="60" y="${10 + i * 80}" width="440" height="56" style="fill:var(--${c})" class="stroke-ink" stroke-width="4"/><text x="280" y="${45 + i * 80}" text-anchor="middle" font-size="20" font-weight="700" class="on-color">${t}</text>`).join('')}
+          ${[0, 1, 2].map((i) => `<path d="M280 ${66 + i * 80} V${80 + i * 80}" class="stroke-ink" stroke-width="4"/><polygon points="280,${90 + i * 80} 272,${78 + i * 80} 288,${78 + i * 80}" class="fill-ink"/>`).join('')}
+        </svg>`, caption: '遮罩只認得「完整的值」。腳本如果把秘密切開、轉成 base64 或包進 JSON 再印出來，日誌就不會遮住。' },
+        { type: 'table', caption: 'GitHub Actions secrets 的規則（2026-11 查證）', head: ['規則', '內容'], rows: [
+          ['數量上限', '每個 repo 100 個、每個 environment 100 個、每個 organization 1,000 個'],
+          ['大小上限', '每個 48 KB；更大的檔案改成加密後 commit，只把解密密碼存成 secret'],
+          ['名稱', '只能用英數字與底線，不能以 `GITHUB_` 或數字開頭，存成大寫'],
+          ['fork 來的 PR', '除了 `GITHUB_TOKEN`，secrets 不會傳給 fork 觸發的 workflow'],
+          ['沒設定時', '`${{ secrets.X }}` 會變成空字串，不會報錯，所以腳本要自己檢查'],
+        ] },
+        { type: 'heading', id: 'm8-1-deep', text: '深入：外洩之後，刪掉那一行沒有用' },
+        'git 會保存每一次 commit 的完整內容。金鑰 commit 過一次，即使下一個 commit 刪掉，任何拿到 repo 的人都能從歷史裡找回來；公開 repo 還會被專門找金鑰的自動化程式持續掃描。所以順序是：**先到服務後台撤銷並換新金鑰**，再處理程式碼，清理 git 歷史只是補強。',
+        'GitHub 的推送保護（push protection）會在你推送到公開 repo 時，擋下它認得格式的金鑰，個人帳號預設開啟。它只認得已知的格式，自己公司的內部密碼它認不出來，所以不能取代「秘密不進程式碼」的習慣。',
+        { type: 'timely', body: ['PowerShell 團隊已宣布 SecretManagement 與 SecretStore 功能完成、不再開發新功能、程式碼庫封存，只修安全與重大錯誤；最新版是 SecretManagement 1.1.2、SecretStore 1.0.6（Microsoft Learn，2026-06 更新）。目前仍可正常使用；若之後停止支援，替代方案是密碼管理器的 CLI 或雲端的秘密服務。'] },
+        { type: 'table', caption: '無人值守時的取捨：排程半夜跑，沒有人能輸入保險箱密碼', head: ['做法', '好處', '代價'], rows: [
+          ['SecretStore 設 `Interaction None`，密碼用 DPAPI 加密存檔', '排程能自己解鎖', '只限 Windows；拿到這個使用者帳號的人也能解鎖'],
+          ['macOS 鑰匙圈', '登入後腳本直接讀', '沒登入或鑰匙圈鎖住時會讀不到（⚠️ 未查證各版本行為，先手動測一次）'],
+          ['`.env` 檔', '最簡單、跨平台', '明文放在硬碟；權限要設成只有自己能讀，備份時也會被帶走'],
+          ['GitHub Actions secrets', '不在自己電腦上', '只能在 GitHub 的 runner 裡用'],
+        ] },
+      ],
+    },
+    mistakes: [
+      { wrong: '發現金鑰 commit 進 git，就再 commit 一次把它刪掉。', why: 'git 歷史還留著舊版本，任何拿到 repo 的人都能找回來。', right: '先到服務後台撤銷舊金鑰、產生新的，再把新金鑰放進保險箱。' },
+      { wrong: '為了除錯，`print(API_KEY)` 或 `Write-Host $token`。', why: '日誌會被保存、轉寄、貼到 issue；GitHub 遮罩也擋不住被切開或編碼過的值。', right: '只印長度或前幾個字元，例如「金鑰長度 51，開頭 sk-l」。' },
+      { wrong: '在指令列直接打 `mytool --password=abc123`。', why: '值會留在殼層歷史，也可能被同一台電腦上其他程式看到。', right: '讓工具從環境變數或提示輸入讀秘密，像 `Set-Secret` 不給值、`security ... -w` 放最後。' },
+    ],
+    practice: [
+      { level: '深入思考', type: 'reveal', q: ['同事說：「我們的 repo 是私有的，所以把資料庫密碼寫進 `config.json` 一起 commit 沒關係。」請舉出至少兩個理由反駁，並提出不需要改很多程式碼的替代做法。'], answer: [
+        '推理：私有只限制了「現在」誰能看。repo 之後可能被轉成公開、被 fork、被複製到新同事或外包的電腦、被貼進 AI 工具；每一份複本都帶著完整的 git 歷史。另外，能讀 repo 的人不一定該有資料庫權限，程式碼權限和資料權限混在一起，違反下一課的最小權限。',
+        '替代做法：`config.json` 只留密碼的名稱（例如 `"dbPasswordEnv": "DB_PASSWORD"`），程式啟動時從環境變數讀；本機用 `.env`（加進 `.gitignore`），雲端用 secrets。已經 commit 過的密碼要當作外洩，先換掉。',
+      ] },
+    ],
+    keypoints: [
+      '程式碼只寫秘密的名稱，值在執行時從保險箱或環境變數拿。',
+      'Windows 用 SecretManagement，Mac 用鑰匙圈，雲端用 GitHub secrets，開發用不進 git 的 .env。',
+      '秘密一旦進過 git 或日誌，就當作外洩：先撤銷換新，再清理。',
+    ],
+    sources: ['m8-secretstore', 'm8-secretstore-auto', 'm8-set-secret', 'm8-cmdkey', 'm8-credman-ext', 'm8-mac-security', 'm8-node-envfile', 'm8-gh-secrets', 'm8-gh-secrets-ref', 'm8-push-protection'],
+  },
+
+  '8-2': {
+    goals: [
+      '用最小權限決定一支腳本、一把金鑰該拿多少權限',
+      '說明為什麼自動化要用服務帳號，而不是自己的帳號',
+      '替會刪除或覆寫的腳本加上 dry-run、數量上限、備份三道護欄',
+    ],
+    analogy: {
+      text: [
+        '請清潔公司來打掃，你會給一把只開大門的鑰匙，而不是連保險櫃一起開的萬能鑰匙；他也只在週二上午來。這就是[[最小權限]]：只給需要的範圍、只在需要的時間。',
+        '自動化也一樣。每晚整理報表的腳本，只需要「讀報表資料夾」和「寫輸出資料夾」，不需要能刪除整個雲端硬碟。',
+      ],
+      limit: ['清潔人員會自己判斷「這個看起來很重要，先不要丟」；腳本不會。所以除了少給權限，還要替危險的動作加上護欄，讓錯誤在造成傷害之前被看見。'],
+    },
+    model: {
+      svg: `<svg viewBox="0 0 560 330" role="img" aria-label="權限範圍比較：全權限 token 可以讀取報表、寫入檔案、刪除整個 repo、管理成員；只讀報表的 token 只能讀取報表，其他都不行；外洩時，損失範圍等於權限範圍">
+        <rect x="20" y="20" width="250" height="56" style="fill:var(--danger)" class="stroke-ink" stroke-width="4"/>
+        <text x="145" y="56" text-anchor="middle" font-size="20" font-weight="900" class="on-color">全權限 token</text>
+        <rect x="290" y="20" width="250" height="56" style="fill:var(--success)" class="stroke-ink" stroke-width="4"/>
+        <text x="415" y="56" text-anchor="middle" font-size="20" font-weight="900" class="on-color">只讀報表的 token</text>
+        <rect x="20" y="76" width="250" height="196" class="fill-surface stroke-ink" stroke-width="4"/>
+        <rect x="290" y="76" width="250" height="196" class="fill-surface stroke-ink" stroke-width="4"/>
+        ${M8_SCOPE_ROWS.map(([t, ok], i) => `<text x="40" y="${116 + i * 44}" font-size="20">✓ ${t}</text><text x="310" y="${116 + i * 44}" font-size="20"${ok ? ' font-weight="700"' : ''}>${ok ? '✓' : '✕'} ${t}</text>`).join('')}
+        <text x="280" y="312" text-anchor="middle" font-size="20" font-weight="700">金鑰外洩時，損失範圍＝權限範圍</text>
+      </svg>`,
+      caption: '兩把 token 都能讓腳本完成「讀報表」；差別只在出事的時候。',
+    },
+    define: [
+      { term: '最小權限', en: 'least privilege', def: '只給完成工作所需的最少權限與最短期限。', example: '唯讀金鑰、90 天到期。' },
+      { term: '服務帳號', en: 'service account', def: '給自動化專用、不屬於任何真人的帳號。', example: '`report-bot`。' },
+      { term: 'dry-run', en: 'dry run', def: '只列出會做什麼、不實際修改的執行方式。', example: '`-WhatIf`、`git clean -n`。' },
+    ],
+    examples: {
+      blocks: [
+        { type: 'heading', id: 'm8-2-scope', text: '給權限前，先問三個問題' },
+        { type: 'table', caption: '以「每晚把報表上傳到共用資料夾」為例', head: ['問題', '過寬的答案', '最小權限的答案'], rows: [
+          ['能碰哪些資源？', '整個雲端硬碟', '只有 `報表/` 這一個資料夾'],
+          ['能做哪些動作？', '讀、寫、刪、分享', '寫入新檔；不能刪、不能分享'],
+          ['有效多久？', '永久', '設到期日（例如 90 天），到期前提醒換新'],
+        ] },
+        'GitHub Actions 的 `GITHUB_TOKEN` 也照這個原則設定：workflow 一寫上 `permissions:`，沒列出的權限就全部變成「沒有」（metadata 讀取除外）。上一課的範例只寫了 `contents: read`，腳本就只能讀程式碼，不能推送、不能改 issue。',
+        { type: 'heading', id: 'm8-2-svc', text: '服務帳號：讓自動化有自己的名字' },
+        { type: 'table', caption: '用自己的帳號 vs 用[[服務帳號]]', head: ['情況', '用自己的帳號', '用服務帳號'], rows: [
+          ['你離職或換密碼', '自動化跟著壞掉', '不受影響'],
+          ['金鑰外洩', '對方拿到你的全部權限', '只拿到這支腳本的權限，停用這個帳號即可'],
+          ['查紀錄', '分不出是你還是腳本做的', '紀錄上寫著 `report-bot`'],
+          ['兩步驟驗證', '腳本過不了，常被迫關掉', '用 API 金鑰或 token，不必關掉你自己的驗證'],
+        ] },
+        '個人使用時，「服務帳號」可以很簡單：一把只開特定權限的 API 金鑰、一個只能存取特定資料夾的子帳號，或一個只用來跑排程的本機使用者。重點是它能**單獨停用**，而不會連帶鎖住你自己。',
+        { type: 'heading', id: 'm8-2-guard', text: '三道護欄：dry-run、數量上限、備份' },
+        { type: 'svg', svg: `<svg viewBox="0 0 560 250" role="img" aria-label="危險操作的六站：一篩選找出目標，二 dry-run 只印不做，三數量上限太多就停，四備份先複製一份，五執行真的刪，六記錄寫進日誌">
+          ${M8_GUARD_NODES.map(([t, d, x, y], i) => `<rect x="${x}" y="${y}" width="150" height="80" style="fill:var(--${i === 4 ? 'danger' : `m${i + 1}`})" class="stroke-ink" stroke-width="4"/><text x="${x + 75}" y="${y + 34}" text-anchor="middle" font-size="20" font-weight="900" class="on-color">${t}</text><text x="${x + 75}" y="${y + 62}" text-anchor="middle" font-size="20" class="on-color">${d}</text>`).join('')}
+          <path d="M170 60 H195 M355 60 H380" class="stroke-ink" stroke-width="4"/>
+          <polygon points="205,60 195,54 195,66 205,60" class="fill-ink"/><polygon points="390,60 380,54 380,66 390,60" class="fill-ink"/>
+          <path d="M465 100 V140" class="stroke-ink" stroke-width="4"/><polygon points="465,150 459,140 471,140" class="fill-ink"/>
+          <path d="M390 190 H365 M205 190 H180" class="stroke-ink" stroke-width="4"/>
+          <polygon points="355,190 365,184 365,196" class="fill-ink"/><polygon points="170,190 180,184 180,196" class="fill-ink"/>
+        </svg>`, caption: '②、③ 會讓腳本在「什麼都還沒改」的時候停下來；④ 讓已經發生的錯誤可以還原；⑥ 讓你事後知道它做了什麼（7-3）。' },
+        '下面的模擬是一支「刪除下載資料夾裡超過 30 天的檔案」的腳本。預設開著一個常見的 bug：天數的變數是空的。先不開任何護欄按播放，再逐一打開護欄，看哪一道在哪一步把錯誤擋下來。',
+        { type: 'widget', name: 'm8guard', props: { title: '清理 Downloads：刪除超過 30 天的檔案', files: M8_GUARD_FILES, keepDays: 30, limit: 5, defaults: { bug: true, dry: false, limit: false, backup: false } } },
+        { type: 'heading', id: 'm8-2-code', text: '完整範例：兩個平台的清理腳本' },
+        'PowerShell 版用內建的 `SupportsShouldProcess`：加上這個屬性，腳本就自動有 `-WhatIf`（[[dry-run]]）和 `-Confirm`；`ConfirmImpact = \'High\'` 讓每次刪除前都先問。天數設成必填、限定範圍，空值的 bug 在第一行就被擋下。',
+        { type: 'code', lang: 'powershell', title: 'clean-downloads.ps1', code: [
+          '[CmdletBinding(SupportsShouldProcess, ConfirmImpact = \'High\')]',
+          'param(',
+          '    [Parameter(Mandatory)][ValidateRange(1, 3650)][int]$Days,',
+          '    [string]$Folder = (Join-Path $HOME \'Downloads\'),',
+          '    [int]$MaxFiles = 20',
+          ')',
+          '$ErrorActionPreference = \'Stop\'',
+          '$cutoff = (Get-Date).AddDays(-$Days)',
+          '$targets = @(Get-ChildItem -LiteralPath $Folder -File | Where-Object LastWriteTime -lt $cutoff)',
+          'Write-Host "符合條件：$($targets.Count) 個（早於 $cutoff）"',
+          'if ($targets.Count -gt $MaxFiles) {',
+          '    throw "要刪 $($targets.Count) 個，超過上限 $MaxFiles。確認無誤請加 -MaxFiles"',
+          '}',
+          '$backup = Join-Path $HOME (Join-Path \'cleanup-backup\' (Get-Date -Format \'yyyyMMdd-HHmmss\'))',
+          'foreach ($file in $targets) {',
+          '    if ($PSCmdlet.ShouldProcess($file.FullName, \'備份後刪除\')) {',
+          '        New-Item -ItemType Directory -Path $backup -Force | Out-Null',
+          '        Copy-Item -LiteralPath $file.FullName -Destination $backup',
+          '        Remove-Item -LiteralPath $file.FullName',
+          '    }',
+          '}',
+        ].join('\n') },
+        { type: 'code', lang: 'powershell', title: '使用方式', code: [
+          '.\\clean-downloads.ps1 -Days 30 -WhatIf          # dry-run：每個檔案印一行 What if: ...',
+          '.\\clean-downloads.ps1 -Days 30                  # 每個檔案都會問 [Y] Yes [A] Yes to All ...',
+          '.\\clean-downloads.ps1 -Days 30 -Confirm:$false  # 給排程用：不問，但上限與備份仍然有效',
+        ].join('\n') },
+        'bash／zsh 版反過來設計：**預設就是 dry-run**，要加 `--apply` 才真的刪。`find -exec cp ... -exec rm` 的寫法，只有備份成功的檔案才會被刪。',
+        { type: 'code', lang: 'bash', title: 'clean-downloads.sh', code: [
+          '#!/usr/bin/env bash',
+          'set -euo pipefail',
+          'days="${1:?用法：clean-downloads.sh 天數 [--apply]}"',
+          'mode="${2:-dry-run}"',
+          '[[ "$days" =~ ^[0-9]+$ ]] && (( days >= 1 )) || { echo "天數要是正整數：$days" >&2; exit 2; }',
+          'folder="${CLEAN_DIR:-$HOME/Downloads}"',
+          'max_files=20',
+          'backup="$HOME/cleanup-backup/$(date +%Y%m%d-%H%M%S)"',
+          '',
+          'list_targets() { find "$folder" -maxdepth 1 -type f -mtime +"$days"; }',
+          'count=$(list_targets | wc -l | tr -d " ")',
+          'echo "符合條件：$count 個（超過 $days 天）"',
+          'if (( count > max_files )); then echo "超過上限 $max_files，停止" >&2; exit 1; fi',
+          'if [[ "$mode" != "--apply" ]]; then',
+          '  list_targets',
+          '  echo "（dry-run：什麼都沒刪。確認清單後加 --apply）"',
+          '  exit 0',
+          'fi',
+          'mkdir -p "$backup"',
+          'find "$folder" -maxdepth 1 -type f -mtime +"$days" -exec cp -p {} "$backup/" \\; -exec rm {} \\;',
+          'echo "完成，備份在 $backup"',
+        ].join('\n') },
+        { type: 'table', caption: '常見工具內建的 dry-run（先用它，再拿掉）', head: ['工具', 'dry-run 寫法', '說明'], rows: [
+          ['PowerShell cmdlet', '`-WhatIf`', '支援 ShouldProcess 的指令都有，例如 `Remove-Item`'],
+          ['`git clean`', '`-n`（`--dry-run`）', '預設沒有 `-f` 就拒絕刪除'],
+          ['`robocopy`', '`/L`', '只列出，不複製、不刪除；`/MIR` 會刪掉目的地多出的檔案，特別要先跑'],
+          ['`rsync`', '`-n`（`--dry-run`）', '搭配 `--delete` 時一定先跑'],
+        ] },
+        { type: 'heading', id: 'm8-2-deep', text: '深入：預設安全，還是預設方便' },
+        '兩支範例的取捨不同。PowerShell 版「預設會做，但每個都問」：手動執行很安全，排程時加 `-Confirm:$false` 就關掉詢問，這時只剩上限與備份在保護你。bash 版「預設不做」：忘了加參數時最多白跑一次，代價是排程裡要記得寫 `--apply`。',
+        '要注意 `-WhatIf` 不一定能傳進每一層：腳本模組呼叫另一個腳本模組的函式時，`$WhatIfPreference` 不會被繼承（Microsoft Learn 的 ShouldProcess 文件特別提醒）。所以自己寫的刪除動作，要像範例一樣包在 `ShouldProcess` 裡，而不是假設下層指令會自動照做。',
+        '數量上限擋得住「全部被選中」，擋不住「選錯了但數量正常」；dry-run 擋得住看得見的錯，前提是有人看。AI 代理也適用同樣的原則：只給它需要的工具與權限，危險動作前留[[人工確認點]]（6-3）。',
+      ],
+    },
+    mistakes: [
+      { wrong: '為了省事，排程腳本用自己的管理員帳號或全權限 token。', why: '腳本或金鑰出事時，對方拿到的是你的全部權限；你換密碼時排程也會一起壞。', right: '開一把只有必要權限、有到期日的金鑰，或一個專用的服務帳號。' },
+      { wrong: '刪除腳本第一次就直接對正式資料夾執行。', why: '條件寫錯時沒有任何機會發現，檔案直接消失。', right: '先跑 dry-run 看清單，再加上數量上限和備份。' },
+      { wrong: '備份放在要被刪除或同步的同一個資料夾裡。', why: '下一次清理或 `/MIR` 同步會把備份一起清掉。', right: '備份放在另一個位置，並在執行手冊寫清楚怎麼還原（8-3）。' },
+    ],
+    practice: [
+      { level: '深入思考', type: 'reveal', q: ['你用工作排程器每晚執行 `robocopy D:\\資料 \\\\NAS\\備份 /MIR`。某天外接硬碟 D: 沒接上，或磁碟代號變了。這時會發生什麼事？你會加哪些護欄？'], answer: [
+        '推理：`/MIR` 等於 `/E` 加 `/PURGE`，會刪除目的地有、來源沒有的檔案。如果來源路徑不存在，robocopy 通常會報錯停下；但如果來源存在卻是空的（例如代號變成另一顆空硬碟），它會認為「來源沒有任何檔案」，把 NAS 上的備份全部刪掉。備份工具反而變成刪除工具。',
+        '護欄：執行前檢查來源存在且檔案數大於某個下限；先用 `/L` 跑一次並計算「將刪除」的數量，超過上限就停並通知；NAS 端保留版本或快照，讓鏡像錯誤可以還原；結果寫進日誌並設失敗通知（7-2、7-3）。',
+      ] },
+    ],
+    keypoints: [
+      '最小權限：只給需要的資源、需要的動作、需要的期限。',
+      '自動化用服務帳號或專用金鑰，出事時能單獨停用。',
+      '會刪除或覆寫的腳本，先 dry-run，再加數量上限與備份。',
+    ],
+    sources: ['m8-gh-token', 'm8-shouldprocess', 'm8-robocopy', 'm8-git-clean'],
+  },
+
+  '8-3': {
+    goals: [
+      '用一張表看懂全書九個模組，以及每個模組最重要的一個行動',
+      '照六個步驟，從零做出第一個自動化',
+      '知道哪些內容會過時、多久要重新查一次',
+    ],
+    analogy: {
+      text: [
+        '這一課是捷運路線圖：不教你怎麼開車，只告訴你每一站在哪裡、從哪一站轉乘。忘了細節時，回到這張圖找課號，再回去那一課看。',
+        '路線圖也會改版：新站開通、票價調整。所以最後一段列出「會過時的內容」和更新的方法。',
+      ],
+      limit: ['路線圖上每一站看起來一樣大，但實際上你最常用的只有幾站。第一個自動化通常只需要模組 0、1、2 和 8 的一部分，其他模組等需要時再查。'],
+    },
+    model: {
+      svg: `<svg viewBox="0 0 560 384" role="img" aria-label="全書架構：模組 0 起點決定值不值得做；模組 1 腳本是動作、模組 2 觸發決定何時跑；模組 3 資料、4 網路、5 平台、6 AI 是可以接上的零件；模組 7 可靠性與模組 8 安全包住上面所有東西">
+        <rect x="170" y="10" width="220" height="60" style="fill:var(--m0)" class="stroke-ink" stroke-width="4"/>
+        <text x="280" y="47" text-anchor="middle" font-size="20" font-weight="900" class="on-color">0 起點：值不值得</text>
+        <rect x="40" y="110" width="220" height="60" style="fill:var(--m1)" class="stroke-ink" stroke-width="4"/>
+        <text x="150" y="147" text-anchor="middle" font-size="20" font-weight="900" class="on-color">1 腳本：做什麼</text>
+        <rect x="300" y="110" width="220" height="60" style="fill:var(--m2)" class="stroke-ink" stroke-width="4"/>
+        <text x="410" y="147" text-anchor="middle" font-size="20" font-weight="900" class="on-color">2 觸發：何時跑</text>
+        <path d="M230 70 L150 110 M330 70 L410 110" class="stroke-ink" stroke-width="4"/>
+        <path d="M150 170 V190 M410 170 V190 M81 190 H483" class="stroke-ink" stroke-width="4"/>
+        ${[['3 資料', 'm3'], ['4 網路', 'm4'], ['5 平台', 'm5'], ['6 AI', 'm6']].map(([t, c], i) => `<path d="M${81 + i * 134} 190 V210" class="stroke-ink" stroke-width="4"/><rect x="${20 + i * 134}" y="210" width="122" height="60" style="fill:var(--${c})" class="stroke-ink" stroke-width="4"/><text x="${81 + i * 134}" y="247" text-anchor="middle" font-size="20" font-weight="900" class="on-color">${t}</text>`).join('')}
+        <rect x="20" y="300" width="524" height="70" style="fill:var(--m7)" class="stroke-ink" stroke-width="4"/>
+        <text x="282" y="333" text-anchor="middle" font-size="20" font-weight="900" class="on-color">7 可靠性 ＋ 8 安全</text>
+        <text x="282" y="359" text-anchor="middle" font-size="20" class="on-color">包住上面每一個自動化</text>
+      </svg>`,
+      caption: '先決定值不值得（0），再組出「觸發 → 動作」（1、2），需要時接上資料、網路、平台或 AI（3–6），最後用可靠性與安全包起來（7、8）。',
+    },
+    define: [
+      { term: '執行手冊', en: 'runbook', def: '一頁說明這個自動化做什麼、何時跑、怎麼停、怎麼還原、出事找誰。', example: '專案裡的 `RUNBOOK.md`。' },
+    ],
+    examples: {
+      blocks: [
+        { type: 'heading', id: 'm8-3-map', text: '全書架構：每個模組最重要的一個行動' },
+        { type: 'table', caption: '忘了細節就從課號回去查', head: ['模組', '回答的問題', '最重要的一個行動', '課號'], rows: [
+          ['0 起點', '值不值得自動化？', '動手前先算時間帳：省下的時間要大於寫與維護的時間', '0-1～0-3'],
+          ['1 腳本', '怎麼讓電腦照步驟做？', '把手動步驟寫成可以重跑的腳本，會變的值改成參數', '1-1～1-4'],
+          ['2 觸發', '什麼時候自動開始？', '用排程器或事件觸發，並確認它用的是哪個時區', '2-1～2-3'],
+          ['3 資料', '要處理哪些檔案與表格？', '動檔案之前先備份；資料盡量用 CSV、JSON 這類結構化格式', '3-1～3-3'],
+          ['4 網路', '怎麼跟其他服務交換資料？', '有官方 API 就先用 API，金鑰放環境變數', '4-1～4-3'],
+          ['5 平台', '不寫程式能不能做？', '選平台前先看它的計費單位，估一個月會用多少', '5-1～5-3'],
+          ['6 AI', '需要判斷的步驟怎麼自動化？', '要求結構化輸出，會造成影響的動作前留人工確認點', '6-1～6-3'],
+          ['7 可靠性', '放著跑會不會出事？', '讓任務可以安全重跑，失敗時一定有人收到通知', '7-1～7-3'],
+          ['8 安全', '出事時損失有多大？', '秘密不進程式碼；危險操作先 dry-run、只給最小權限', '8-1～8-2'],
+        ] },
+        { type: 'heading', id: 'm8-3-route', text: '從零到第一個自動化' },
+        { type: 'svg', svg: `<svg viewBox="0 0 440 392" role="img" aria-label="從零到第一個自動化的六步時間軸：挑一件每週重複的小事；手動做一次並寫下步驟；寫成腳本先 dry-run；掛上排程或觸發；加日誌與失敗通知；一個月後回頭算時間帳">
+          <path d="M40 36 V356" class="stroke-ink" stroke-width="4"/>
+          ${M8_ROUTE.map((t, i) => `<circle cx="40" cy="${36 + i * 64}" r="18" style="fill:var(--m${[0, 1, 1, 2, 7, 0][i]})" class="stroke-ink" stroke-width="4"/><text x="40" y="${43 + i * 64}" text-anchor="middle" font-size="20" font-weight="900" class="on-color">${i + 1}</text><text x="72" y="${43 + i * 64}" font-size="20">${t}</text>`).join('')}
+        </svg>`, caption: '第 1 步選得夠小，後面五步才能在一個週末內做完。' },
+        { type: 'list', ordered: true, items: [
+          '**挑題目**：每週至少做一次、步驟固定、做錯也不會出大事。例如「把下載資料夾的發票 PDF 改名後移到報帳資料夾」。',
+          '**手動做一次**：把每個點擊、每個判斷寫成條列。寫不出來的判斷，就是之後要留給人或 AI 的地方。',
+          '**寫成腳本**：照模組 1 寫，會刪除或覆寫的步驟先做 dry-run（8-2），用到的金鑰放保險箱（8-1）。',
+          '**掛上觸發**：手動跑三次都正確，才交給排程（2-1）。',
+          '**加上日誌與通知**：成功、失敗都留紀錄，失敗要通知到你會看的地方（7-2、7-3）。',
+          '**回頭算帳**：一個月後比對實際省下的時間和維護花的時間（0-2）；不划算就關掉。',
+        ] },
+        { type: 'heading', id: 'm8-3-check', text: '上線前檢查清單' },
+        '把一個自動化交給排程之前，逐項勾一次。勾選狀態會存在這台瀏覽器，下次做新的自動化時可以清掉重來。',
+        { type: 'widget', name: 'checklist', props: { key: 'm8-launch', items: [
+          '手動執行至少三次，結果都正確（1-1）',
+          '跑兩次結果一樣，不會重複寄信或重複建立資料（7-1）',
+          '程式碼與 git 裡沒有任何秘密，值放在保險箱或 secrets（8-1）',
+          '金鑰與帳號只有必要的權限，而且有到期日（8-2）',
+          '會刪除或覆寫的步驟，有 dry-run、數量上限與備份（8-2）',
+          '排程的時區確認過，在預期的時間觸發（2-1、2-3）',
+          '每次執行都寫日誌，失敗會通知到你會看的地方（7-2、7-3）',
+          'AI 參與的步驟，會造成影響的動作前有人工確認點（6-3）',
+          '寫好執行手冊：做什麼、怎麼停、怎麼還原、秘密叫什麼名字',
+          '在行事曆排一個月後回頭算時間帳（0-2）',
+        ] } },
+        { type: 'heading', id: 'm8-3-runbook', text: '執行手冊範本' },
+        'checklist 第 9 項的[[執行手冊]]不用長，一頁就好；重點是半年後的你、或接手的同事，看完就知道怎麼停、怎麼救。',
+        { type: 'code', lang: 'markdown', title: 'RUNBOOK.md', code: [
+          '# 每晚報表上傳',
+          '',
+          '- 做什麼：把 `報表/` 裡當天的 Excel 轉成 PDF，上傳到共用資料夾',
+          '- 什麼時候：每天 21:00（台灣時間），工作排程器「nightly-report」',
+          '- 用到的秘密：`WeatherApiKey`（SecretStore）、`DRIVE_TOKEN`（只能寫入 `報表/`）',
+          '- 怎麼停：停用排程「nightly-report」',
+          '- 怎麼還原：備份在 `~/cleanup-backup/日期/`，複製回原位',
+          '- 日誌：`~/logs/nightly-report.log`；失敗會寄信到自己的信箱',
+          '- 上次檢查時間帳：2026-11-26，每週省約 40 分鐘',
+        ].join('\n') },
+        { type: 'heading', id: 'm8-3-dated', text: '會過時的內容與更新方式' },
+        { type: 'table', caption: '本書內容查證到 2026-11-26；下表的項目變得最快', head: ['內容', '為什麼會變', '去哪裡查', '建議多久查一次'], rows: [
+          ['無程式碼平台的方案、價格、免費額度（5-1）', '平台每年調整方案', '各平台官方 pricing 頁', '每 3 個月'],
+          ['AI 模型名稱、CLI 參數、hooks 設定（6-1、6-2）', '模型與工具改版很快', '官方文件與 changelog', '每 3 個月'],
+          ['API 行為與速率限制（4-1、4-2）', '服務改版或停用舊版本', '該服務的 API changelog', '用到時、出錯時'],
+          ['排程器介面、系統設定路徑（2-1、2-2）', '作業系統大版本更新', 'Microsoft Learn、Apple 支援文件', '升級作業系統後'],
+          ['PowerShell、Python、Node 版本（1-1、1-3）', '各自的發行週期', '官方發行說明', '每 6 個月'],
+          ['GitHub Actions 規則與 secrets 上限（2-3、8-1）', '平台政策調整', 'GitHub Docs、GitHub Changelog', '每 6 個月'],
+          ['SecretManagement 模組的支援狀態（8-1）', '官方已停止新功能開發', 'Microsoft Learn 模組頁', '每 6 個月'],
+        ] },
+        '不會過時的是概念：觸發、動作、結果；時間帳；冪等；最小權限；dry-run。工具換了，這些問題還是要回答，所以遇到新工具時，拿上面的架構表逐列問一次就好。',
+        { type: 'heading', id: 'm8-3-deep', text: '深入：什麼時候該拆掉一個自動化' },
+        '自動化也有生命週期。下面三種情況出現時，關掉它通常比修它划算：原本的手動工作已經不存在（流程改了、報表沒人看）；維護時間連續幾個月超過省下的時間；或它依賴的服務改成付費、改了 API，修好的成本大於重寫。',
+        { type: 'table', caption: '退場也要有步驟', head: ['步驟', '做什麼', '為什麼'], rows: [
+          ['1 停用觸發', '先停排程，不刪程式碼', '發現還有人依賴它時，可以馬上恢復'],
+          ['2 觀察一段時間', '等一個完整週期（一週或一個月）', '確認沒有人來問「報表怎麼沒了」'],
+          ['3 撤銷秘密與權限', '刪掉金鑰、停用服務帳號', '沒人用的金鑰是最容易被忽略的外洩來源'],
+          ['4 封存', '程式碼與執行手冊留在 repo，標註停用日期', '之後要重做時，有紀錄可以參考'],
+        ] },
+      ],
+    },
+    mistakes: [
+      { wrong: '第一個自動化就挑「整個月結流程」這種大題目。', why: '步驟多、例外多，做到一半就卡住，也很難驗證對不對。', right: '挑一件每週一次、五分鐘內做完的小事，做成功再往上加。' },
+      { wrong: '自動化上線後沒寫任何說明。', why: '半年後出錯時，你已經不記得排程叫什麼、秘密放哪裡、備份在哪。', right: '寫一頁執行手冊，和程式碼放在一起。' },
+      { wrong: '照書上的價格、版本、參數直接用，不再查。', why: '平台方案、模型名稱、API 行為都會變，書上的數字只代表查證當天。', right: '照「會過時的內容」表定期重查，用到時以官方文件為準。' },
+    ],
+    practice: [
+      { level: '深入思考', type: 'reveal', q: ['你想自動化「每月 5 日從銀行網站下載對帳單 PDF，抽出金額整理成表格，寄給會計」。用全書架構表逐列檢查，會用到哪些模組？哪一步最該留給人確認？'], answer: [
+        '推理：先用 0-2 算帳（一個月一次、每次約 20 分鐘，值不值得取決於維護難度）。觸發是每月排程（2-1）；下載這一步，銀行多半沒有開放 API，只能做網頁自動化（4-3），而登入銀行要處理密碼與兩步驟驗證，這正是 8-1 與 8-2 的範圍：帳號只該有查詢權限，密碼不能寫在腳本裡。抽金額可以用 PDF 解析或 AI 抽取（3-3、6-1），整理成表格與寄信是 3-3。',
+        '結論：最該留人工確認點的是「寄給會計」之前（6-3），因為寄出去收不回來，金額抽錯會直接影響帳務。常見的錯誤想法是先自動化最麻煩的下載步驟；但銀行登入最脆弱、風險最高，實務上常讓人手動下載，自動化只做「PDF 進資料夾之後」的部分。',
+      ] },
+    ],
+    keypoints: [
+      '架構：值不值得（0）→ 觸發與動作（1、2）→ 接上零件（3–6）→ 可靠與安全（7、8）。',
+      '第一個自動化：挑小事、手動做一次、寫腳本先 dry-run、再排程、加通知、回頭算帳。',
+      '價格、模型、API 會過時，概念不會；照表定期重查。',
+    ],
+    sources: ['m8-gh-secrets-ref', 'm8-secretstore'],
+  },
+});
+</script>

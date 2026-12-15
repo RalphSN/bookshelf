@@ -1,0 +1,508 @@
+<script>
+/* ==========================================================================
+   模組 7：維運
+   ========================================================================== */
+defineTerms({
+  '監控': { en: 'monitoring', def: '持續、自動地檢查服務是否活著、回應多快、資源夠不夠，異常時通知人。重點是由機器盯著，不是等使用者來說「網站掛了」。', example: 'Uptime Kuma 每 60 秒打一次 `https://shop.example.com/healthz`，連續失敗就傳訊息。', lesson: '7-1' },
+  '日誌': { en: 'log', def: '程式執行時寫下的紀錄。容器的慣例是寫到標準輸出（stdout）與標準錯誤（stderr），由 Docker 的日誌驅動程式收集，用 `docker logs` 讀。', example: '`{"time":"2026-12-05T03:00:01Z","level":"error","msg":"db timeout"}`', lesson: '7-1' },
+  '3-2-1 備份': { en: '3-2-1 backup rule', def: '資料至少 3 份（正本＋2 份備份）、放在 2 種不同的儲存媒介、其中 1 份在別的地點。目的是任何單一事故（硬碟壞、機房出事、誤刪）都不會讓所有份一起不見。', example: 'VPS 上的資料庫＋同台的每日 dump＋另一家物件儲存上的副本。', lesson: '7-2' },
+  'RPO': { en: 'Recovery Point Objective，復原點目標', def: '出事時最多能接受遺失多久的資料。每天備份一次，最壞情況會遺失將近 24 小時的資料，RPO 就是 24 小時。', example: '訂單系統要求 RPO 1 小時，就不能只靠每日備份。', lesson: '7-2' },
+  'CVE': { en: 'Common Vulnerabilities and Exposures', def: '公開漏洞的編號系統，每個已知漏洞有一個 `CVE-年份-編號`。掃描工具就是拿 image 裡的套件清單去比對 CVE 資料庫。', example: '`CVE-2026-33634`（2026 年 3 月 Trivy 供應鏈攻擊）。', lesson: '7-3' },
+  'image 掃描': { en: 'image scanning', def: '列出 image 裡所有作業系統套件與語言套件的版本，比對已知漏洞（CVE）資料庫，回報哪些套件有漏洞、嚴重程度、有沒有修補版。', example: '`trivy image ghcr.io/you/shop-api:sha-3f9c2a1`', lesson: '7-3' },
+  '非 root 使用者': { en: 'non-root user', def: '讓容器裡的程式用一般使用者身分執行，而不是預設的 root。程式被攻破時，攻擊者拿到的權限就小很多。', example: 'Dockerfile 寫 `USER node`；官方 Node image 內建 uid 1000 的 node 使用者。', lesson: '7-3' },
+  '最小 image': { en: 'minimal image', def: '只放執行程式需要的東西：不帶 shell、套件管理器、編譯工具的基底 image，例如 slim、alpine、distroless。東西越少，漏洞越少，被攻破後能用的工具也越少。', example: '`gcr.io/distroless/nodejs26-debian13:nonroot`', lesson: '7-3' },
+});
+
+defineSources({
+  'm7-logging': { title: 'Docker Docs：Configure logging drivers（預設 json-file、不輪替、建議 local）', url: 'https://docs.docker.com/engine/logging/configure/' },
+  'm7-local-driver': { title: 'Docker Docs：Local file logging driver（預設 20m × 5 份、壓縮）', url: 'https://docs.docker.com/engine/logging/drivers/local/' },
+  'm7-stats': { title: 'Docker Docs：docker container stats（--no-stream、欄位說明）', url: 'https://docs.docker.com/reference/cli/docker/container/stats/' },
+  'm7-logs': { title: 'Docker Docs：docker container logs（--tail、--since、--follow）', url: 'https://docs.docker.com/reference/cli/docker/container/logs/' },
+  'm7-kuma': { title: 'GitHub：louislam/uptime-kuma（Docker 安裝指令、通知方式）', url: 'https://github.com/louislam/uptime-kuma' },
+  'm7-kuma-hub': { title: 'Docker Hub：louislam/uptime-kuma（建議 tag `2`、`latest` 已不建議）', url: 'https://hub.docker.com/r/louislam/uptime-kuma' },
+  'm7-volume-backup': { title: 'Docker Docs：Volumes（Back up, restore, or migrate data volumes）', url: 'https://docs.docker.com/engine/storage/volumes/' },
+  'm7-dependabot': { title: 'GitHub Docs：Dependabot supported ecosystems（docker、docker-compose、github-actions）', url: 'https://docs.github.com/en/code-security/dependabot/ecosystems-supported-by-dependabot/supported-ecosystems-and-repositories' },
+  'm7-pgdump': { title: 'PostgreSQL 文件：pg_dump（運作中也能產生一致的備份、-Fc 自訂格式）', url: 'https://www.postgresql.org/docs/current/app-pgdump.html' },
+  'm7-watchtower': { title: 'GitHub：containrrr/watchtower（2025-12-17 封存，唯讀）', url: 'https://github.com/containrrr/watchtower' },
+  'm7-best-practices': { title: 'Docker Docs：Building best practices（USER、最小基底、digest 釘選、--pull 重建）', url: 'https://docs.docker.com/build/building/best-practices/' },
+  'm7-node-bp': { title: 'nodejs/docker-node：Docker and Node.js Best Practices（內建 node 使用者 uid 1000）', url: 'https://github.com/nodejs/docker-node/blob/main/docs/BestPractices.md' },
+  'm7-distroless': { title: 'GitHub：GoogleContainerTools/distroless（Debian 13、nodejs26、nonroot tag）', url: 'https://github.com/GoogleContainerTools/distroless' },
+  'm7-dhi': { title: 'Docker Blog：Docker Hardened Images 免費開放（Apache 2.0）', url: 'https://www.docker.com/blog/docker-hardened-images-for-every-developer/' },
+  'm7-container-spec': { title: 'Docker Docs：Compose container spec（user、read_only、cap_drop、security_opt、tmpfs）', url: 'https://docs.docker.com/reference/compose-file/container-spec/' },
+  'm7-trivy': { title: 'Trivy 文件：Container Image 掃描', url: 'https://trivy.dev/latest/docs/target/container_image/' },
+  'm7-trivy-action': { title: 'GitHub：aquasecurity/trivy-action（README 範例 v0.36.0）', url: 'https://github.com/aquasecurity/trivy-action' },
+  'm7-trivy-incident': { title: 'Aqua Security：GHSA-69fq-xp46-6x23（2026-03 Trivy 供應鏈攻擊、受影響版本）', url: 'https://github.com/aquasecurity/trivy/security/advisories/GHSA-69fq-xp46-6x23' },
+  'm7-scout': { title: 'Docker Docs：docker scout cves（--only-severity、--only-fixed、--exit-code）', url: 'https://docs.docker.com/reference/cli/docker/scout/cves/' },
+});
+
+/* 圖用的小工具：方框、箭頭 */
+function m7Box(x, y, w, h, color, title, sub) {
+  const look = color ? `style="fill:var(--${color})" class="stroke-ink"` : 'class="fill-surface stroke-ink"';
+  const ink = color ? ' class="on-color"' : '';
+  const ty = sub ? y + h / 2 - 4 : y + h / 2 + 7;
+  return `<rect x="${x}" y="${y}" width="${w}" height="${h}" ${look} stroke-width="3"/>`
+    + `<text x="${x + w / 2}" y="${ty}" text-anchor="middle" font-size="19" font-weight="900"${ink}>${title}</text>`
+    + (sub ? `<text x="${x + w / 2}" y="${y + h / 2 + 20}" text-anchor="middle" font-size="18"${ink}>${sub}</text>` : '');
+}
+function m7Marker(id) {
+  return `<defs><marker id="${id}" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" class="fill-ink"/></marker></defs>`;
+}
+function m7Line(d, id) { return `<path d="${d}" class="stroke-ink" stroke-width="3" fill="none" marker-end="url(#${id})"/>`; }
+
+const M7_MB = 1024 * 1024;
+function m7FormatMb(mb) { return mb >= 1024 ? `${(mb / 1024).toFixed(1)} GB` : `${Math.round(mb)} MB`; }
+
+const M7_COMPOSE_OBS = `# compose.yaml（節錄）：日誌上限＋外部監控
+services:
+  api:
+    image: ghcr.io/you/shop-api:sha-3f9c2a1
+    restart: unless-stopped
+    logging:
+      driver: local
+      options:
+        max-size: "10m"
+        max-file: "5"
+
+  uptime-kuma:
+    image: louislam/uptime-kuma:2
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:3001:3001"
+    volumes:
+      - kuma_data:/app/data
+
+volumes:
+  kuma_data:
+`;
+
+const M7_BACKUP_SH = `#!/usr/bin/env bash
+# 用法：./backup.sh（每天由 cron 執行）；備份放 ./backups，各保留最新 7 份
+set -euo pipefail
+cd "$(dirname "$0")"
+STAMP=$(date -u +%Y%m%dT%H%MZ)
+mkdir -p backups
+
+# 1. 資料庫：pg_dump 產生一致的快照，先寫在容器裡再複製出來
+docker compose exec -T db pg_dump -U app -d shop -Fc -f /tmp/shop.dump
+docker compose cp db:/tmp/shop.dump "backups/shop-$STAMP.dump"
+docker compose exec -T db rm /tmp/shop.dump
+
+# 2. 上傳檔案的 volume：用一個用完即丟的容器打包
+docker run --rm -v shop_uploads:/data:ro -v "$PWD/backups:/backup" alpine \\
+  tar czf "/backup/uploads-$STAMP.tgz" -C /data .
+
+# 3. 各只留最新 7 份
+ls -1t backups/shop-*.dump | tail -n +8 | xargs -r rm --
+ls -1t backups/uploads-*.tgz | tail -n +8 | xargs -r rm --
+`;
+
+const M7_RESTORE_SH = `# 還原到「新的」volume 與資料庫，驗證沒問題再換上，不直接蓋掉線上資料
+docker volume create shop_uploads_restore
+docker run --rm -v shop_uploads_restore:/data -v "$PWD/backups:/backup:ro" alpine \\
+  tar xzf /backup/uploads-20261205T0300Z.tgz -C /data
+docker run --rm -v shop_uploads_restore:/data:ro alpine ls -la /data
+
+docker compose exec -T db createdb -U app shop_restore
+docker compose cp backups/shop-20261205T0300Z.dump db:/tmp/shop.dump
+docker compose exec -T db pg_restore -U app -d shop_restore /tmp/shop.dump
+docker compose exec -T db psql -U app -d shop_restore -c "SELECT count(*) FROM orders;"
+`;
+
+const M7_DEPENDABOT = `# .github/dependabot.yml：每週檢查基底 image、compose 裡的 image、workflow 的 action
+version: 2
+updates:
+  - package-ecosystem: "docker"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+  - package-ecosystem: "docker-compose"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+`;
+
+const M7_DOCKERFILE = `# syntax=docker/dockerfile:1
+FROM node:26-slim AS deps
+WORKDIR /app
+COPY package.json package-lock.json ./
+RUN npm ci --omit=dev
+
+FROM node:26-slim
+ENV NODE_ENV=production
+WORKDIR /app
+COPY --from=deps /app/node_modules ./node_modules
+COPY package.json ./
+COPY src ./src
+USER node
+EXPOSE 3000
+CMD ["node", "src/server.ts"]
+`;
+
+const M7_DISTROLESS = `# 最終階段換成 distroless：沒有 shell、沒有套件管理器，預設就是非 root
+FROM gcr.io/distroless/nodejs26-debian13:nonroot
+WORKDIR /app
+COPY --from=deps /app/node_modules ./node_modules
+COPY package.json ./
+COPY src ./src
+EXPOSE 3000
+CMD ["src/server.ts"]
+`;
+
+const M7_HARDEN_COMPOSE = `services:
+  api:
+    image: ghcr.io/you/shop-api:sha-3f9c2a1
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+`;
+
+const M7_SCAN_STEPS = `      # 接在 6-1 workflow 的 Build and push 之前：先建一份只在 runner 上的 image 來掃
+      - name: Build for scan
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          load: true
+          tags: shop-api:scan
+          cache-from: type=gha
+
+      - name: Scan image
+        uses: aquasecurity/trivy-action@v0.36.0   # 實務上換成完整 commit SHA
+        with:
+          image-ref: shop-api:scan
+          format: table
+          exit-code: '1'
+          ignore-unfixed: true
+          severity: CRITICAL,HIGH
+`;
+
+defineLessons({
+  '7-1': {
+    goals: [
+      '用 `docker logs`、`docker stats` 查一個容器現在的狀況',
+      '幫容器日誌設上限，不讓硬碟被日誌塞滿',
+      '用放在外面的監控服務抓「網站掛了」，而不是等使用者來說',
+    ],
+    analogy: {
+      text: ['開車時你看兩樣東西：儀表板告訴你「現在」車速、油量、引擎溫度正不正常；行車記錄器記下「過去」發生了什麼，出事後拿來還原經過。', '[[監控]]是儀表板，[[日誌]]是行車記錄器。`docker stats` 像油量表，外部監控像胎壓警示：不用你一直盯著，異常時自己叫。'],
+      limit: ['行車記錄器的記憶卡滿了會自動覆蓋最舊的影片；Docker 預設的日誌寫法（json-file）**不會**，一直寫到硬碟滿為止。這課有一半就是在處理這個差別。'],
+    },
+    model: {
+      svg: `<svg viewBox="0 0 560 280" role="img" aria-label="三個問題與對應的工具：服務活著嗎，用外部監控與健康檢查；吃了多少資源，用 docker stats；發生了什麼事，用 docker logs 讀日誌">
+        ${m7Box(10, 10, 260, 50, '', '要回答的問題', '')}
+        ${m7Box(290, 10, 260, 50, '', '用什麼看', '')}
+        ${m7Box(10, 76, 260, 56, 'm3', '活著嗎？', '')}
+        ${m7Box(290, 76, 260, 56, 'm3', '外部監控＋健康檢查', '')}
+        ${m7Box(10, 146, 260, 56, 'm2', '吃了多少資源？', '')}
+        ${m7Box(290, 146, 260, 56, 'm2', 'docker stats', '')}
+        ${m7Box(10, 216, 260, 56, 'm4', '發生了什麼事？', '')}
+        ${m7Box(290, 216, 260, 56, 'm4', 'docker logs（日誌）', '')}
+      </svg>`,
+      caption: '出事時的順序通常是：監控先叫 → 看 stats 是不是資源耗盡 → 讀日誌找原因。',
+    },
+    define: [
+      { term: '監控', en: 'monitoring', def: '由機器持續檢查服務狀態，異常時通知人。', example: '每 60 秒打一次 `/healthz`。' },
+      { term: '日誌', en: 'log', def: '程式寫到 stdout／stderr 的紀錄，由 Docker 收集。', example: '`docker logs api`' },
+    ],
+    examples: {
+      blocks: [
+        { type: 'heading', id: 'read', text: '先會看：logs 與 stats' },
+        { type: 'code', lang: 'bash', title: '最常用的幾個查看指令（依官方文件，未實跑）', code: '# 最後 100 行，接著持續顯示新的（Ctrl+C 離開，容器不受影響）\ndocker logs --tail 100 -f api\n\n# 只看最近 15 分鐘\ndocker logs --since 15m api\n\n# Compose 專案：看某個服務、或全部服務混在一起看\ndocker compose logs -f --tail 50 api\n\n# 每個容器的 CPU、記憶體、網路、磁碟 I/O；--no-stream 只取一次，適合寫進腳本\ndocker stats --no-stream' },
+        { type: 'table', head: ['`docker stats` 欄位', '意思', '要警覺的情況'], rows: [
+          ['CPU %', '占主機 CPU 的比例', '長時間接近 100% × 核心數'],
+          ['MEM USAGE / LIMIT', '用了多少記憶體／上限', '一直往上爬不下來：可能記憶體洩漏'],
+          ['NET I/O', '收發的網路流量', '突然暴增：被大量請求或有人在抓資料'],
+          ['BLOCK I/O', '讀寫磁碟的量', '日誌或暫存檔寫太兇'],
+          ['PIDS', '行程與執行緒數', '一直增加：可能有子行程沒收掉'],
+        ], caption: 'Windows 容器不顯示 MEM % 與 PIDS；這本書用的都是 Linux 容器。' },
+        '容器的慣例是把日誌寫到 stdout／stderr，不要寫進容器裡的檔案。寫進檔案的話，`docker logs` 看不到、容器刪掉就沒了、檔案還會讓容器越長越大。Node 的 `console.log` 與 `console.error` 本來就寫到 stdout／stderr，不用額外設定。',
+        { type: 'heading', id: 'rotate', text: '日誌會把硬碟塞滿' },
+        { type: 'svg', svg: `<svg viewBox="0 0 560 250" role="img" aria-label="日誌的路線：程式寫到 stdout 與 stderr，Docker 的日誌驅動程式收集後寫成主機上的檔案，docker logs 從這些檔案讀。預設的 json-file 不輪替，local 驅動程式預設保留 5 個 20MB 的檔案">
+          ${m7Marker('m7a1')}
+          ${m7Box(10, 30, 120, 80, 'm1', '程式', 'console.log')}
+          ${m7Box(160, 30, 120, 80, 'm2', 'stdout', 'stderr')}
+          ${m7Box(310, 30, 120, 80, 'm5', '日誌驅動', 'Docker')}
+          ${m7Box(460, 30, 90, 80, 'm4', '檔案', '主機')}
+          ${m7Line('M130 70 H158', 'm7a1')}${m7Line('M280 70 H308', 'm7a1')}${m7Line('M430 70 H458', 'm7a1')}
+          ${m7Box(10, 150, 260, 84, 'danger', 'json-file（預設）', '不輪替，一直長大')}
+          ${m7Box(290, 150, 260, 84, 'success', 'local（建議）', '預設 20MB × 5 份')}
+        </svg>`, caption: '同一個指令 `docker logs`，讀的是主機上的檔案。檔案有沒有上限，取決於日誌驅動程式的設定。' },
+        'Docker 官方文件寫明：預設的日誌驅動程式是 `json-file`，而且預設不做輪替，檔案會一直長大；文件建議改用 `local` 驅動程式，它預設保留 5 個 20 MB 的檔案並壓縮，每個容器最多約 100 MB。拉下面的拉桿，看一個普通的 API 一個月會寫出多少日誌。',
+        { type: 'widget', name: 'knobs', props: {
+          title: '不輪替的日誌一個月有多大',
+          sliders: [
+            { id: 'lines', label: '每分鐘幾行日誌', min: 10, max: 2000, step: 10, value: 120 },
+            { id: 'bytes', label: '每行平均大小', min: 50, max: 1000, step: 10, value: 200, unit: 'bytes' },
+            { id: 'days', label: '經過天數', min: 1, max: 365, step: 1, value: 30, unit: '天' },
+          ],
+          compute: (v) => {
+            const perDayMb = (v.lines * 60 * 24 * v.bytes) / M7_MB;
+            const totalMb = perDayMb * v.days;
+            const capMb = 100;
+            return {
+              rows: [
+                { label: '每天新增', value: m7FormatMb(perDayMb), ratio: perDayMb / 1024 },
+                { label: `json-file 不輪替（${v.days} 天）`, value: m7FormatMb(totalMb), ratio: totalMb / 10240 },
+                { label: 'local 預設上限', value: m7FormatMb(capMb), ratio: capMb / 10240 },
+              ],
+              note: `每分鐘 ${v.lines} 行、每行 ${v.bytes} bytes，${v.days} 天後約 **${m7FormatMb(totalMb)}**，還沒算 json-file 每行另外加上的時間與欄位。用 local 驅動程式時，不管跑多久都停在約 100 MB。長條以 10 GB 為滿格。`,
+            };
+          },
+        } },
+        { type: 'heading', id: 'worked', text: '完整範例：日誌設上限，再加一個外部監控' },
+        { type: 'code', lang: 'yaml', title: 'compose.yaml（節錄）', code: M7_COMPOSE_OBS },
+        { type: 'unverified', body: ['依 Docker 與 Uptime Kuma 官方文件撰寫，YAML 用 parser 檢查過，**未實跑**。`logging` 設定只對新建立的容器生效，改完要 `docker compose up -d` 讓容器重建。'] },
+        { type: 'list', items: [
+          '`logging` 寫在每個服務上：`local` 驅動程式，單檔 10 MB、保留 5 份。想讓整台主機的所有容器都套用，可以改 `/etc/docker/daemon.json` 的 `log-driver`，改完要重啟 Docker，而且只影響之後新建的容器。',
+          'Uptime Kuma 是可以自架的監控服務：在網頁上新增「HTTP(s)」監控項目，填 `https://shop.example.com/healthz`，設定檢查間隔與通知方式（Telegram、Discord、Email 等）。官方 Docker Hub 頁面建議用 `2` 這個 tag，不要用 `latest`。',
+          '埠綁在 `127.0.0.1`：管理介面不對外公開，要用時透過 SSH 通道連，或像 5-2 一樣經過 Caddy 加上 HTTPS 與登入。',
+        ] },
+        { type: 'heading', id: 'deep', text: '深入：監控要放在被監控的機器外面' },
+        '上面的 Uptime Kuma 和 API 在同一台 VPS 上。如果整台 VPS 當機、斷網或硬碟滿了，Uptime Kuma 也跟著掛，誰都不會通知你。這和《自動化》7-3 的心跳監控是同一個道理：「根本沒在跑」只能從外面發現。',
+        { type: 'table', head: ['監控放在', '抓得到', '抓不到'], rows: [
+          ['同一台主機', '單一容器掛掉、回應變慢、某個服務的健康檢查失敗', '整台主機當機、斷網、硬碟滿到 Docker 無法運作'],
+          ['另一台主機或外部服務', '外面的使用者看到的狀態：DNS、憑證、網路、整台掛掉', '內部細節（要回去看 stats 與日誌）'],
+          ['兩者都有', '大部分情況', '監控服務本身出事：讓兩邊互相監控'],
+        ] },
+        '規模變大之後，常見的組合是 Prometheus 收集數值、Grafana 畫圖表、Loki 收集日誌。它們功能多、設定也多，一台 VPS 跑幾個服務時，`docker stats`＋日誌上限＋一個外部的 HTTP 監控就夠用；等你需要「過去 30 天的記憶體曲線」這種問題時再加。',
+      ],
+    },
+    mistakes: [
+      { wrong: '沒有設定日誌驅動程式，服務跑了半年。', why: '預設 json-file 不輪替，日誌一直累積，某天硬碟滿了，資料庫寫不進去，整台主機跟著出事。', right: '每個服務設 `logging: driver: local`（或 json-file 加 `max-size`、`max-file`），或在 daemon.json 統一設定。' },
+      { wrong: '程式把日誌寫到容器裡的 `/app/logs/app.log`。', why: '`docker logs` 看不到；檔案留在容器的可寫層，越長越大，容器重建就消失。', right: '寫到 stdout／stderr，讓 Docker 收集；需要長期保存再由日誌驅動程式送到集中的地方。' },
+      { wrong: '監控服務和要監控的網站放在同一台 VPS，就以為有監控了。', why: '主機整台掛掉時監控也一起掛，不會發出任何通知。', right: '至少一個監控放在別的地方（另一台主機或外部服務），從使用者的角度打網址。' },
+    ],
+    practice: [
+      { level: '深入思考', type: 'reveal', q: ['某天凌晨你收到 Uptime Kuma 通知：`/healthz` 逾時。你 SSH 進去，`docker compose ps` 顯示 api 是 running（healthy）。請列出你接下來的排查順序，以及每一步在找什麼。'], answer: ['矛盾點：容器內部的健康檢查說健康，外部監控說逾時。所以問題多半在「容器到外面」這一段，而不是程式本身。', '第一步：在主機上直接 `curl -I http://127.0.0.1:...` 或進到 Caddy 容器打 `http://api:3000/healthz`，確認 API 對內是好的。', '第二步：看 Caddy 的日誌（`docker compose logs --tail 100 caddy`），找憑證更新失敗、上游連線錯誤。', '第三步：`docker stats --no-stream` 看是不是某個容器把 CPU 或記憶體吃光，讓 Caddy 回應不了；再看 `df -h` 確認硬碟沒滿。', '第四步：從外面查 DNS 與網路（網域是否過期、防火牆規則是否被改）。外部監控能看到這些，容器內的健康檢查看不到，這正是兩種監控要一起用的原因。'] },
+    ],
+    keypoints: [
+      '`docker logs` 讀日誌、`docker stats` 看資源；程式把日誌寫到 stdout／stderr。',
+      'Docker 預設的 json-file 不輪替，每個服務都要設日誌上限，建議用 local 驅動程式。',
+      '至少一個監控放在被監控的主機外面，從使用者的角度打網址。',
+    ],
+    sources: ['m7-logs', 'm7-stats', 'm7-logging', 'm7-local-driver', 'm7-kuma', 'm7-kuma-hub'],
+  },
+
+  '7-2': {
+    goals: [
+      '分辨哪些東西要備份、哪些不用（image 不用）',
+      '用 `pg_dump` 與暫時容器備份資料庫和 volume，並實際還原驗證',
+      '用固定的 image tag 加 Dependabot 安全地更新，而不是讓伺服器自己更新',
+    ],
+    analogy: {
+      text: ['換新手機前，你會先把照片、聊天紀錄備份到雲端；App 本身不用備份，因為新手機上重新下載就有。最怕的是備份做了，換機時才發現還原不了。', '容器也一樣：[[image]] 是 App，registry 上隨時拉得回來；[[volume]] 與資料庫是照片，丟了就沒了。備份要有，還要定期試著還原一次。'],
+      limit: ['手機備份通常由系統自動處理、自動驗證；伺服器上沒有人會幫你做，排程、保留幾份、異地複製、還原演練都要自己安排。'],
+    },
+    model: {
+      svg: `<svg viewBox="0 0 560 330" role="img" aria-label="要備份什麼：image 不用備份，registry 上有，也能從原始碼重建；compose.yaml 與 Caddyfile 放進 git；秘密與 .env 放在密碼管理器；volume 與資料庫一定要備份，而且要異地保存">
+        ${m7Box(10, 10, 250, 50, '', '東西', '')}
+        ${m7Box(280, 10, 270, 50, '', '怎麼保存', '')}
+        ${m7Box(10, 74, 250, 54, 'neutral', 'image', '')}
+        ${m7Box(280, 74, 270, 54, 'neutral', '不用：registry 有', '')}
+        ${m7Box(10, 140, 250, 54, 'm2', 'compose.yaml、Caddyfile', '')}
+        ${m7Box(280, 140, 270, 54, 'm2', '放進 git', '')}
+        ${m7Box(10, 206, 250, 54, 'm5', '.env、密碼、金鑰', '')}
+        ${m7Box(280, 206, 270, 54, 'm5', '密碼管理器，不進 git', '')}
+        ${m7Box(10, 272, 250, 54, 'm7', 'volume、資料庫', '')}
+        ${m7Box(280, 272, 270, 54, 'm7', '定期備份＋異地＋還原', '')}
+      </svg>`,
+      caption: '只有最後一列是「丟了就救不回來」的東西，備份的力氣都花在這裡。',
+    },
+    define: [
+      { term: '3-2-1 備份', en: '3-2-1 backup rule', def: '3 份資料、2 種媒介、1 份在別的地點。', example: '正本＋本機 dump＋異地副本。' },
+      { term: 'RPO', en: 'Recovery Point Objective', def: '最多能接受遺失多久的資料。', example: '每天備份一次，RPO 約 24 小時。' },
+    ],
+    examples: {
+      blocks: [
+        { type: 'heading', id: 'worked', text: '完整範例：每天備份資料庫與上傳檔案' },
+        '情境：`shop` 專案用 Compose 跑 `api`、`db`（PostgreSQL）兩個服務，使用者上傳的商品照片放在名為 `uploads` 的 [[volume]]。Compose 建立的 volume 名稱會加上專案名稱當前綴，所以在主機上叫 `shop_uploads`（`docker volume ls` 可以確認）。',
+        { type: 'code', lang: 'bash', title: '/srv/shop/backup.sh', code: M7_BACKUP_SH },
+        { type: 'unverified', body: ['依 Docker 與 PostgreSQL 官方文件撰寫，`bash -n` 檢查過語法，**未實跑**。第一次執行前，先單獨跑 `ls -1t backups/shop-*.dump | tail -n +8` 看會刪到哪些檔，確認清單正確再讓腳本自動刪。'] },
+        { type: 'list', items: [
+          '資料庫用 `pg_dump`：它在資料庫運作中也能產生一致的快照。直接打包 PostgreSQL 的資料夾，可能剛好拍到寫到一半的狀態，還原時資料庫起不來。`-Fc` 是自訂格式，還原時可以只挑部分資料表。細節見《資料庫與 SQL》7-3。',
+          '`pg_dump` 先寫在容器的 `/tmp`，再用 `docker compose cp` 複製出來，不透過 `>` 轉向。Windows PowerShell 5.1 的 `>` 會把輸出當文字重新編碼，可能弄壞二進位檔，這個寫法不受影響。',
+          'volume 用 Docker 官方文件的做法：開一個用完即丟的容器（`--rm`），同時掛上要備份的 volume（唯讀 `:ro`）與主機上的備份資料夾，在裡面用 `tar` 打包。',
+        ] },
+        { type: 'tabs', label: '在自己電腦上備份 volume', tabs: [
+          { label: 'macOS／Linux', blocks: [{ type: 'code', lang: 'bash', title: 'Docker Desktop 上的 volume 打包到目前資料夾', code: 'mkdir -p backups\ndocker run --rm -v shop_uploads:/data:ro -v "$PWD/backups:/backup" alpine \\\n  tar czf /backup/uploads.tgz -C /data .' }] },
+          { label: 'Windows PowerShell', blocks: [{ type: 'code', lang: 'pwsh', title: 'Docker Desktop 上的 volume 打包到目前資料夾', code: 'New-Item -ItemType Directory -Force backups | Out-Null\ndocker run --rm -v shop_uploads:/data:ro -v "${PWD}/backups:/backup" alpine `\n  tar czf /backup/uploads.tgz -C /data .' }] },
+        ] },
+        { type: 'heading', id: 'restore', text: '沒還原過的備份不算備份' },
+        { type: 'code', lang: 'bash', title: '還原演練：還原到新的地方，驗證後再決定要不要換上', code: M7_RESTORE_SH },
+        '還原演練的重點是「還原到新的地方」：新的 volume、新的資料庫名稱。驗證筆數、抽查幾筆資料、確認照片打得開，都沒問題才考慮換上。直接還原到線上的 volume，萬一備份本身是壞的，就連最後一份好資料都蓋掉了。',
+        { type: 'heading', id: 'rpo', text: '備份多久一次、留幾份' },
+        '下面的拉桿試算三件事：最壞會遺失多少資料（[[RPO]]）、最舊能回到多久以前、要多少空間。照 [[3-2-1 備份]]原則，異地還要再放一份，空間要再乘上去。',
+        { type: 'widget', name: 'knobs', props: {
+          title: '備份頻率與保留份數',
+          sliders: [
+            { id: 'every', label: '每隔幾小時備份一次', min: 1, max: 168, step: 1, value: 24, unit: '小時' },
+            { id: 'keep', label: '保留幾份', min: 1, max: 60, step: 1, value: 7, unit: '份' },
+            { id: 'size', label: '每份大小', min: 10, max: 10000, step: 10, value: 500, unit: 'MB' },
+          ],
+          compute: (v) => {
+            const oldestHours = v.every * v.keep;
+            const localMb = v.size * v.keep;
+            const fmtHours = (h) => (h >= 48 ? `${(h / 24).toFixed(1).replace(/\.0$/, '')} 天` : `${h} 小時`);
+            return {
+              rows: [
+                { label: '最壞遺失（RPO）', value: fmtHours(v.every), ratio: v.every / 168 },
+                { label: '最舊能回到', value: `${fmtHours(oldestHours)}前`, ratio: oldestHours / (24 * 90) },
+                { label: '本機空間', value: m7FormatMb(localMb), ratio: localMb / (100 * 1024) },
+                { label: '加上異地一份的總空間', value: m7FormatMb(localMb * 2), ratio: (localMb * 2) / (100 * 1024) },
+              ],
+              note: `每 ${v.every} 小時備份、留 ${v.keep} 份：最壞遺失 ${fmtHours(v.every)}的資料，最舊能回到 ${fmtHours(oldestHours)}前。「最舊能回到」很重要：資料在三天前就被程式寫壞、今天才發現時，只留 2 天的備份全都是壞的。`,
+            };
+          },
+        } },
+        { type: 'heading', id: 'update', text: '更新：釘版本、先備份、能退回' },
+        { type: 'svg', svg: `<svg viewBox="0 0 560 270" role="img" aria-label="更新流程：先備份，改 compose 裡的 tag，docker compose pull，up -d --wait 等健康檢查，檢查功能；失敗就改回舊 tag 再 up">
+          ${m7Marker('m7a2')}
+          ${m7Box(10, 20, 120, 76, 'm7', '1 備份', '')}
+          ${m7Box(150, 20, 120, 76, 'm2', '2 改 tag', 'git 留紀錄')}
+          ${m7Box(290, 20, 120, 76, 'm2', '3 pull', '先下載')}
+          ${m7Box(430, 20, 120, 76, 'm3', '4 up --wait', '等健康')}
+          ${m7Line('M130 58 H148', 'm7a2')}${m7Line('M270 58 H288', 'm7a2')}${m7Line('M410 58 H428', 'm7a2')}
+          ${m7Box(430, 170, 120, 76, 'm3', '5 檢查', '功能正常')}
+          ${m7Box(150, 170, 200, 76, 'danger', '失敗：改回舊 tag', '再 up；必要時還原')}
+          ${m7Line('M490 96 V168', 'm7a2')}
+          ${m7Line('M430 208 H352', 'm7a2')}
+        </svg>`, caption: '第 3 步先 `pull`：下載可能要幾分鐘，這段時間舊版照常服務；真正換版只在第 4 步那幾秒。' },
+        { type: 'table', head: ['寫法', '例子', '問題'], rows: [
+          ['不寫 tag', '`image: postgres`', '等於 `latest`：哪天重建就可能跳一個主版本'],
+          ['主版本', '`image: postgres:19`', '小版本自動跟上；主版本不會亂跳。適合資料庫'],
+          ['完整版本', '`image: caddy:2.10.2`（示意）', '完全可重現；要靠 Dependabot 提醒更新'],
+          ['digest', '`image: caddy@sha256:…`', '最嚴格，連同名 tag 被換掉也不受影響'],
+        ], caption: '自己的 app 用 6-1 的 `sha-` tag；第三方 image 至少釘到主版本。' },
+        '要怎麼知道有新版？讓 Dependabot 每週檢查，有新版就開 PR，你看過變更說明、CI 通過再合併部署。GitHub 文件列出它支援 `docker`（Dockerfile 的 `FROM`）、`docker-compose`（compose 檔的 `image`）與 `github-actions`（6-1 提到的 action 版本）。',
+        { type: 'code', lang: 'yaml', title: '.github/dependabot.yml', code: M7_DEPENDABOT },
+        { type: 'legacy', title: '舊做法 → 現在的做法', rows: [
+          ['在伺服器上跑 Watchtower，自動拉新 image、自動重啟容器', 'containrrr/watchtower 已在 2025-12-17 封存（唯讀）。改用 Dependabot 開 PR，由人審過、CI 驗過再部署；社群分支存在，但沒有原專案的維護保證'],
+        ], note: '自動更新跳過了「先備份」與「失敗能退回」。' },
+        { type: 'heading', id: 'deep', text: '深入：資料庫的主版本不能直接換 tag' },
+        '把 `postgres:18` 改成 `postgres:19`，新版容器掛上舊版留下的資料資料夾時會拒絕啟動：PostgreSQL 每個主版本的資料檔格式不同。正確做法是用舊版 `pg_dump` 匯出、新版建一個新的 volume 再匯入（或用 `pg_upgrade`）；舊 volume 留著，失敗時改回舊 tag 就能回去。',
+        '這也是要「異地」的原因：同一台 VPS 上的 dump 防得了誤刪與升級失敗，防不了主機被刪、帳號被盜、機房事故。異地那一份最好放在另一家服務商、用另一組帳號密碼，攻擊者拿到 VPS 也碰不到它。',
+      ],
+    },
+    mistakes: [
+      { wrong: '用 `tar` 直接打包正在運作的 PostgreSQL 資料 volume 當備份。', why: '打包的同時資料庫還在寫，拍到的可能是不一致的狀態，還原後資料庫起不來或資料損毀。', right: '資料庫用 `pg_dump`；一般檔案的 volume 才用 tar，或先停服務再打包。' },
+      { wrong: '備份排程跑了一年，從沒試過還原。', why: '備份可能早就是空檔、權限錯、少了某個 volume，等到真的要用才發現。', right: '定期（例如每月）還原到新的 volume 與資料庫，驗證筆數與內容；備份腳本也要加監控（7-1、《自動化》7-3）。' },
+      { wrong: 'compose 寫 `image: postgres:latest`，或用自動更新工具讓它自己換版。', why: '某次重建就跳到新的主版本，資料格式不相容，資料庫起不來。', right: '至少釘到主版本，更新走「備份 → 改 tag → pull → up --wait → 檢查」，失敗改回舊 tag。' },
+    ],
+    practice: [
+      { level: '深入思考', type: 'reveal', q: ['你的備份每天 03:00 跑、留 7 份，全部存在同一台 VPS 的 `/srv/shop/backups`。請找出這個設計在三種事故下各會發生什麼：(1) 程式 bug 從 10 天前開始默默寫錯資料；(2) VPS 被雲端商誤刪；(3) 有人拿到 SSH 權限、跑了勒索程式。再提出改法。'], answer: ['(1) 10 天前就開始寫錯：7 份備份都在錯誤發生之後，全部都包含錯誤資料，救不回「錯誤之前」的狀態。改法：保留策略分層，例如每日留 7 份、每週留 4 份、每月留 6 份，讓最舊能回到幾個月前。', '(2) VPS 被刪：正本和全部備份在同一台，一起消失。改法：每天把最新一份複製到別家服務的物件儲存（3-2-1 的那個 1）。', '(3) 勒索程式：攻擊者有 VPS 權限，就能刪掉或加密 VPS 上的備份，甚至用 VPS 上存的憑證去刪異地備份。改法：異地備份用「只能寫、不能刪」的憑證，並開啟物件儲存的版本保留或不可變更（object lock）功能，讓舊版本在保留期內刪不掉。', '最後補一句：三種情況都要靠還原演練才能確認改法真的有效。'] },
+    ],
+    keypoints: [
+      'image 不用備份；volume 與資料庫才要備份，資料庫用 pg_dump，並照 3-2-1 放一份在異地。',
+      '還原演練還原到新的 volume 與資料庫，驗證後才換上；沒還原過的備份不算備份。',
+      '更新前先備份、釘版本、用 Dependabot 開 PR；資料庫主版本要匯出匯入，不能只改 tag。',
+    ],
+    sources: ['m7-volume-backup', 'm7-pgdump', 'm7-dependabot', 'm7-watchtower'],
+  },
+
+  '7-3': {
+    goals: [
+      '讓容器用非 root 使用者執行，說出 root 在容器裡的風險',
+      '用 Trivy 或 Docker Scout 掃描 image，並放進 CI 擋住高風險漏洞',
+      '選擇較小的基底 image，說出 slim、alpine、distroless 的取捨',
+    ],
+    analogy: {
+      text: ['飯店會把房卡權限分清楚：住客的卡只開自己的房間，清潔人員的卡只在上班時間有效；房間裡也不會放電鑽和萬能鑰匙。入住前還會有人檢查房間設備。', '容器安全是同一套想法：[[非 root 使用者]]是只開一間房的卡，[[最小 image]]是房間裡不放多餘工具，[[image 掃描]]是入住前的檢查。'],
+      limit: ['飯店房間之間有實體的牆。容器之間共用同一個主機[[核心]]，隔離靠的是核心的機制；設定錯了（例如掛載 docker.sock、用 `--privileged`），容器裡的 root 就等於主機的 root。'],
+    },
+    model: {
+      svg: `<svg viewBox="0 0 560 340" role="img" aria-label="層層防護：最內層是你的程式，可能有漏洞；外一層是 image 的內容，用最小 image 與掃描減少可利用的東西；再外一層是執行設定，非 root、唯讀、移除 capabilities；最外層是主機，不掛 docker.sock、不用 privileged">
+        <rect x="10" y="10" width="540" height="320" class="fill-surface stroke-ink" stroke-width="3"/>
+        <text x="30" y="40" font-size="19" font-weight="900">主機：不掛 docker.sock、不用 --privileged</text>
+        <rect x="40" y="56" width="480" height="256" style="fill:var(--m2)" class="stroke-ink" stroke-width="3"/>
+        <text x="60" y="86" font-size="19" font-weight="900" class="on-color">執行設定：非 root、唯讀、cap_drop</text>
+        <rect x="70" y="102" width="420" height="190" style="fill:var(--m3)" class="stroke-ink" stroke-width="3"/>
+        <text x="90" y="132" font-size="19" font-weight="900" class="on-color">image：最小基底＋定期掃描</text>
+        <rect x="100" y="150" width="360" height="122" style="fill:var(--m7)" class="stroke-ink" stroke-width="3"/>
+        <text x="280" y="204" text-anchor="middle" font-size="19" font-weight="900" class="on-color">你的程式</text>
+        <text x="280" y="232" text-anchor="middle" font-size="18" class="on-color">總有一天會有漏洞</text>
+      </svg>`,
+      caption: '前提是「程式總有一天會被攻破」。每一層的工作，是讓攻擊者突破程式之後能做的事越少越好。',
+    },
+    define: [
+      { term: '非 root 使用者', en: 'non-root user', def: '容器裡的程式用一般使用者執行。', example: '`USER node`' },
+      { term: '最小 image', en: 'minimal image', def: '只放執行需要的東西的基底 image。', example: 'distroless、slim。' },
+      { term: 'image 掃描', en: 'image scanning', def: '比對 image 裡的套件與已知漏洞資料庫。', example: '`trivy image …`' },
+    ],
+    examples: {
+      blocks: [
+        { type: 'heading', id: 'nonroot', text: '第一步：不要用 root 跑' },
+        '沒寫 `USER` 的 [[Dockerfile]]，程式在容器裡就是 root。Docker 官方的建置建議寫明：服務不需要特權時，就用 `USER` 換成非 root 使用者。官方 Node image 已經內建一個 uid 1000 的 `node` 使用者，直接用就好。',
+        { type: 'code', lang: 'dockerfile', title: 'Dockerfile（延續 2-3 的多階段建置）', code: M7_DOCKERFILE },
+        { type: 'code', lang: 'text', title: '確認容器用誰在跑（示意輸出）', code: '$ docker run --rm shop-api id\nuid=1000(node) gid=1000(node) groups=1000(node)' },
+        '`COPY` 進來的檔案預設屬於 root，`USER node` 之後程式只能讀、不能改，這正好是我們要的：攻擊者拿到 node 的權限也改不了程式碼。程式真的需要寫檔的地方（例如上傳資料夾），用 [[volume]] 掛進來，或用 `COPY --chown=node:node` 只給那個資料夾權限。',
+        { type: 'heading', id: 'harden', text: '第二步：執行時再收緊' },
+        { type: 'code', lang: 'yaml', title: 'compose.yaml（節錄）', code: M7_HARDEN_COMPOSE },
+        { type: 'table', head: ['設定', '做什麼', '要注意'], rows: [
+          ['`read_only: true`', '整個容器的檔案系統變唯讀', '需要暫存檔的路徑用 `tmpfs` 掛記憶體空間'],
+          ['`cap_drop: [ALL]`', '拿掉 Docker 預設給 root 的那組核心能力（capabilities）', '少數程式需要特定能力時，用 `cap_add` 只加回那一個'],
+          ['`no-new-privileges:true`', '禁止程式透過 setuid 程式提升權限', '幾乎沒有副作用，建議一律加'],
+        ] },
+        '下面的檢查器假設攻擊者已經能在容器裡執行指令。切換基底 image 與設定，看哪些事還做得到。',
+        { type: 'widget', name: 'm7harden', props: { bases: [
+          { id: 'full', label: 'node:26', shell: 'bash', pkg: 'apt', tools: 'curl、git、編譯工具' },
+          { id: 'slim', label: 'node:26-slim', shell: 'bash', pkg: 'apt', tools: '' },
+          { id: 'alpine', label: 'node:26-alpine', shell: 'sh', pkg: 'apk', tools: 'busybox 的 wget' },
+          { id: 'distroless', label: 'distroless', shell: '', pkg: '', tools: '' },
+        ] } },
+        '這是簡化模型；實際能不能被利用，還要看漏洞本身與核心版本。',
+        { type: 'heading', id: 'minimal', text: '第三步：image 裡少放東西' },
+        { type: 'svg', svg: `<svg viewBox="0 0 560 340" role="img" aria-label="四種基底 image 裡有什麼：node:26 有你的程式、Node、shell、apt、編譯工具；26-slim 少了編譯工具；26-alpine 有 sh 與 apk，沒有編譯工具；distroless 只有你的程式與 Node">
+          ${['node:26', '26-slim', '26-alpine', 'distroless'].map((t, i) => `<text x="${80 + i * 136}" y="30" text-anchor="middle" font-size="18" font-weight="900">${t}</text>`).join('')}
+          ${[['編譯工具', 'm4', [1, 0, 0, 0]], ['apt／apk', 'm5', [1, 1, 1, 0]], ['shell', 'm1', [1, 1, 1, 0]], ['Node', 'm2', [1, 1, 1, 1]], ['你的程式', 'm3', [1, 1, 1, 1]]].map(([label, color, has], row) => has.map((h, col) => `<rect x="${16 + col * 136}" y="${46 + row * 56}" width="128" height="46" ${h ? `style="fill:var(--${color})" class="stroke-ink"` : 'class="fill-bg stroke-ink" stroke-dasharray="6 6"'} stroke-width="3"/><text x="${80 + col * 136}" y="${76 + row * 56}" text-anchor="middle" font-size="18"${h ? ' class="on-color" font-weight="900"' : ''}>${h ? label : '沒有'}</text>`).join('')).join('')}
+        </svg>`, caption: 'alpine 的 shell 與套件管理器是 `sh`、`apk`；distroless 連 shell 都沒有，除錯時不能 `docker exec … sh`，要另外用 `debug` tag 的版本。' },
+        { type: 'table', head: ['基底', '優點', '代價'], rows: [
+          ['`node:26`（完整）', '工具齊全，適合當建置階段', '大、套件多，漏洞也多；不要當最終 image'],
+          ['`node:26-slim`', 'Debian 系、相容性好，大小與套件少很多', '仍有 shell 與 apt'],
+          ['`node:26-alpine`', '很小', '用 musl 而不是 glibc，部分原生模組行為不同或要另外編譯'],
+          ['distroless（`nodejs26-debian13:nonroot`）', '沒有 shell、套件管理器，預設非 root', '除錯不方便；ENTRYPOINT 已經是 node，CMD 只寫腳本路徑'],
+          ['Docker Hardened Images（DHI）', 'Docker 維護的強化版官方 image，2025 年 12 月起以 Apache 2.0 免費提供', '要先 `docker login dhi.io`；目錄名稱與 tag 和 Docker Hub 官方 image 不同'],
+        ], caption: '查證於 2026-12-05：distroless 目前以 Debian 13 為基礎，提供 `nodejs22`、`nodejs24`、`nodejs26`。' },
+        { type: 'code', lang: 'dockerfile', title: 'Dockerfile 最終階段改用 distroless', code: M7_DISTROLESS },
+        { type: 'heading', id: 'scan', text: '第四步：掃描，並讓 CI 擋下來' },
+        { type: 'code', lang: 'bash', title: '在自己電腦上掃描（依官方文件，未實跑）', code: '# Trivy：只看高風險、而且已經有修補版的漏洞\ntrivy image --severity HIGH,CRITICAL --ignore-unfixed ghcr.io/you/shop-api:sha-3f9c2a1\n\n# Docker Scout\ndocker scout cves --only-severity critical,high --only-fixed ghcr.io/you/shop-api:sha-3f9c2a1' },
+        { type: 'table', head: ['工具', '怎麼用', '查證於 2026-12-05'], rows: [
+          ['Trivy', 'CLI `trivy image`；CI 用 `aquasecurity/trivy-action`', '開放原始碼；README 範例為 `v0.36.0`'],
+          ['Docker Scout', '`docker scout cves`；Docker Hub 與 Desktop 介面', '個人方案可以啟用 1 個 repository 的持續分析，CLI 掃描本機 image'],
+        ] },
+        '放進 CI：在 6-1 的 workflow 裡，`Build and push` 之前先建一份只留在 runner 上的 image 來掃。掃到「高風險而且有修補版」的漏洞時 `exit-code: 1` 讓 job 失敗，image 就不會被推送，部署也不會發生。',
+        { type: 'code', lang: 'yaml', title: '.github/workflows/docker.yml（插入 build job 的 steps）', code: M7_SCAN_STEPS },
+        { type: 'unverified', body: ['依官方文件撰寫，YAML 語法檢查過，**未實跑**。`trivy image` 的參數請以 `trivy image --help` 為準。'] },
+        { type: 'heading', id: 'deep', text: '深入：掃描工具自己也會被攻擊' },
+        '2026 年 3 月 19 日，攻擊者用外洩的憑證發佈了惡意的 Trivy v0.69.4，並把 `trivy-action` 77 個版本 tag 中的 76 個改指到會竊取 CI 秘密的程式。官方公告（CVE-2026-33634）建議：把所有可能接觸過的秘密都換掉、action 改用完整 commit SHA 釘選；已知安全的版本是 trivy v0.69.3、trivy-action v0.35.0 之後。',
+        '所以 6-1 的「action 釘 commit SHA」和「`permissions` 只開需要的」不是儀式：保護你的工具在 CI 裡拿得到的權限，和部署金鑰一樣多。另外，掃描只抓「已知」漏洞，新的 [[CVE]] 每天都在公開，線上的 image 要定期重掃，並用 `--pull` 重建拿到基底的修補。',
+        { type: 'table', head: ['掃描結果', '怎麼處理'], rows: [
+          ['高風險、有修補版', '更新基底 image 或套件，重建；這類要讓 CI 擋下'],
+          ['高風險、還沒有修補版', '評估那個套件有沒有被用到；換更小的基底常常直接把它移除'],
+          ['確定用不到的誤報', '寫進忽略清單（例如 `.trivyignore`），附上原因與重新檢查的日期'],
+        ] },
+      ],
+    },
+    mistakes: [
+      { wrong: 'Dockerfile 沒有 `USER`，程式以 root 執行。', why: '程式一被攻破，攻擊者就是容器裡的 root：能改程式碼、裝工具，再配上錯誤設定就能碰到主機。', right: '最終階段寫 `USER node`（或 distroless 的 `:nonroot`），程式檔保持屬於 root、唯讀。' },
+      { wrong: '為了讓監控面板看得到容器，把 `/var/run/docker.sock` 掛進一個對外開放的容器。', why: '能存取 docker.sock 就能開一個掛載主機根目錄的特權容器，等於主機 root。', right: '能不掛就不掛；一定要時用唯讀的代理（只開放查詢 API），並且不要讓那個容器對外。' },
+      { wrong: '掃描報告一長串，就把 `exit-code` 改成 0，讓 CI 永遠通過。', why: '掃描變成裝飾，真的高風險漏洞也不會被擋下。', right: '只擋「高風險而且有修補版」，其他的評估後寫進忽略清單並附原因與期限；換更小的基底減少雜訊。' },
+    ],
+    practice: [
+      { level: '深入思考', type: 'reveal', q: ['你把 `shop-api` 的最終 image 從 `node:26-slim` 換成 distroless 之後，Trivy 報告的漏洞數從幾十個降到個位數。但上線第二天，凌晨出事時你發現沒辦法 `docker exec -it api sh` 進去看。你會怎麼重新設計除錯方式，同時保住 distroless 的好處？'], answer: ['先釐清：除錯通常要的是「看檔案、看環境變數、打一下網路」，不一定要在同一個 image 裡有 shell。', '做法一：用 distroless 的 `debug` 或 `debug-nonroot` tag 另外建一個除錯用的 image，只在需要時臨時換上，平常線上跑的仍是沒有 shell 的版本。', '做法二：開一個帶工具的臨時容器，加入同一個 Compose 網路（`docker run --rm -it --network shop_default alpine sh`），從旁邊打 API、查 DNS；要看 volume 就把同一個 volume 唯讀掛進這個臨時容器。', '做法三：把除錯需要的資訊放到外面，讓程式的日誌（7-1）寫清楚，健康檢查端點回報依賴服務狀態，多數問題不用進容器就能判斷。', '結論：shell 是「方便」，不是「必要」。把除錯工具從線上 image 移到臨時容器，安全與可除錯性就不用二選一。'] },
+    ],
+    keypoints: [
+      '最終 image 用非 root 執行，再加 read_only、cap_drop ALL、no-new-privileges；不掛 docker.sock。',
+      '基底越小，漏洞與攻擊者可用的工具越少：slim、alpine、distroless 各有取捨。',
+      'CI 用 Trivy 或 Docker Scout 擋「高風險且有修補版」的漏洞，並定期重掃、重建；掃描工具本身也要釘 SHA。',
+    ],
+    sources: ['m7-best-practices', 'm7-node-bp', 'm7-container-spec', 'm7-distroless', 'm7-dhi', 'm7-trivy', 'm7-trivy-action', 'm7-scout', 'm7-trivy-incident'],
+  },
+});
+</script>

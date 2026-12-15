@@ -1,0 +1,547 @@
+<script>
+/* ==========================================================================
+   模組 2：多張表（主鍵與外鍵、JOIN、子查詢與 CTE、視窗函式）
+   ========================================================================== */
+defineTerms({
+  '主鍵': { en: 'primary key', def: '用來唯一認出表裡每一列的欄位（或欄位組合）。同一張表裡不能有兩列的主鍵相同。', example: '`customers.id`：1 號就是阿明，不會有第二個 1 號。', lesson: '2-1' },
+  '外鍵': { en: 'foreign key', def: '一張表裡記住「另一張表的主鍵」的欄位，用來表示兩列之間的關係。資料庫可以檢查它指向的列真的存在。', example: '`orders.customer_id` 記著下單顧客的 `customers.id`。', lesson: '2-1' },
+  'JOIN': { en: 'join', def: '把兩張表依條件配對，接成一張新的結果表。條件通常是「外鍵 = 主鍵」。', example: '`FROM orders JOIN customers ON customers.id = orders.customer_id`', lesson: '2-2' },
+  'INNER JOIN': { en: 'inner join', def: '只留下兩邊都配對成功的列；沒配到的列不出現在結果裡。只寫 `JOIN` 就是 INNER JOIN。', example: '沒有訂單的顧客不會出現。', lesson: '2-2' },
+  'LEFT JOIN': { en: 'left outer join', def: '左表每一列都保留；右表配不到時，右表的欄位補 NULL。', example: '列出全部顧客和他們的訂單，沒下單的顧客訂單欄是 NULL。', lesson: '2-2' },
+  '子查詢': { en: 'subquery', def: '寫在另一個查詢裡、用括號包起來的 SELECT。它的結果可以當成一個值、一串值或一張暫時的表。', example: '`WHERE amount > (SELECT AVG(amount) FROM orders)`', lesson: '2-3' },
+  'CTE': { en: 'common table expression', def: '用 `WITH 名稱 AS (SELECT …)` 在查詢開頭先定義好、取了名字的暫時結果，後面的查詢可以像表一樣使用。', example: '`WITH totals AS (SELECT customer_id, SUM(amount) …)`', lesson: '2-3' },
+  '視窗函式': { en: 'window function', def: '對「和目前這一列有關的一組列」做計算，算完每一列都還在。用 `OVER (…)` 指定那組列（視窗）。', example: '`SUM(amount) OVER (ORDER BY day)` 算累計。', lesson: '2-4' },
+});
+
+defineSources({
+  'm2-sqlite-fk': { title: 'SQLite：Foreign Key Support（預設關閉、PRAGMA foreign_keys、ON DELETE）', url: 'https://sqlite.org/foreignkeys.html' },
+  'm2-sqlite-create': { title: 'SQLite：CREATE TABLE（INTEGER PRIMARY KEY 與 rowid、主鍵允許 NULL 的歷史問題）', url: 'https://sqlite.org/lang_createtable.html' },
+  'm2-sqlite-select': { title: 'SQLite：SELECT（JOIN 語法）', url: 'https://sqlite.org/lang_select.html' },
+  'm2-sqlite-3390': { title: 'SQLite 3.39.0 Release Notes（加入 RIGHT JOIN 與 FULL OUTER JOIN）', url: 'https://sqlite.org/releaselog/3_39_0.html' },
+  'm2-sqlite-opt': { title: 'SQLite：The SQLite Query Optimizer Overview（join 用巢狀迴圈、自動索引、LEFT JOIN 降級）', url: 'https://sqlite.org/optoverview.html' },
+  'm2-sqlite-expr': { title: 'SQLite：SQL Language Expressions（子查詢的值、IN 與 NULL）', url: 'https://sqlite.org/lang_expr.html' },
+  'm2-sqlite-with': { title: 'SQLite：The WITH Clause（CTE、遞迴 CTE、MATERIALIZED）', url: 'https://sqlite.org/lang_with.html' },
+  'm2-sqlite-window': { title: 'SQLite：Window Functions（3.25.0 加入、frame 預設值、內建函式）', url: 'https://sqlite.org/windowfunctions.html' },
+});
+
+/* 圖用的小工具：方框、箭頭 */
+function m2Box(x, y, w, h, color, title, sub) {
+  const look = color ? `style="fill:var(--${color})" class="stroke-ink"` : 'class="fill-surface stroke-ink"';
+  const ink = color ? ' class="on-color"' : '';
+  const ty = sub ? y + h / 2 - 4 : y + h / 2 + 7;
+  return `<rect x="${x}" y="${y}" width="${w}" height="${h}" ${look} stroke-width="3"/>`
+    + `<text x="${x + w / 2}" y="${ty}" text-anchor="middle" font-size="19" font-weight="900"${ink}>${title}</text>`
+    + (sub ? `<text x="${x + w / 2}" y="${y + h / 2 + 20}" text-anchor="middle" font-size="18"${ink}>${sub}</text>` : '');
+}
+function m2Marker(id) {
+  return `<defs><marker id="${id}" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" class="fill-ink"/></marker></defs>`;
+}
+function m2Line(d, id) { return `<path d="${d}" class="stroke-ink" stroke-width="3" fill="none"${id ? ` marker-end="url(#${id})"` : ''}/>`; }
+/* 小表格：標題列＋資料列，每列高 40 */
+function m2Table(x, y, w, color, title, rows, dashedRow) {
+  const h = 40 * (rows.length + 1);
+  return `<rect x="${x}" y="${y}" width="${w}" height="${h}" class="fill-surface stroke-ink" stroke-width="3"/>`
+    + `<rect x="${x}" y="${y}" width="${w}" height="40" style="fill:var(--${color})" class="stroke-ink" stroke-width="3"/>`
+    + `<text x="${x + w / 2}" y="${y + 27}" text-anchor="middle" font-size="18" font-weight="900" class="on-color">${title}</text>`
+    + rows.map((t, i) => `${i ? `<path d="M${x} ${y + 40 * (i + 1)} H${x + w}" class="stroke-ink" stroke-width="1"/>` : ''}<text x="${x + 14}" y="${y + 67 + 40 * i}" font-size="18">${t}</text>`).join('')
+    + (dashedRow != null ? `<rect x="${x + 4}" y="${y + 44 + 40 * dashedRow}" width="${w - 8}" height="32" fill="none" class="stroke-ink" stroke-width="2" stroke-dasharray="6 4"/>` : '');
+}
+
+/* 共用的範例資料：顧客與訂單 */
+const M2_SHOP = `CREATE TABLE customers (
+  id   INTEGER PRIMARY KEY,
+  name TEXT NOT NULL,
+  city TEXT NOT NULL
+);
+INSERT INTO customers VALUES
+  (1,'阿明','台北'),(2,'小華','台中'),(3,'美玲','高雄'),
+  (4,'志豪','台北'),(5,'佳穎','台南');
+CREATE TABLE orders (
+  id          INTEGER PRIMARY KEY,
+  customer_id INTEGER NOT NULL REFERENCES customers(id),
+  order_date  TEXT NOT NULL,
+  amount      INTEGER NOT NULL
+);
+INSERT INTO orders VALUES
+  (101,1,'2026-11-02',320),(102,2,'2026-11-03',150),
+  (103,1,'2026-11-05',480),(104,3,'2026-11-05',90),
+  (105,2,'2026-11-06',260),(106,1,'2026-11-07',120),
+  (107,4,'2026-11-07',700);`;
+
+const M2_SALES = `CREATE TABLE daily_sales (
+  store  TEXT NOT NULL,
+  day    TEXT NOT NULL,
+  amount INTEGER NOT NULL,
+  PRIMARY KEY (store, day)
+);
+INSERT INTO daily_sales VALUES
+  ('台中店','2026-11-01',90),('台中店','2026-11-02',110),
+  ('台中店','2026-11-03',70),('台中店','2026-11-04',130),
+  ('台中店','2026-11-05',50),
+  ('台北店','2026-11-01',120),('台北店','2026-11-02',80),
+  ('台北店','2026-11-03',150),('台北店','2026-11-04',60),
+  ('台北店','2026-11-05',200);`;
+
+const M2_SCORES = `CREATE TABLE scores (name TEXT PRIMARY KEY, score INTEGER NOT NULL);
+INSERT INTO scores VALUES ('阿明',92),('小華',88),('美玲',92),('志豪',75),('佳穎',88);`;
+
+const M2_FK_DDL = `PRAGMA foreign_keys = ON;   -- SQLite 每次連線都要打開一次
+
+CREATE TABLE customers (
+  id   INTEGER PRIMARY KEY,      -- 主鍵：每位顧客一個號碼
+  name TEXT NOT NULL,
+  city TEXT NOT NULL
+);
+
+CREATE TABLE orders (
+  id          INTEGER PRIMARY KEY,
+  customer_id INTEGER NOT NULL
+              REFERENCES customers(id)   -- 外鍵：指向 customers.id
+              ON DELETE RESTRICT,        -- 還有訂單的顧客不能刪
+  order_date  TEXT NOT NULL,
+  amount      INTEGER NOT NULL
+);
+
+CREATE INDEX orders_customer_id ON orders(customer_id);  -- 外鍵欄位加索引`;
+
+const M2_MANY = `CREATE TABLE students (id INTEGER PRIMARY KEY, name TEXT NOT NULL);
+CREATE TABLE courses  (id INTEGER PRIMARY KEY, title TEXT NOT NULL);
+
+-- 中介表：一列 = 一位學生選了一門課
+CREATE TABLE enrollments (
+  student_id INTEGER NOT NULL REFERENCES students(id) ON DELETE CASCADE,
+  course_id  INTEGER NOT NULL REFERENCES courses(id)  ON DELETE CASCADE,
+  enrolled_on TEXT NOT NULL,
+  PRIMARY KEY (student_id, course_id)   -- 同一門課不能選兩次
+);`;
+
+defineLessons({
+  '2-1': {
+    goals: [
+      '說出主鍵和外鍵各自負責什麼，看懂一對多的連法',
+      '在 SQLite 建立外鍵，並記得每次連線打開 `PRAGMA foreign_keys`',
+      '遇到多對多的關係時，用中介表把它拆開',
+    ],
+    analogy: {
+      text: ['圖書館的借閱紀錄不會每次都抄一遍讀者的姓名、地址和電話，只寫一個借書證號。要知道是誰借的，拿證號去讀者名冊查。', '借書證號就是讀者名冊的[[主鍵]]：每個人一個，不會重複。借閱紀錄上的證號就是[[外鍵]]：它不存讀者資料，只記住「去哪一列找」。'],
+      limit: ['借書證號人看得懂，也可能被讀者自己改；資料庫的主鍵通常是沒有意義的整數，一旦發出去就不改。另外，圖書館櫃台會拒絕不存在的證號，SQLite 卻要你先打開外鍵檢查才會拒絕。'],
+    },
+    model: {
+      svg: `<svg viewBox="0 0 560 300" role="img" aria-label="顧客表的 id 是主鍵，訂單表的 customer_id 是外鍵；訂單 101 和 103 指向 1 號阿明，訂單 102 指向 2 號小華。一位顧客對應多張訂單">
+        ${m2Marker('m2a1')}
+        ${m2Table(20, 50, 200, 'm1', 'customers（一）', ['1　阿明', '2　小華', '3　美玲'])}
+        ${m2Table(340, 50, 200, 'm2', 'orders（多）', ['#101　顧客 1', '#102　顧客 2', '#103　顧客 1'])}
+        ${m2Line('M340 110 H222', 'm2a1')}${m2Line('M340 150 H222', 'm2a1')}${m2Line('M340 190 L222 112', 'm2a1')}
+        <text x="20" y="240" font-size="18" font-weight="900">主鍵：每列唯一</text>
+        <text x="340" y="240" font-size="18" font-weight="900">外鍵：記住對方主鍵</text>
+        <text x="280" y="282" text-anchor="middle" font-size="18">一位顧客 → 多張訂單；外鍵放在「多」那邊</text>
+      </svg>`,
+      caption: '箭頭從外鍵指向主鍵：訂單知道自己屬於誰，顧客表完全不用改。',
+    },
+    define: [
+      { term: '主鍵', en: 'primary key', def: '唯一認出每一列的欄位或欄位組合；不能重複，也不應該是 NULL。', example: '`id INTEGER PRIMARY KEY`' },
+      { term: '外鍵', en: 'foreign key', def: '存放另一張表主鍵的欄位；打開檢查後，資料庫會拒絕指向不存在列的資料。', example: '`customer_id INTEGER REFERENCES customers(id)`' },
+    ],
+    examples: {
+      blocks: [
+        { type: 'heading', id: 'why', text: '為什麼不把顧客姓名直接寫進訂單' },
+        '0-2 說過一張[[表]]只放一種東西。把顧客姓名、城市寫進每一張訂單，看起來少了一張表，代價會在資料變多以後出現。',
+        { type: 'table', head: ['情況', '姓名抄進每張訂單', '訂單只存 customer_id'], rows: [
+          ['阿明搬到新竹', '要改他所有的訂單，漏改一張就前後矛盾', '只改 customers 的一列'],
+          ['兩位顧客都叫阿明', '分不出哪張訂單是誰的', '靠 id 區分，同名也不會混'],
+          ['打錯字「阿名」', '統計時變成兩個人', '外鍵只接受存在的 id'],
+          ['佔用空間', '每張訂單重複存一份文字', '每張訂單多一個整數'],
+        ], caption: '把一件事只存在一個地方，其他地方用鍵指過去。4-1 的正規化會把這個原則講完整。' },
+        { type: 'heading', id: 'worked', text: '完整範例：建立有外鍵的兩張表' },
+        '情境：一家網路小店，要記錄顧客與訂單。先建「一」那邊的 customers，再建「多」那邊的 orders，讓 `orders.customer_id` 指向 `customers.id`。',
+        { type: 'code', lang: 'sql', title: 'shop-schema.sql', code: M2_FK_DDL },
+        '逐行看三個重點。第一，`INTEGER PRIMARY KEY` 在 SQLite 有特別意義：新增時不給值，SQLite 會自動編一個比現有最大值還大的號碼。第二，`REFERENCES customers(id)` 宣告外鍵，`ON DELETE RESTRICT` 說明刪除顧客時如果還有訂單就拒絕。第三，外鍵欄位另外建[[索引]]，查「某人的訂單」和刪顧客前的檢查才不會整張表掃一遍（5-1）。',
+        '下面的執行器已經建好同樣的兩張表。先照原樣執行，會看到 SQLite 拒絕一張指向 9 號顧客的訂單；再把第一行 `PRAGMA` 刪掉執行一次，看看差別。',
+        { type: 'widget', name: 'sqlrun', props: {
+          title: '外鍵擋下不存在的顧客',
+          setup: M2_SHOP,
+          query: "PRAGMA foreign_keys = ON;\n-- 9 號顧客不存在\nINSERT INTO orders VALUES (108, 9, '2026-11-08', 300);",
+          note: '預期：`FOREIGN KEY constraint failed`。刪掉第一行再執行：顯示「執行成功，沒有回傳資料列」，壞資料進去了，因為 SQLite 預設不檢查外鍵。',
+        } },
+        { type: 'heading', id: 'kinds', text: '三種關係，外鍵放的位置不同' },
+        { type: 'svg', svg: `<svg viewBox="0 0 560 360" role="img" aria-label="三種關係：一對多時外鍵放在多的那一邊，例如訂單記顧客；多對多時加一張中介表，例如選課表同時記學生和課程；一對一時外鍵加上 UNIQUE，例如會員檔案記會員">
+          ${m2Marker('m2a2')}
+          <text x="20" y="28" font-size="18" font-weight="900">一對多</text>
+          ${m2Box(20, 40, 140, 60, 'm1', '顧客')}
+          ${m2Box(400, 40, 140, 60, 'm2', '訂單')}
+          ${m2Line('M400 70 H162', 'm2a2')}
+          <text x="280" y="60" text-anchor="middle" font-size="18">外鍵放在訂單</text>
+          <text x="20" y="148" font-size="18" font-weight="900">多對多</text>
+          ${m2Box(20, 160, 130, 60, 'm1', '學生')}
+          ${m2Box(200, 160, 160, 60, 'm0', '選課', '中介表')}
+          ${m2Box(410, 160, 130, 60, 'm3', '課程')}
+          ${m2Line('M200 190 H152', 'm2a2')}${m2Line('M360 190 H408', 'm2a2')}
+          <text x="20" y="268" font-size="18" font-weight="900">一對一</text>
+          ${m2Box(20, 280, 140, 60, 'm1', '會員')}
+          ${m2Box(400, 280, 140, 60, 'm5', '會員檔案')}
+          ${m2Line('M400 310 H162', 'm2a2')}
+          <text x="280" y="300" text-anchor="middle" font-size="18">外鍵＋UNIQUE</text>
+        </svg>`, caption: '箭頭都從「記住別人的那張表」指向被記住的主鍵。多對多沒辦法只靠一個外鍵，一定要中介表。' },
+        '多對多最常見：一位學生選很多門課，一門課有很多學生。如果在 students 放一個 `course_id`，每人只能選一門；放一串逗號分隔的課號，就沒辦法查詢、也沒辦法檢查。做法是加一張中介表，每一列代表「誰選了哪門課」。',
+        { type: 'code', lang: 'sql', title: 'enrollments.sql', code: M2_MANY },
+        '中介表的主鍵是兩個欄位的組合 `(student_id, course_id)`，叫複合主鍵：同一位學生可以出現很多次、同一門課也可以，但「同一位學生＋同一門課」只能有一列。中介表還可以放關係本身的資料，例如選課日期。',
+        { type: 'heading', id: 'choose', text: '主鍵用流水號，還是用有意義的值' },
+        { type: 'table', head: ['做法', '例子', '好處', '風險'], rows: [
+          ['代理鍵（流水號）', '`id INTEGER PRIMARY KEY`', '短、永遠不用改、和業務規則無關', '要另外加唯一約束，防止同一個人建兩次（4-2）'],
+          ['自然鍵（真實世界的值）', '身分證字號、Email、統一編號', '不用多一個欄位', '值會改（換 Email）、有個資、可能不唯一'],
+          ['UUID', '`550e8400-e29b-…`', '多台機器各自產生也不會撞號', '長、不好讀、索引比較大'],
+        ], caption: '這本書的預設：主鍵用流水號，真實世界的值放一般欄位再加 UNIQUE。' },
+        { type: 'heading', id: 'deep', text: '深入：SQLite 的外鍵為什麼預設關閉' },
+        'SQLite 3.6.19 才開始支援外鍵檢查；為了不讓舊程式突然出錯，官方決定預設關閉。這個設定是「每條連線」各自的：用 Python、命令列或 GUI 工具開啟資料庫，每次都要先執行 `PRAGMA foreign_keys = ON;`，而且不能在交易進行到一半時切換。',
+        { type: 'table', head: ['ON DELETE 寫法', '刪除顧客時，他的訂單會怎樣', '適合'], rows: [
+          ['NO ACTION（預設）', '有訂單就拒絕刪除（在語句結束時檢查）', '大部分情況'],
+          ['RESTRICT', '有訂單就立刻拒絕', '想把規則寫明白時'],
+          ['CASCADE', '訂單跟著一起刪掉', '中介表、從屬資料，例如選課紀錄'],
+          ['SET NULL', '訂單的 customer_id 變成 NULL', '關係可以斷、資料要留，例如「負責業務」離職'],
+        ], caption: '訂單這種有帳務意義的資料，不要用 CASCADE；刪顧客前先決定訂單要怎麼處理。' },
+        'SQLite 還有兩個和主鍵有關的細節。`INTEGER PRIMARY KEY`（一定要寫成 INTEGER，寫 INT 不算）會變成內部 rowid 的別名，查詢最快。另外因為早期版本的 bug，其他型別的主鍵欄位在 SQLite 允許 NULL，除非你加上 `NOT NULL`、用 STRICT 表或 WITHOUT ROWID 表；所以非整數主鍵記得補 `NOT NULL`。',
+      ],
+    },
+    mistakes: [
+      { wrong: '建了外鍵就以為 SQLite 會檢查。', why: 'SQLite 預設不檢查外鍵，指向不存在顧客的訂單照樣寫得進去。', right: '每次連線先執行 `PRAGMA foreign_keys = ON;`，並用一筆故意錯的資料測一次。' },
+      { wrong: '在 students 表放一欄 `courses = \'101,205,310\'`。', why: '沒辦法用 SQL 查「誰選了 205」，也沒辦法檢查課號存在。', right: '加中介表 enrollments，一列一個「學生＋課程」組合。' },
+      { wrong: '用 Email 或手機號碼當主鍵，再讓其他表的外鍵指向它。', why: '使用者換 Email 時，所有指向它的列都要跟著改；漏一張就斷線。', right: '主鍵用流水號；Email 放一般欄位並加唯一約束。' },
+    ],
+    practice: [
+      { level: '深入思考', type: 'reveal', q: ['補習班要記錄：老師、班級、學生。一個班級只有一位主要老師，一位老師可以帶很多班；學生可以報很多班，並且每次報名要記繳費金額。請畫出需要幾張表、外鍵放在哪裡。'], answer: ['老師和班級是一對多：在 classes 放 `teacher_id` 外鍵指向 teachers。', '學生和班級是多對多：加中介表 registrations(student_id, class_id, paid_amount, registered_on)，主鍵是 (student_id, class_id)。繳費金額屬於「這次報名」，放在中介表，不放學生表也不放班級表。', '一共 4 張表。常見的錯是把繳費金額放在 students：同一位學生報兩班就只剩一個金額。'] },
+    ],
+    keypoints: [
+      '主鍵唯一認出一列；外鍵記住另一張表的主鍵，放在「多」那一邊。',
+      'SQLite 的外鍵檢查預設關閉，每次連線都要 `PRAGMA foreign_keys = ON`。',
+      '多對多用中介表拆開，關係本身的資料（日期、金額）放在中介表。',
+    ],
+    sources: ['m2-sqlite-fk', 'm2-sqlite-create'],
+  },
+
+  '2-2': {
+    goals: [
+      '說出 JOIN 怎麼一列一列配對，以及結果列數從哪裡來',
+      '分辨 INNER JOIN 和 LEFT JOIN，知道什麼時候該用哪一個',
+      '避開 LEFT JOIN 的 WHERE 陷阱與一對多造成的重複加總',
+    ],
+    analogy: {
+      text: ['老師拿著全班名冊，一位一位對照作業簿堆：這份是阿明的、這份也是阿明的、這份是小華的。對完以後，有兩種交成績的方式。', '只列出有交作業的人和他的作業，是 [[INNER JOIN]]。名冊上每個人都列，沒交的人作業欄寫「無」，是 [[LEFT JOIN]]，「無」就是 [[NULL]]。'],
+      limit: ['老師真的一份一份翻；資料庫遇到有索引的欄位，可以直接跳到對的那幾列，不用全翻（5-2）。另外名冊上的一個人可能對到很多份作業，結果的列數會比名冊多。'],
+    },
+    model: {
+      svg: `<svg viewBox="0 0 560 330" role="img" aria-label="左邊顧客表四列：阿明、小華、美玲、佳穎；右邊訂單表四列。阿明連到訂單 101 和 103，小華連到 102，美玲連到 104。佳穎沒有任何連線：INNER JOIN 會丟掉她，LEFT JOIN 保留她並在訂單欄位補 NULL">
+        ${m2Table(20, 50, 170, 'm1', 'customers', ['1　阿明', '2　小華', '3　美玲', '5　佳穎'], 3)}
+        ${m2Table(370, 50, 170, 'm2', 'orders', ['#101　顧客 1', '#102　顧客 2', '#103　顧客 1', '#104　顧客 3'])}
+        ${m2Line('M190 110 H370')}${m2Line('M190 110 L370 190')}${m2Line('M190 150 L370 150')}${m2Line('M190 190 L370 230')}
+        <text x="280" y="290" text-anchor="middle" font-size="18">佳穎沒有訂單：INNER 丟掉，LEFT 補 NULL</text>
+      </svg>`,
+      caption: '每條線是一列結果。阿明有兩條線，所以他在結果裡出現兩次。',
+    },
+    define: [
+      { term: 'JOIN', en: 'join', def: '依 `ON` 後面的條件，把兩張表的列配對成新的列。', example: '`… JOIN customers AS c ON c.id = o.customer_id`' },
+      { term: 'INNER JOIN', en: 'inner join', def: '只留兩邊都配到的列。只寫 `JOIN` 就是它。', example: '列出每張訂單和下單顧客。' },
+      { term: 'LEFT JOIN', en: 'left outer join', def: '左表全部保留，右表沒配到時補 NULL。', example: '列出每位顧客和訂單數，包含 0 張的人。' },
+    ],
+    examples: {
+      blocks: [
+        { type: 'heading', id: 'steps', text: '一步一步看配對' },
+        '把 JOIN 想成兩層迴圈：外層拿左表的一列，內層把右表每一列拿來比 `ON` 的條件，相等就接成一列放進結果。按「播放」或「下一步」看完整個過程，再切到 LEFT JOIN 比較佳穎那一步。',
+        { type: 'widget', name: 'm2join', props: {
+          left: { name: 'customers', alias: 'c', cols: ['id', 'name'], key: 0, rows: [[1, '阿明'], [2, '小華'], [3, '美玲'], [5, '佳穎']] },
+          right: { name: 'orders', alias: 'o', cols: ['id', 'customer_id', 'amount'], key: 1, rows: [[101, 1, 320], [102, 2, 150], [103, 1, 480], [104, 3, 90]] },
+          pick: [['l', 1, 'name'], ['r', 0, 'order_id'], ['r', 2, 'amount']],
+        } },
+        '看完會發現兩件事。結果的列數由「配對成功幾次」決定，不是由左表或右表的列數決定：阿明配到兩次就出現兩次。另外 INNER 和 LEFT 只差在「一次都沒配到的左表列」怎麼處理，其他步驟完全一樣。',
+        { type: 'heading', id: 'worked', text: '完整範例：每位顧客買了多少' },
+        '情境：老闆想看每位顧客的訂單數和消費總額，包含還沒下單的人，因為要寄優惠券給他們。這要 LEFT JOIN 加上 1-2 的 [[GROUP BY]]。',
+        { type: 'widget', name: 'sqlrun', props: {
+          title: '顧客消費排行（含 0 元的人）',
+          setup: M2_SHOP,
+          query: 'SELECT c.name,\n       COUNT(o.id)               AS order_count,\n       COALESCE(SUM(o.amount), 0) AS total\nFROM customers AS c\nLEFT JOIN orders AS o ON o.customer_id = c.id\nGROUP BY c.id\nORDER BY total DESC;',
+          note: '預期 5 列：阿明 3 張 920、志豪 1 張 700、小華 2 張 410、美玲 1 張 90、佳穎 0 張 0。把 `LEFT JOIN` 改成 `JOIN` 再執行，佳穎就不見了。',
+        } },
+        '三個細節。`AS c`、`AS o` 是表的別名，讓欄位寫起來短，也說清楚 `id` 是哪張表的。`COUNT(o.id)` 只數非 NULL 的值，所以佳穎是 0；寫成 `COUNT(*)` 會數到那一列補 NULL 的結果，變成 1。`COALESCE(SUM(o.amount), 0)` 把「沒有訂單時 SUM 得到的 NULL」換成 0。',
+        { type: 'heading', id: 'kinds', text: '各種 JOIN 的結果列數' },
+        { type: 'svg', svg: `<svg viewBox="0 0 560 280" role="img" aria-label="同樣 5 位顧客、7 張訂單，各種 JOIN 的結果列數：INNER JOIN 7 列，LEFT JOIN 8 列，RIGHT JOIN 以訂單為主 7 列，CROSS JOIN 35 列">
+          <text x="20" y="28" font-size="18" font-weight="900">5 位顧客 × 7 張訂單，結果幾列</text>
+          ${[['INNER', 7, 'm3'], ['LEFT', 8, 'm2'], ['RIGHT', 7, 'm5'], ['CROSS', 35, 'm7']].map(([k, n, c], i) => `<text x="20" y="${82 + i * 52}" font-size="18" font-weight="900">${k}</text><rect x="110" y="${58 + i * 52}" width="${Math.round(n * 11)}" height="34" style="fill:var(--${c})" class="stroke-ink" stroke-width="3"/><text x="${118 + Math.round(n * 11)}" y="${82 + i * 52}" font-size="18">${n} 列</text>`).join('')}
+          <text x="20" y="266" font-size="18">CROSS 沒有條件：每位顧客配每張訂單</text>
+        </svg>`, caption: 'RIGHT JOIN 這裡寫成 `customers RIGHT JOIN orders`，以訂單為主；每張訂單都有顧客，所以和 INNER 一樣是 7 列。' },
+        { type: 'table', head: ['寫法', '保留哪些列', 'SQLite 支援'], rows: [
+          ['`A JOIN B ON …`（INNER）', '兩邊都配到的', '一直都有'],
+          ['`A LEFT JOIN B ON …`', 'A 全部，B 沒配到補 NULL', '一直都有'],
+          ['`A RIGHT JOIN B ON …`', 'B 全部，A 沒配到補 NULL', '3.39.0（2022-06）起'],
+          ['`A FULL JOIN B ON …`', '兩邊全部，沒配到的那邊補 NULL', '3.39.0（2022-06）起'],
+          ['`A CROSS JOIN B`', '每一列配每一列（列數相乘）', '一直都有'],
+        ], caption: 'RIGHT JOIN 都能改寫成把兩張表對調的 LEFT JOIN；團隊習慣只用 LEFT，讀起來方向一致。' },
+        { type: 'heading', id: 'chain', text: '三張表接成一串：多對多的查詢' },
+        '2-1 的選課中介表要查出「每門課有誰」，得接兩次：先從 enrollments 接到 students 拿姓名，再接到 courses 拿課名。每多一個 `JOIN … ON …`，就是在上一步的結果上再配對一次，順序照著外鍵一路走過去。',
+        { type: 'widget', name: 'sqlrun', props: {
+          title: '每門課的選課名單',
+          setup: "CREATE TABLE students (id INTEGER PRIMARY KEY, name TEXT NOT NULL);\nCREATE TABLE courses (id INTEGER PRIMARY KEY, title TEXT NOT NULL);\nCREATE TABLE enrollments (\n  student_id INTEGER NOT NULL REFERENCES students(id),\n  course_id  INTEGER NOT NULL REFERENCES courses(id),\n  PRIMARY KEY (student_id, course_id)\n);\nINSERT INTO students VALUES (1,'阿明'),(2,'小華'),(3,'美玲'),(4,'志豪');\nINSERT INTO courses VALUES (1,'SQL 入門'),(2,'Python 入門'),(3,'資料視覺化');\nINSERT INTO enrollments VALUES (1,1),(1,2),(2,1),(3,3),(4,1);",
+          query: "SELECT c.title,\n       COUNT(*) AS students,\n       group_concat(s.name, '、') AS names\nFROM enrollments AS e\nJOIN students AS s ON s.id = e.student_id\nJOIN courses  AS c ON c.id = e.course_id\nGROUP BY c.id\nORDER BY c.id;",
+          note: '預期 3 列：SQL 入門 3 人、Python 入門 1 人（阿明）、資料視覺化 1 人（美玲）。`group_concat` 把同一組的名字串成一格，名字的先後順序不保證。',
+        } },
+        '寫多表 JOIN 時，每張表都取一個字母的別名，`ON` 的條件一律寫成「外鍵 = 主鍵」。讀別人的查詢時，先找 FROM 後面的第一張表當起點，再沿著每個 ON 看它接到哪裡，就能畫出和 2-1 一樣的關係圖。',
+        { type: 'heading', id: 'anti', text: '找「沒有對應」的列：LEFT JOIN 再挑 NULL' },
+        'LEFT JOIN 會為沒有訂單的顧客補一列 NULL。反過來利用這點，在 `WHERE` 只留下右表主鍵是 NULL 的列，就是「沒有任何訂單的顧客」。這種寫法叫反連接（anti-join），和 2-3 的 `NOT EXISTS` 結果相同。',
+        { type: 'widget', name: 'sqlrun', props: {
+          title: '還沒下過訂單的顧客',
+          setup: "CREATE TABLE customers(id INTEGER PRIMARY KEY, name TEXT);\nCREATE TABLE orders(id INTEGER PRIMARY KEY, customer_id INTEGER, amount INTEGER);\nINSERT INTO customers VALUES (1,'阿明'),(2,'小華'),(3,'美玲'),(4,'佳穎');\nINSERT INTO orders VALUES (101,1,300),(102,2,120),(103,1,80);",
+          query: "SELECT c.name\nFROM customers AS c\nLEFT JOIN orders AS o ON o.customer_id = c.id\nWHERE o.id IS NULL\nORDER BY c.id;",
+          note: '預期：美玲、佳穎。挑 NULL 時要用右表的主鍵（`o.id`），因為主鍵不會是 NULL；挑其他欄位可能把「有訂單但金額是 NULL」的列也算進來。',
+        } },
+        { type: 'heading', id: 'deep', text: '深入：LEFT JOIN 的條件放在 ON 還是 WHERE' },
+        '想列出「每位顧客，以及他金額超過 200 的訂單」。把 `o.amount > 200` 寫在 WHERE，佳穎和美玲會消失：補了 NULL 的列，在 WHERE 遇到 `NULL > 200` 得到「未知」（1-3 的 [[三值邏輯]]），整列被篩掉。SQLite 的最佳化器甚至會直接把這種 LEFT JOIN 降級成 INNER JOIN。',
+        { type: 'code', lang: 'sql', title: '條件的位置決定結果', code: "-- 條件在 WHERE：只剩 4 列，佳穎、美玲不見\nSELECT c.name, o.id FROM customers AS c\nLEFT JOIN orders AS o ON o.customer_id = c.id\nWHERE o.amount > 200;\n\n-- 條件在 ON：6 列，每位顧客都在，沒有大額訂單的補 NULL\nSELECT c.name, o.id FROM customers AS c\nLEFT JOIN orders AS o ON o.customer_id = c.id AND o.amount > 200;" },
+        '規則：對右表的篩選條件放在 ON，決定「哪些列算配對成功」；對左表的篩選放在 WHERE，決定「哪些人要列出來」。',
+        '另一個常見的坑是一次接兩張「多」的表。阿明有 3 張訂單、2 張優惠券，把 customers、orders、coupons 一起 JOIN，他會變成 3 × 2 = 6 列，`SUM(o.amount)` 從 920 變成 1840。解法是先在 [[CTE]] 或[[子查詢]]裡把每張表各自彙總成「每人一列」，再接起來（2-3）。',
+        '效能方面，SQLite 官方文件寫明它用巢狀迴圈做 join，就是上面動畫的做法；差別在內層迴圈如果有索引，就不必掃完整張右表，直接跳到 `customer_id = 1` 的那幾列。外鍵欄位沒有索引時，SQLite 有時會在查詢期間臨時建一個「自動索引」，這是一個訊號：該自己建索引了（5-2）。',
+      ],
+    },
+    mistakes: [
+      { wrong: '`SELECT * FROM orders, customers;` 忘了寫條件。', why: '逗號就是 CROSS JOIN，5 × 7 = 35 列，每張訂單接上每一位顧客。', right: '一律寫成 `JOIN … ON …`，條件和 JOIN 寫在一起，比較不會漏。' },
+      { wrong: 'LEFT JOIN 之後在 WHERE 篩右表的欄位，例如 `WHERE o.amount > 200`。', why: '補 NULL 的列被 WHERE 篩掉，LEFT JOIN 變得和 INNER JOIN 一樣。', right: '右表的條件寫進 ON：`ON o.customer_id = c.id AND o.amount > 200`。' },
+      { wrong: 'LEFT JOIN 後用 `COUNT(*)` 算每人訂單數。', why: '沒訂單的人有一列補 NULL 的結果，`COUNT(*)` 會算成 1。', right: '用 `COUNT(o.id)`，只數右表真的有值的列。' },
+    ],
+    practice: [
+      { level: '深入思考', type: 'reveal', q: ['報表要列出每位顧客的「訂單總額」和「客服紀錄筆數」。同事寫了 customers LEFT JOIN orders LEFT JOIN tickets，再 GROUP BY 顧客。阿明有 3 張訂單、4 筆客服紀錄，他的兩個數字會變成多少？要怎麼改？'], answer: ['兩次 LEFT JOIN 會把阿明展開成 3 × 4 = 12 列。`SUM(o.amount)` 每張訂單被算 4 次，變成 920 × 4 = 3680；`COUNT(t.id)` 每筆紀錄被算 3 次，變成 12。', '改法：先各自彙總成每人一列，再接起來。例如 `WITH o AS (SELECT customer_id, SUM(amount) AS total FROM orders GROUP BY customer_id), t AS (SELECT customer_id, COUNT(*) AS tickets FROM tickets GROUP BY customer_id)`，再 customers LEFT JOIN o LEFT JOIN t。', '另一個不正確的修法是用 `COUNT(DISTINCT t.id)`：筆數對了，但 SUM 仍然是錯的。'] },
+    ],
+    keypoints: [
+      'JOIN 是兩層迴圈：左表每一列和右表每一列比條件，配到幾次就出現幾列。',
+      'INNER 丟掉沒配到的列，LEFT 保留左表全部並補 NULL。',
+      '右表的條件放 ON、用 `COUNT(右表.id)`，兩張「多」的表要先各自彙總再接。',
+    ],
+    sources: ['m2-sqlite-select', 'm2-sqlite-3390', 'm2-sqlite-opt'],
+  },
+
+  '2-3': {
+    goals: [
+      '把子查詢放在 WHERE、SELECT、FROM 三個位置，知道各自回傳什麼',
+      '用 CTE 把長查詢拆成有名字的步驟，從上往下讀',
+      '用遞迴 CTE 產生日期清單，補上沒有資料的日子',
+    ],
+    analogy: {
+      text: ['做菜前先備料：洋蔥切好放一碗、肉醃好放一碗，每個碗貼上標籤。炒的時候只要說「加入洋蔥碗」，不用一邊切一邊炒。', '[[CTE]] 就是貼了標籤的碗：先用 `WITH` 把中間結果準備好、取名字，主查詢再拿來用。直接把切菜動作寫在炒菜步驟裡面，就是[[子查詢]]。'],
+      limit: ['廚房的碗是真的存在的；CTE 的結果不一定真的被存起來，SQLite 可能把它攤平進主查詢一起最佳化。CTE 也只在這一句 SQL 裡有效，句子結束就消失。'],
+    },
+    model: {
+      svg: `<svg viewBox="0 0 560 260" role="img" aria-label="外層查詢包著一個子查詢：先執行括號裡的 SELECT AVG(amount) FROM orders，得到 302.86，外層再拿這個數字來篩選金額">
+        ${m2Marker('m2a3')}
+        <rect x="20" y="20" width="520" height="220" class="fill-surface stroke-ink" stroke-width="3"/>
+        <text x="40" y="54" font-size="18" font-weight="900">外層：SELECT … WHERE amount &gt; ( )</text>
+        <rect x="60" y="76" width="440" height="72" style="fill:var(--m2)" class="stroke-ink" stroke-width="3"/>
+        <text x="280" y="106" text-anchor="middle" font-size="18" font-weight="900" class="on-color">子查詢（先算）</text>
+        <text x="280" y="134" text-anchor="middle" font-size="18" class="on-color mono">SELECT AVG(amount) FROM orders</text>
+        ${m2Line('M280 148 V178', 'm2a3')}
+        <text x="280" y="212" text-anchor="middle" font-size="18">得到 302.86，外層再拿來比</text>
+      </svg>`,
+      caption: '括號裡先算出一個值或一張表，外層查詢把它當成普通的值或表來用。',
+    },
+    define: [
+      { term: '子查詢', en: 'subquery', def: '寫在另一個查詢裡、用括號包住的 SELECT。', example: '`WHERE amount > (SELECT AVG(amount) FROM orders)`' },
+      { term: 'CTE', en: 'common table expression', def: '在查詢開頭用 `WITH 名稱 AS (…)` 定義、只在這一句有效的暫時結果。', example: '`WITH totals AS (…) SELECT … FROM totals`' },
+    ],
+    examples: {
+      blocks: [
+        { type: 'heading', id: 'where', text: '子查詢可以放在三個位置' },
+        { type: 'table', head: ['位置', '子查詢要回傳', '例子', '用途'], rows: [
+          ['WHERE 的比較', '一個值', '`amount > (SELECT AVG(amount) FROM orders)`', '和整體的統計數字比'],
+          ['WHERE 的 IN / EXISTS', '一欄很多列，或「有沒有」', '`WHERE EXISTS (SELECT 1 FROM orders o WHERE o.customer_id = c.id)`', '篩出「有／沒有」相關資料的列'],
+          ['SELECT 的欄位', '每列一個值', '`(SELECT MAX(amount) FROM orders o WHERE o.customer_id = c.id)`', '幫每一列多算一個數字'],
+          ['FROM', '一張表', '`FROM (SELECT … GROUP BY …) AS t`', '先彙總，再對結果做事'],
+        ], caption: '後兩種例子裡的子查詢用到外層的 `c.id`，叫相關子查詢（correlated subquery）：外層每一列都會重算一次。' },
+        '先看最簡單的：找出金額高於平均的訂單。平均是 2120 ÷ 7 ≈ 302.86，所以應該是 101（320）、103（480）、107（700）三張。',
+        { type: 'widget', name: 'sqlrun', props: {
+          title: '高於平均的訂單',
+          setup: M2_SHOP,
+          query: 'SELECT id, customer_id, amount\nFROM orders\nWHERE amount > (SELECT AVG(amount) FROM orders);',
+          note: '預期 3 列：101、103、107。試著把子查詢單獨拿出來執行，看它回傳什麼。',
+        } },
+        '`IN` 和 `EXISTS` 常常可以互換。`WHERE id IN (SELECT customer_id FROM orders)` 先列出所有下過單的 customer_id，再看每位顧客在不在清單裡；`WHERE EXISTS (…)` 則是每位顧客各問一次「有沒有至少一張訂單」，找到一張就停。兩種寫法在 SQLite 的結果相同，效能通常也差不多；差別出現在反向的 `NOT IN`，深入段落會說明。',
+        '寫子查詢的習慣：先把括號裡的 SELECT 單獨執行，確認回傳的是一個值、一欄還是一張表，再放回外層。這一步能抓到大部分的錯，例如以為只有一個值，其實回傳了好幾列。',
+        { type: 'heading', id: 'worked', text: '完整範例：用 CTE 找出大客戶' },
+        '情境：行銷想找「總消費高於顧客平均總消費」的人。這要先算每人總額，再算這些總額的平均，最後比較。全部寫成巢狀子查詢會很難讀，用 CTE 把第一步取名叫 `totals`。',
+        { type: 'svg', svg: `<svg viewBox="0 0 560 300" role="img" aria-label="上排：CTE totals 先算每人總額，主查詢再接 customers 並篩選高於平均的人，最後得到 2 列。下排：遞迴 CTE 從 11-02 開始，每次加一天，一直重複到 11-08 才停止">
+          ${m2Marker('m2a4')}
+          <text x="20" y="28" font-size="18" font-weight="900">WITH：一步一個名字</text>
+          ${m2Box(20, 40, 150, 70, 'm2', 'totals', '每人總額')}
+          ${m2Box(205, 40, 150, 70, 'm0', '主查詢', '高於平均')}
+          ${m2Box(390, 40, 150, 70, 'm3', '結果', '2 列')}
+          ${m2Line('M170 75 H203', 'm2a4')}${m2Line('M355 75 H388', 'm2a4')}
+          <text x="20" y="150" font-size="18" font-weight="900">WITH RECURSIVE：自己接自己</text>
+          ${m2Box(20, 200, 150, 70, 'm2', '起點', '11-02')}
+          ${m2Box(205, 200, 150, 70, 'm0', '遞迴', '前一天 +1')}
+          ${m2Box(390, 200, 150, 70, 'm3', '停止', '到 11-08')}
+          ${m2Line('M170 235 H203', 'm2a4')}${m2Line('M355 235 H388', 'm2a4')}
+          <path d="M250 200 C250 172 310 172 310 198" class="stroke-ink" stroke-width="3" fill="none" marker-end="url(#m2a4)"/>
+          <text x="330" y="182" font-size="18">重複</text>
+        </svg>`, caption: 'CTE 讓查詢從上往下讀，和描述需求的順序一樣。' },
+        { type: 'widget', name: 'sqlrun', props: {
+          title: '總消費高於平均的顧客',
+          setup: M2_SHOP,
+          query: 'WITH totals AS (\n  SELECT customer_id, SUM(amount) AS total\n  FROM orders\n  GROUP BY customer_id\n)\nSELECT c.name, t.total\nFROM totals AS t\nJOIN customers AS c ON c.id = t.customer_id\nWHERE t.total > (SELECT AVG(total) FROM totals)\nORDER BY t.total DESC;',
+          note: '每人總額是 920、410、90、700，平均 530，所以預期 2 列：阿明 920、志豪 700。`totals` 被用了兩次，只要定義一次。',
+        } },
+        '多個 CTE 用逗號接起來：`WITH a AS (…), b AS (SELECT … FROM a) SELECT …`，後面的可以用前面的。除錯時很方便：把最後的 SELECT 換成 `SELECT * FROM a`，就能單獨檢查每一步。',
+        { type: 'table', head: ['東西', '存在多久', '什麼時候用'], rows: [
+          ['CTE（`WITH`）', '只在這一句 SQL 裡', '把一句長查詢拆成步驟'],
+          ['檢視表（`CREATE VIEW`）', '存在資料庫裡，直到刪掉', '很多查詢、很多人都要用同一個定義'],
+          ['暫存表（`CREATE TEMP TABLE`）', '這條連線關閉前', '中間結果很大，要給好幾句查詢重複使用'],
+        ], caption: '三者都能當成「一張表」來查；從最輕的 CTE 開始，真的需要重複使用再往下換。' },
+        { type: 'heading', id: 'correlated', text: '相關子查詢：外層每一列重算一次' },
+        '前面的子查詢和外層無關，只算一次。相關子查詢會用到外層的欄位，外層每換一列，它就用新的值重算：下面的 `o.customer_id = c.id` 裡的 `c.id`，第一次是 1、第二次是 2，一路算到 5。',
+        { type: 'code', lang: 'sql', title: '每位顧客最大的一筆訂單', code: 'SELECT name,\n       (SELECT MAX(amount)\n        FROM orders AS o\n        WHERE o.customer_id = c.id) AS biggest\nFROM customers AS c\nORDER BY c.id;\n-- 阿明 480、小華 260、美玲 90、志豪 700、佳穎 NULL' },
+        '佳穎沒有訂單，子查詢一列都沒回傳，SQLite 把這種情況當成 NULL。同樣的結果也可以用 LEFT JOIN 加 GROUP BY 寫出來；要拿的只有一兩個數字時，相關子查詢比較好讀，要拿很多欄時，JOIN 比較省事，也比較快。',
+        { type: 'heading', id: 'recursive', text: '遞迴 CTE：補上沒有訂單的日子' },
+        '畫每日營收圖時，沒有訂單的日子不會出現在 orders 裡，圖就會直接跳過那天。遞迴 CTE 可以先產生一張連續的日期表，再用 2-2 的 LEFT JOIN 接上訂單。',
+        { type: 'widget', name: 'sqlrun', props: {
+          title: '每天的營收，沒訂單也要有一列',
+          setup: M2_SHOP,
+          query: "WITH RECURSIVE days(d) AS (\n  SELECT '2026-11-02'\n  UNION ALL\n  SELECT date(d, '+1 day') FROM days WHERE d < '2026-11-08'\n)\nSELECT days.d,\n       COUNT(o.id)               AS order_count,\n       COALESCE(SUM(o.amount), 0) AS revenue\nFROM days\nLEFT JOIN orders AS o ON o.order_date = days.d\nGROUP BY days.d\nORDER BY days.d;",
+          note: '預期 7 列，11-04 和 11-08 是 0 張、0 元；11-05 是 2 張 570、11-07 是 2 張 820。',
+        } },
+        '遞迴 CTE 由兩段組成：`UNION ALL` 前面是起點（一列 11-02），後面是規則（拿上一輪的列加一天）。每一輪產生的新列再餵回規則，直到 `WHERE d < \'2026-11-08\'` 不成立、沒有新列為止。',
+        '同樣的寫法也能走樹狀資料：員工表的 `manager_id` 指向主管，起點是老闆，規則是「找主管是上一輪那些人的員工」，就能一層層列出整個組織；商品分類、留言串的回覆也是這種形狀。官方文件建議只要知道上限，就在遞迴 CTE 加上 `LIMIT`，資料裡萬一有環（A 的主管是 B、B 的主管又是 A），查詢也一定會停。',
+        { type: 'heading', id: 'deep', text: '深入：NOT IN 遇到 NULL、子查詢回傳太多列' },
+        '找「沒下過單的顧客」，直覺會寫 `WHERE id NOT IN (SELECT customer_id FROM orders)`。只要子查詢的結果裡有一個 NULL，整個 NOT IN 就變成「未知」，一列都不回傳：`1 NOT IN (2, NULL)` 等於「1 ≠ 2 而且 1 ≠ NULL」，後半是未知。改用 `NOT EXISTS`，它只問「有沒有符合的列」，不受 NULL 影響。',
+        { type: 'code', lang: 'sql', title: '找沒下過單的顧客：建議寫法', code: 'SELECT name\nFROM customers AS c\nWHERE NOT EXISTS (\n  SELECT 1 FROM orders AS o WHERE o.customer_id = c.id\n);\n-- 結果：佳穎' },
+        '另一個 SQLite 特有的行為：放在比較運算裡的子查詢如果回傳很多列，SQLite 只取第一列，不會報錯。`WHERE id = (SELECT customer_id FROM orders WHERE amount > 200)` 會安靜地只回傳阿明；PostgreSQL 遇到同樣的查詢會直接報錯（7-1）。要比對很多值就用 `IN`，確定只有一個值才用 `=`。',
+        { type: 'table', head: ['寫法', '優點', '要注意'], rows: [
+          ['子查詢', '短，一次性的條件很直觀', '巢狀兩層以上就難讀；相關子查詢每列重算'],
+          ['CTE', '有名字、從上往下讀、可重複使用', '只在這一句有效；SQLite 自己決定要不要存成暫存表'],
+          ['JOIN', '要同時拿兩邊的欄位時最自然', '一對多會把列數放大（2-2）'],
+        ], caption: '要強制 SQLite 先把 CTE 算好存起來，可以寫 `AS MATERIALIZED (…)`，3.35.0 起支援；大多數時候讓 SQLite 自己決定即可。' },
+      ],
+    },
+    mistakes: [
+      { wrong: '`WHERE id NOT IN (SELECT manager_id FROM staff)`，而 manager_id 有 NULL。', why: '清單裡有 NULL 時，NOT IN 的結果是「未知」，一列都不會回傳，也不會報錯。', right: '改用 `NOT EXISTS (SELECT 1 FROM staff s WHERE s.manager_id = e.id)`。' },
+      { wrong: '`WHERE id = (SELECT customer_id FROM orders WHERE amount > 200)`。', why: '子查詢回傳 4 列，SQLite 只拿第一列比，結果少了人卻沒有任何錯誤訊息。', right: '多個值用 `WHERE id IN (SELECT …)`。' },
+      { wrong: '遞迴 CTE 的停止條件寫錯，例如 `WHERE d != \'2026-11-08\'` 卻從 11-09 開始。', why: '條件永遠成立，查詢跑不完，最後耗盡記憶體。', right: '用 `<` 這類一定會結束的條件，再加上 `LIMIT 1000` 當保險。' },
+    ],
+    practice: [
+      { level: '深入思考', type: 'reveal', q: ['老闆想看「每位顧客第一次下單的日期，以及那一筆的金額」。只用 GROUP BY 寫 `SELECT customer_id, MIN(order_date), amount FROM orders GROUP BY customer_id`，SQLite 不會報錯。這樣的結果可靠嗎？要怎麼用 CTE 或子查詢寫出可靠的版本？'], answer: ['SQLite 有一個特例：只有一個 MIN 或 MAX 時，裸欄位 amount 會取自 MIN 那一列，所以這句在 SQLite 碰巧是對的；但同一天有兩張訂單時，拿到哪一張不確定，其他資料庫（例如 PostgreSQL）則直接報錯。', '可靠的做法一：CTE 先算 `first AS (SELECT customer_id, MIN(order_date) AS d FROM orders GROUP BY customer_id)`，再 JOIN 回 orders：`ON o.customer_id = first.customer_id AND o.order_date = first.d`。同一天有兩張時會出現兩列，要再決定規則（例如取 id 最小）。', '做法二是 2-4 的 ROW_NUMBER()：依 order_date, id 排序編號，取編號 1 的那列，規則一次寫清楚。'] },
+    ],
+    keypoints: [
+      '子查詢是括號裡先算的 SELECT，可以當一個值、一串值或一張表。',
+      'CTE 用 `WITH` 替中間結果取名字，長查詢從上往下讀；遞迴 CTE 可以產生序列。',
+      '找「沒有」用 NOT EXISTS 不用 NOT IN；比對多個值用 IN 不用 =。',
+    ],
+    sources: ['m2-sqlite-expr', 'm2-sqlite-with', 'm2-sqlite-select'],
+  },
+
+  '2-4': {
+    goals: [
+      '分辨視窗函式和 GROUP BY：前者每列都留著，後者壓成一列',
+      '用 `OVER (PARTITION BY … ORDER BY …)` 算排名、累計與移動平均',
+      '知道預設的視窗範圍，避開日期重複時累計數字跳格的問題',
+    ],
+    analogy: {
+      text: ['坐火車時每個座位旁都有一扇窗。你往前移一個座位，窗外的景色也跟著往前移一格；每個人看到的景色不同，但大家都還坐在自己的位子上。', '[[視窗函式]]就是這樣：每一列都有一扇「窗」，框住和它有關的幾列，函式只看窗裡的資料計算。[[GROUP BY]] 則像把整節車廂的人合併成一位代表，只剩一列。'],
+      limit: ['火車的窗大小固定；視窗函式的窗可以從頭開到目前這列（越來越大），也可以只框前兩列（固定大小），還可以在換分店時整個重來。'],
+    },
+    model: {
+      svg: `<svg viewBox="0 0 560 300" role="img" aria-label="左邊 GROUP BY 把台北店三天的營收壓成一列 350；右邊視窗函式保留三列，每列多一欄累計：120、200、350">
+        ${m2Marker('m2a5')}
+        <text x="20" y="30" font-size="18" font-weight="900">GROUP BY：壓成一列</text>
+        ${['11-01　120', '11-02　80', '11-03　150'].map((t, i) => m2Box(20, 50 + i * 44, 200, 36, '', t)).join('')}
+        ${m2Line('M120 182 V218', 'm2a5')}
+        ${m2Box(20, 220, 200, 44, 'm0', '台北店　350')}
+        <text x="300" y="30" font-size="18" font-weight="900">視窗函式：每列都在</text>
+        ${['11-01　120 │ 120', '11-02　80 │ 200', '11-03　150 │ 350'].map((t, i) => m2Box(300, 50 + i * 44, 240, 36, i === 2 ? 'm2' : '', t)).join('')}
+        <text x="300" y="214" font-size="18">多一欄累計</text>
+        <text x="300" y="244" font-size="18">列數不變</text>
+      </svg>`,
+      caption: '想要「每一列的細節＋一個統計數字」時，用視窗函式；只要統計數字，用 GROUP BY。',
+    },
+    define: [
+      { term: '視窗函式', en: 'window function', def: '在 `OVER (…)` 指定的一組列上計算，算完每一列都保留。', example: '`RANK() OVER (ORDER BY score DESC)`' },
+    ],
+    examples: {
+      blocks: [
+        { type: 'heading', id: 'parts', text: 'OVER 裡面的三個零件' },
+        { type: 'table', head: ['零件', '作用', '不寫的話'], rows: [
+          ['`PARTITION BY store`', '按分店分開算，換分店就重來', '全部的列算在同一組'],
+          ['`ORDER BY day`', '組內的順序；排名、累計都靠它', '沒有順序，整組都在視窗裡'],
+          ['`ROWS BETWEEN 2 PRECEDING AND CURRENT ROW`', '視窗框住哪幾列（frame）', '有 ORDER BY 時：從組的第一列到目前這列（含同值的列）'],
+        ], caption: '三個零件都是選填。`SUM(amount) OVER ()` 什麼都不寫，就是每列旁邊放全部的總和。' },
+        { type: 'heading', id: 'slide', text: '看視窗怎麼滑動' },
+        '下面是兩家分店五天的營收，已經按分店、日期排好。按播放看藍色的視窗跟著目前這列往下移；切到「3 日移動平均」會看到視窗大小固定為 3 列，再取消 PARTITION BY 看換店時發生什麼事。',
+        { type: 'widget', name: 'm2window', props: {
+          rows: [['台中店', '2026-11-01', 90], ['台中店', '2026-11-02', 110], ['台中店', '2026-11-03', 70], ['台中店', '2026-11-04', 130], ['台中店', '2026-11-05', 50],
+            ['台北店', '2026-11-01', 120], ['台北店', '2026-11-02', 80], ['台北店', '2026-11-03', 150], ['台北店', '2026-11-04', 60], ['台北店', '2026-11-05', 200]],
+        } },
+        '取消 PARTITION BY 時，台北店 11-01 的累計變成 570，因為它把台中店的 450 也算進去了；移動平均的視窗也會跨店，拿台中店最後兩天的數字來平均。分店、帳戶、使用者這種「各算各的」需求，一定要寫 PARTITION BY。',
+        { type: 'heading', id: 'rank', text: '三種排名函式' },
+        '期末成績有同分時，三個排名函式的處理方式不同。下面的資料裡阿明和美玲都是 92 分，小華和佳穎都是 88 分。',
+        { type: 'widget', name: 'sqlrun', props: {
+          title: '同分時怎麼排名',
+          setup: M2_SCORES,
+          query: 'SELECT name, score,\n       ROW_NUMBER() OVER (ORDER BY score DESC, name) AS row_num,\n       RANK()       OVER (ORDER BY score DESC)       AS rnk,\n       DENSE_RANK() OVER (ORDER BY score DESC)       AS dense\nFROM scores\nORDER BY score DESC, name;',
+          note: '預期：ROW_NUMBER 是 1 到 5 不重複；RANK 是 1、1、3、3、5（同分同名次，後面跳號）；DENSE_RANK 是 1、1、2、2、3（不跳號）。',
+        } },
+        { type: 'table', head: ['函式', '同分時', '適合'], rows: [
+          ['`ROW_NUMBER()`', '硬排出先後，每列號碼不同', '每組取第 1 筆、分頁'],
+          ['`RANK()`', '同名次，下一個名次跳號', '比賽排名'],
+          ['`DENSE_RANK()`', '同名次，下一個名次不跳號', '「第幾高的價格」這類問題'],
+          ['`LAG(amount)` / `LEAD(amount)`', '拿前一列／後一列的值', '和昨天比、算成長'],
+        ] },
+        { type: 'heading', id: 'worked', text: '完整範例：每個城市消費最高的顧客' },
+        '「每組取前 N 名」是視窗函式最常見的用途。做法是先用 ROW_NUMBER 在每個城市內編號，再取編號 1。視窗函式不能直接寫在 WHERE 裡，所以要包進 2-3 的 [[CTE]]。',
+        { type: 'widget', name: 'sqlrun', props: {
+          title: '每個城市的第一名',
+          setup: M2_SHOP,
+          query: 'WITH ranked AS (\n  SELECT c.city, c.name, SUM(o.amount) AS total,\n         ROW_NUMBER() OVER (\n           PARTITION BY c.city\n           ORDER BY SUM(o.amount) DESC\n         ) AS rn\n  FROM customers AS c\n  JOIN orders AS o ON o.customer_id = c.id\n  GROUP BY c.id\n)\nSELECT city, name, total\nFROM ranked\nWHERE rn = 1\nORDER BY total DESC;',
+          note: '預期 3 列：台北 阿明 920、台中 小華 410、高雄 美玲 90。台南的佳穎沒有訂單，被 JOIN 擋掉了；改成 LEFT JOIN 並用 COALESCE 就會出現。',
+        } },
+        '這裡 GROUP BY 先把訂單壓成每人一列，視窗函式再在這些列上排名；執行順序是 FROM → WHERE → GROUP BY → HAVING → 視窗函式 → ORDER BY。這也是視窗函式不能寫在 WHERE 的原因：WHERE 執行時，視窗函式還沒算。',
+        { type: 'heading', id: 'lag', text: '和前一天比：LAG' },
+        '職場最常問的是「比昨天多還是少」。`LAG(amount)` 拿同一組裡前一列的值，相減就是日變化；每組的第一列沒有前一列，得到 NULL，相減的結果也是 NULL。',
+        { type: 'widget', name: 'sqlrun', props: {
+          title: '每家分店每天比前一天多或少',
+          setup: M2_SALES,
+          query: 'SELECT store, day, amount,\n       amount - LAG(amount) OVER (\n         PARTITION BY store ORDER BY day\n       ) AS diff\nFROM daily_sales\nORDER BY store, day;',
+          note: '預期：台中店是 NULL、20、-40、60、-80；台北店是 NULL、-40、70、-90、140。改成 `OVER (ORDER BY store, day)` 不分組，台北店 11-01 會變成 120 − 50 = 70，拿台中店最後一天來比。',
+        } },
+        '`LAG(amount, 7)` 拿 7 列前的值，可以做「和上週同一天比」；但前提是每天都有一列。少了一天，第 7 列前就不是上週同一天了，這時要先用 2-3 的遞迴 CTE 把日期補齊。視窗函式是照「列」數，不是照日期算的。',
+        { type: 'heading', id: 'frame', text: '兩種常用的視窗範圍' },
+        { type: 'svg', svg: `<svg viewBox="0 0 560 290" role="img" aria-label="五列資料，目前在第四列。左邊的括號從第一列框到第四列，代表累計：從頭到目前；右邊的括號從第二列框到第四列，代表移動平均：往前兩列到目前">
+          ${[1, 2, 3, 4, 5].map((n, i) => m2Box(200, 30 + i * 48, 160, 38, i === 3 ? 'm0' : '', i === 3 ? '目前這列' : `第 ${n} 列`)).join('')}
+          <path d="M190 32 H178 V200 H190" class="stroke-ink" stroke-width="3" fill="none" data-free-ends="括號"/>
+          <path d="M370 80 H382 V200 H370" class="stroke-ink" stroke-width="3" fill="none" data-free-ends="括號"/>
+          <text x="20" y="108" font-size="18" font-weight="900">累計</text>
+          <text x="20" y="134" font-size="18">從頭到目前</text>
+          <text x="396" y="134" font-size="18" font-weight="900">移動平均</text>
+          <text x="396" y="160" font-size="18">往前 2 列</text>
+          <text x="280" y="282" text-anchor="middle" font-size="18">第 5 列還沒輪到，兩種視窗都不含它</text>
+        </svg>`, caption: '累計：`ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW`；3 列移動平均：`ROWS BETWEEN 2 PRECEDING AND CURRENT ROW`。' },
+        { type: 'heading', id: 'deep', text: '深入：預設視窗是 RANGE，不是 ROWS' },
+        '只寫 `SUM(amount) OVER (ORDER BY order_date)` 時，SQLite 用的預設範圍是 `RANGE BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW`。RANGE 會把「排序值相同的列」（peers）一起算進來；orders 裡 11-05 有兩張訂單，這兩列的累計會一樣，都是 1040，看起來像是跳格。',
+        { type: 'widget', name: 'sqlrun', props: {
+          title: 'RANGE 和 ROWS 的差別',
+          setup: M2_SHOP,
+          query: 'SELECT id, order_date, amount,\n       SUM(amount) OVER (ORDER BY order_date) AS range_total,\n       SUM(amount) OVER (ORDER BY order_date, id\n                         ROWS UNBOUNDED PRECEDING) AS rows_total\nFROM orders\nORDER BY order_date, id;',
+          note: '預期：103 和 104 兩列的 range_total 都是 1040，rows_total 分別是 950 和 1040；106 和 107 也一樣，range_total 都是 2120。',
+        } },
+        '要一列一列累加，就寫明 `ROWS`，並在 ORDER BY 加一個不會重複的欄位（例如 id）當作同值時的順序。視窗函式從 SQLite 3.25.0（2018-09）開始支援，內建 11 個專用函式，加上所有[[彙總函式]]都能加 `OVER` 使用；它只能寫在 SELECT 的欄位與 ORDER BY 裡。',
+        '效能上，視窗函式通常比「每列跑一次相關子查詢」快很多：資料只要排序一次、從上往下掃一遍，就能算出每列的累計；相關子查詢則是每列都重新掃一次訂單表。資料量到幾十萬列時，兩者的差距會很明顯（5-3）。',
+        '什麼時候不適用：只要每組一個總數，用 GROUP BY 就好，結果列數少、意圖也清楚；需要跨很多列的複雜規則（例如「連續三天下滑就標記」）時，視窗函式寫得出來，但查詢會變得很難讀，把資料讀進 Python 處理（6-1）可能更好維護。另外，排名的 ORDER BY 欄位如果有很多同值，ROW_NUMBER 每次執行的順序可能不同，報表要穩定就一定要補一個唯一的欄位。',
+      ],
+    },
+    mistakes: [
+      { wrong: '`SELECT … WHERE ROW_NUMBER() OVER (…) = 1`。', why: '視窗函式在 WHERE 之後才計算，SQLite 回報 `misuse of window function`。', right: '先在 CTE 裡算出 `rn`，外層再寫 `WHERE rn = 1`。' },
+      { wrong: '各分店的累計忘了寫 `PARTITION BY store`。', why: '第二家店的累計會從第一家的總額接著加，數字全錯。', right: '「各算各的」就寫 PARTITION BY，再用 ORDER BY 決定組內順序。' },
+      { wrong: '累計只寫 `OVER (ORDER BY order_date)`，而同一天有多筆。', why: '預設的 RANGE 把同一天的列一起算，同一天每列的累計都一樣。', right: '寫 `ORDER BY order_date, id ROWS UNBOUNDED PRECEDING`。' },
+    ],
+    practice: [
+      { level: '深入思考', type: 'reveal', q: ['會員的「連續簽到天數」：signins 表每天一列（member_id, day），中間可能斷掉。要找出每位會員最長連續簽到幾天，可以怎麼用視窗函式做？'], answer: ['關鍵技巧：日期減掉組內的流水號。對每位會員依日期 ROW_NUMBER() 編號，再算 `date(day, \'-\' || rn || \' days\')`。連續的日子，這個值會一樣；中間斷一天，值就換一個。', '把這個值叫 grp，在 CTE 裡算好，外層 `GROUP BY member_id, grp` 用 COUNT(*) 得到每段連續天數，最後再 `MAX()` 取每位會員最長的一段。', '要注意同一天簽到兩次會讓編號多一號、把連續段切斷，所以先用 DISTINCT 或 GROUP BY 讓每人每天只剩一列。'] },
+    ],
+    keypoints: [
+      '視窗函式用 `OVER (…)` 框出一組列來算，算完每列都保留；GROUP BY 會壓成一列。',
+      'PARTITION BY 分組、ORDER BY 定順序、ROWS BETWEEN 定視窗大小。',
+      '視窗函式不能寫在 WHERE；預設範圍是 RANGE，要逐列累加就寫 ROWS。',
+    ],
+    sources: ['m2-sqlite-window'],
+  },
+});
+</script>

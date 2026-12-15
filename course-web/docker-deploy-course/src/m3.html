@@ -1,0 +1,442 @@
+<script>
+/* ==========================================================================
+   模組 3：資料、網路與 Compose
+   ========================================================================== */
+defineTerms({
+  'volume': { en: 'volume', def: '由 Docker 建立和管理的儲存空間，掛進容器的某個資料夾。容器刪掉，volume 和裡面的資料還在，要另外刪。', example: '`-v pgdata:/var/lib/postgresql`。', lesson: '3-1' },
+  'bind mount': { en: 'bind mount', def: '把主機上一個你指定的資料夾或檔案直接掛進容器。兩邊看到的是同一份檔案，任一邊改了另一邊立刻看到。', example: '`-v "$PWD/src:/app/src"`，改程式碼不必重建 image。', lesson: '3-1' },
+  'Docker 網路': { en: 'Docker network', def: 'Docker 建立的虛擬網路。自己建立的網路（user-defined bridge）裡，容器可以用名字互相找到；預設的 bridge 網路只能用 IP。', example: '`docker network create app-net`，之後 api 用 `db:5432` 連資料庫。', lesson: '3-2' },
+  'Compose': { en: 'Docker Compose', def: '用一個 `compose.yaml` 描述多個服務（image、埠、環境變數、volume、網路、啟動順序），一個指令全部建起來或全部拆掉。', example: '`docker compose up -d`、`docker compose down`。', lesson: '3-3' },
+});
+
+defineSources({
+  'm3-volumes': { title: 'Docker Docs：Volumes（刪容器後資料仍在、volume 指令、空 volume 會先複製原有檔案）', url: 'https://docs.docker.com/engine/storage/volumes/' },
+  'm3-bind': { title: 'Docker Docs：Bind mounts（會遮住容器裡原有的檔案、readonly、-v 與 --mount 的差別）', url: 'https://docs.docker.com/engine/storage/bind-mounts/' },
+  'm3-postgres-hub': { title: 'Docker Hub：postgres 官方 image（18 以上的 VOLUME 位置、POSTGRES_PASSWORD）', url: 'https://hub.docker.com/_/postgres' },
+  'm3-wsl': { title: 'Docker Docs：Docker Desktop WSL 2 best practices（bind mount 放 Linux 檔案系統較快）', url: 'https://docs.docker.com/desktop/features/wsl/best-practices/' },
+  'm3-run-env': { title: 'Docker Docs：docker container run（--env 只寫名稱時從本機環境帶入）', url: 'https://docs.docker.com/reference/cli/docker/container/run/' },
+  'm3-bridge': { title: 'Docker Docs：Bridge network driver（自建網路可用名稱互相解析）', url: 'https://docs.docker.com/engine/network/drivers/bridge/' },
+  'm3-desktop-net': { title: 'Docker Docs：Docker Desktop networking（-p 預設聽所有介面，可限制在 127.0.0.1）', url: 'https://docs.docker.com/desktop/features/networking/' },
+  'm3-desktop-howto': { title: 'Docker Docs：Docker Desktop networking how-tos（host.docker.internal）', url: 'https://docs.docker.com/desktop/features/networking/networking-how-tos/' },
+  'm3-firewall': { title: 'Docker Docs：Packet filtering and firewalls（發布的埠會繞過 ufw）', url: 'https://docs.docker.com/engine/network/packet-filtering-firewalls/' },
+  'm3-compose-net': { title: 'Docker Docs：Networking in Compose（<專案>_default、用服務名稱連線、HOST_PORT 與 CONTAINER_PORT）', url: 'https://docs.docker.com/compose/how-tos/networking/' },
+  'm3-compose-model': { title: 'Docker Docs：How Compose works（預設檔名 compose.yaml）', url: 'https://docs.docker.com/compose/intro/compose-application-model/' },
+  'm3-compose-version': { title: 'Docker Docs：Compose file reference：version 與 name（version 已過時）', url: 'https://docs.docker.com/reference/compose-file/version-and-name/' },
+  'm3-compose-workload': { title: 'Docker Docs：Compose file reference：depends_on 長寫法與 healthcheck', url: 'https://docs.docker.com/reference/compose-file/workload-spec/' },
+  'm3-startup-order': { title: 'Docker Docs：Control startup order（Compose 只等容器 running，不等 ready）', url: 'https://docs.docker.com/compose/how-tos/startup-order/' },
+  'm3-interpolation': { title: 'Docker Docs：Compose interpolation（${VAR:?err}、$$）', url: 'https://docs.docker.com/reference/compose-file/interpolation/' },
+  'm3-env-file': { title: 'Docker Docs：Variable interpolation（專案資料夾的 .env 自動載入）', url: 'https://docs.docker.com/compose/how-tos/environment-variables/variable-interpolation/' },
+  'm3-volume-prune': { title: 'Docker Docs：docker volume prune（預設只刪匿名 volume，-a 連 named volume）', url: 'https://docs.docker.com/reference/cli/docker/volume/prune/' },
+  'm3-compose-down': { title: 'Docker Docs：docker compose down（-v 才會刪 named volume）', url: 'https://docs.docker.com/reference/cli/docker/compose/down/' },
+  'm3-healthcheck-ref': { title: 'Docker Docs：Dockerfile reference：HEALTHCHECK 預設值', url: 'https://docs.docker.com/reference/dockerfile/#healthcheck' },
+});
+
+/* 圖用的小工具：方框、箭頭 */
+function m3Box(x, y, w, h, color, title, sub, isMono) {
+  const look = color ? `style="fill:var(--${color})" class="stroke-ink"` : 'class="fill-surface stroke-ink"';
+  const ink = color ? ' on-color' : '';
+  const mono = isMono ? ' mono' : '';
+  const ty = sub ? y + h / 2 - 5 : y + h / 2 + 7;
+  return `<rect x="${x}" y="${y}" width="${w}" height="${h}" ${look} stroke-width="3"/>`
+    + `<text x="${x + w / 2}" y="${ty}" text-anchor="middle" font-size="18" font-weight="900" class="${(ink + mono).trim()}">${title}</text>`
+    + (sub ? `<text x="${x + w / 2}" y="${y + h / 2 + 20}" text-anchor="middle" font-size="18" class="${ink.trim()}">${sub}</text>` : '');
+}
+function m3Marker(id) {
+  return `<defs><marker id="${id}" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" class="fill-ink"/></marker></defs>`;
+}
+function m3Line(d, id) { return `<path d="${d}" class="stroke-ink" stroke-width="3" fill="none" marker-end="url(#${id})"/>`; }
+
+const M3_RUN_DB = 'docker run -d --name db -e POSTGRES_PASSWORD -v pgdata:/var/lib/postgresql postgres:19';
+
+const M3_NET_PS = `# 1. 建立網路
+docker network create app-net
+
+# 2. 資料庫：加入 app-net；只對本機開 15432，方便用 psql 或 GUI 工具連
+docker run -d --name db --network app-net \`
+  -e POSTGRES_PASSWORD -v pgdata:/var/lib/postgresql \`
+  -p 127.0.0.1:15432:5432 postgres:19
+
+# 3. API：同一個網路，用名字 db 連資料庫
+docker run -d --name api --network app-net -p 127.0.0.1:3000:3000 \`
+  -e DATABASE_URL="postgres://postgres:$env:POSTGRES_PASSWORD@db:5432/postgres" \`
+  hello-api:1.1
+`;
+
+const M3_NET_SH = `# 1. 建立網路
+docker network create app-net
+
+# 2. 資料庫：加入 app-net；只對本機開 15432，方便用 psql 或 GUI 工具連
+docker run -d --name db --network app-net \\
+  -e POSTGRES_PASSWORD -v pgdata:/var/lib/postgresql \\
+  -p 127.0.0.1:15432:5432 postgres:19
+
+# 3. API：同一個網路，用名字 db 連資料庫
+docker run -d --name api --network app-net -p 127.0.0.1:3000:3000 \\
+  -e DATABASE_URL="postgres://postgres:$POSTGRES_PASSWORD@db:5432/postgres" \\
+  hello-api:1.1
+`;
+
+const M3_COMPOSE = `# compose.yaml：hello-api ＋ PostgreSQL（本機開發用）
+name: hello-api
+
+services:
+  api:
+    build: .
+    ports:
+      - "127.0.0.1:3000:3000"
+    environment:
+      PORT: "3000"
+      DATABASE_URL: "postgres://app:\${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}@db:5432/app"
+    depends_on:
+      db:
+        condition: service_healthy
+        restart: true
+
+  db:
+    image: postgres:19
+    # 沒有 ports：只有同一個網路裡的 api 連得到
+    environment:
+      POSTGRES_USER: app
+      POSTGRES_DB: app
+      POSTGRES_PASSWORD: "\${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}"
+    volumes:
+      - pgdata:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $\${POSTGRES_USER} -d $\${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+
+volumes:
+  pgdata:
+`;
+
+const M3_ENV_EXAMPLE = `# 複製成 .env 再改成自己的值；.env 不要 commit
+POSTGRES_PASSWORD=change-me-to-a-long-random-string
+`;
+
+defineLessons({
+  '3-1': {
+    goals: [
+      '說出容器的可寫層、volume、bind mount 三者的差別與壽命',
+      '用 named volume 跑 PostgreSQL，刪掉容器再建回來，資料還在',
+      '判斷什麼時候用 volume、什麼時候用 bind mount',
+    ],
+    analogy: {
+      text: ['[[container]] 像飯店房間：住的時候可以在桌上堆東西，退房後房務一清，全部歸零。下一個房客（新容器）拿到的永遠是乾淨的房間。', '[[volume]] 像在飯店另外租的寄物櫃：退房不影響它，下次入住再接回去就好。[[bind mount]] 則是把你家裡的抽屜直接接到房間裡，房間裡改了什麼，家裡的抽屜就跟著變。'],
+      limit: ['寄物櫃到期會提醒你；Docker 的 volume 不會。容器早就刪了，volume 還默默留在硬碟上，要自己用 `docker volume ls` 檢查、清理。'],
+    },
+    model: {
+      svg: `<svg viewBox="0 0 560 330" role="img" aria-label="資料寫在三個地方的差別：容器的可寫層隨容器刪除而消失；volume 由 Docker 管理，容器刪除後還在；bind mount 是主機上你指定的資料夾，容器刪除後還在，而且你直接看得到檔案">
+        ${m3Marker('m3a1')}
+        <rect x="10" y="20" width="540" height="110" class="fill-surface stroke-ink" stroke-width="3"/>
+        <text x="24" y="48" font-size="18" font-weight="900">容器</text>
+        ${m3Box(24, 60, 160, 56, 'm7', '可寫層', '跟著容器消失')}
+        ${m3Box(200, 60, 160, 56, '', '/var/lib/', 'postgresql', true)}
+        ${m3Box(376, 60, 160, 56, '', '/app/src', '', true)}
+        ${m3Box(170, 200, 210, 80, 'm3', 'volume pgdata', 'Docker 管理', false)}
+        ${m3Box(400, 200, 150, 80, 'm6', '主機資料夾', './src')}
+        ${m3Line('M275 198 V118', 'm3a1')}${m3Line('M470 198 L460 118', 'm3a1')}
+        <text x="275" y="310" text-anchor="middle" font-size="18">volume</text>
+        <text x="475" y="310" text-anchor="middle" font-size="18">bind mount</text>
+      </svg>`,
+      caption: '容器內的路徑看起來都一樣是資料夾；差別在資料實際存在哪裡，以及刪掉容器時它跟不跟著走。',
+    },
+    define: [
+      { term: 'volume', en: 'volume', def: 'Docker 管理的儲存空間，掛進容器的資料夾；容器刪掉它還在。', example: '`-v pgdata:/var/lib/postgresql`。' },
+      { term: 'bind mount', en: 'bind mount', def: '把主機上指定的路徑直接掛進容器，兩邊共用同一份檔案。', example: '`-v "$PWD/src:/app/src"`。' },
+    ],
+    examples: {
+      blocks: [
+        { type: 'heading', id: 'worked', text: '完整範例：PostgreSQL 的資料放進 volume' },
+        '資料庫是最需要 volume 的地方。先把密碼放進終端機的[[環境變數]]，再啟動容器；`-e POSTGRES_PASSWORD` 只寫名稱、不寫值，Docker 會從目前的終端機帶進去，指令歷史裡不會留下密碼。',
+        { type: 'widget', name: 'rosetta', props: { tasks: [
+          { label: '1 設定密碼', pwsh: "$env:POSTGRES_PASSWORD = 'dev-only-change-me'", bash: "export POSTGRES_PASSWORD='dev-only-change-me'", cmd: null, note: '只在這個終端機視窗有效。這是本機練習用的密碼，正式環境的做法見 4-1。' },
+          { label: '2 建 volume、啟動資料庫', pwsh: `docker volume create pgdata\n${M3_RUN_DB}`, bash: `docker volume create pgdata\n${M3_RUN_DB}`, cmd: null, note: 'postgres 18 以上的官方 image，資料要掛在 `/var/lib/postgresql`（17 以前是 `/var/lib/postgresql/data`）。掛錯位置時，資料其實寫在可寫層。' },
+          { label: '3 刪掉容器', pwsh: 'docker rm -f db', bash: 'docker rm -f db', cmd: null, note: '`-f` 會先停止再刪除。容器沒了，但 `pgdata` 這個 volume 不受影響。' },
+          { label: '4 重新建立', pwsh: M3_RUN_DB, bash: M3_RUN_DB, cmd: null, note: '同一個指令再跑一次：新容器掛上同一個 volume，看到原本的資料庫。升級 image 也是這個流程：刪舊容器、用新 image 建新容器、掛同一個 volume。' },
+          { label: '5 看與刪 volume', pwsh: 'docker volume ls\ndocker volume inspect pgdata\n# 確定不要了才刪，刪了就救不回來\ndocker volume rm pgdata', bash: 'docker volume ls\ndocker volume inspect pgdata\n# 確定不要了才刪，刪了就救不回來\ndocker volume rm pgdata', cmd: null, note: '`inspect` 會顯示 volume 在 Docker 內部的實際位置。刪除前先備份（7-2）。' },
+        ] } },
+        { type: 'unverified', body: ['本機沒有 Docker，上面的 docker 指令依官方文件撰寫，**未實跑**。'] },
+        '下面的模擬器把三種存放方式並排比較。每一種都試一次：寫入兩筆 → 刪除容器 → 重新建立，看容器裡還看不看得到資料。',
+        { type: 'widget', name: 'm3volume', props: {
+          title: '容器刪了，資料還在嗎？',
+          modes: [
+            { id: 'none', label: '什麼都不掛', run: 'docker run -d --name db -e POSTGRES_PASSWORD postgres:19' },
+            { id: 'volume', label: 'named volume', run: M3_RUN_DB },
+            { id: 'bind', label: 'bind mount', run: 'docker run -d --name db -e POSTGRES_PASSWORD -v "$PWD/pgdata:/var/lib/postgresql" postgres:19' },
+          ],
+          rmVolume: 'docker volume rm pgdata',
+        } },
+        { type: 'heading', id: 'devbind', text: '開發時用 bind mount：改程式不用重建 image' },
+        '2-1 的 image 把原始碼複製進去了，每改一行就要重新 `docker build`。開發時可以把主機上的 `src` 資料夾 bind mount 到容器的 `/app/src`，再用 `node --watch` 取代 image 原本的 `CMD`：存檔後容器裡的 node 立刻看到新檔案並重啟。',
+        { type: 'code', lang: 'bash', title: 'PowerShell 與 zsh 都能用（$PWD 在兩邊都代表目前資料夾）', code: 'docker run --rm -p 127.0.0.1:3000:3000 -v "$PWD/src:/app/src:ro" hello-api:1.0 node --watch src/index.ts' },
+        '逐段看：`-v "$PWD/src:/app/src:ro"` 把主機的 `src` 掛到容器的 `/app/src`，蓋住 image 裡那一份；`:ro` 是唯讀，容器裡的程式改不到你的原始碼。最後的 `node --watch src/index.ts` 寫在 image 名稱後面，會取代 Dockerfile 的 `CMD`。`node_modules` 沒有被掛載，所以用的還是 image 裡 Linux 版的套件。',
+        { type: 'table', head: ['指令', '做什麼', '小心'], rows: [
+          ['`docker volume ls`', '列出所有 volume', '名字是一串亂碼的是匿名 volume，通常是沒寫名字的 `-v /路徑` 產生的'],
+          ['`docker volume inspect 名稱`', '看 volume 的實際位置、建立時間', 'Docker Desktop 的位置在它的虛擬機裡，從 Windows 檔案總管或 Finder 看不到'],
+          ['`docker volume rm 名稱`', '刪除一個 volume', '還有容器在用就刪不掉；刪了救不回來'],
+          ['`docker volume prune`', '預設只刪沒有容器在用的匿名 volume；加 `-a` 連 named volume 一起刪', '用 `-a` 時，容器剛好被刪掉的資料庫 volume 也算「沒人用」，會被一起刪'],
+        ] },
+        { type: 'heading', id: 'choose', text: '什麼時候用哪一種' },
+        { type: 'table', head: ['', 'volume', 'bind mount'], rows: [
+          ['資料在哪', 'Docker 管理的位置，用名字存取', '主機上你指定的路徑'],
+          ['刪容器後', '還在', '還在（本來就是你的資料夾）'],
+          ['適合', '資料庫檔案、上傳的檔案、任何「服務自己的資料」', '開發時把原始碼掛進去即時生效、提供設定檔'],
+          ['不適合', '要在主機上直接編輯的檔案', '資料庫：權限與檔案系統差異容易出問題，Windows／macOS 上也比較慢'],
+          ['空的時候掛上去', '先把 image 裡該資料夾原有的檔案複製進 volume', '直接蓋住容器裡原有的檔案'],
+        ] },
+        { type: 'svg', svg: `<svg viewBox="0 0 560 300" role="img" aria-label="掛載到已經有檔案的資料夾：掛上空的 volume，image 原有的檔案會先複製進 volume，所以容器看得到；掛上 bind mount，容器原有的檔案被主機資料夾蓋住，看不到了">
+          ${m3Marker('m3a2')}
+          <text x="10" y="28" font-size="18" font-weight="900">image 裡的 /app/config 原本有 a.conf</text>
+          ${m3Box(10, 50, 250, 70, 'm3', '掛空的 volume', '先複製 a.conf 進去')}
+          ${m3Box(300, 50, 250, 70, 'm7', '掛空的主機資料夾', 'a.conf 被蓋住')}
+          ${m3Box(10, 180, 250, 70, '', '容器看到', 'a.conf')}
+          ${m3Box(300, 180, 250, 70, '', '容器看到', '（空的）')}
+          ${m3Line('M135 120 V178', 'm3a2')}${m3Line('M425 120 V178', 'm3a2')}
+        </svg>`, caption: 'bind mount 蓋住的檔案沒有刪掉，只是看不到；拿掉掛載、重建容器就會再出現。' },
+        { type: 'heading', id: 'deep', text: '深入：volume 不是備份，以及 Windows 的 bind mount 很慢' },
+        'volume 解決的是「容器換了資料還在」，不是「硬碟壞了資料還在」。volume 和容器在同一台機器、同一顆硬碟上；`docker volume rm`、`docker compose down -v` 一個指令就沒了。資料庫一定要另外做備份（7-2），而且備份檔要放在別台機器。',
+        'Windows 的 Docker Desktop 用 WSL 2 跑容器。bind mount 掛的是 `C:\\Users\\...` 底下的檔案時，每次讀寫都要跨過 Windows 與 Linux 兩個檔案系統，`npm install` 或熱重載會明顯變慢。官方建議把要 bind mount 的原始碼放在 WSL 的 Linux 檔案系統裡（例如 `\\\\wsl$\\Ubuntu\\home\\you\\project`）。macOS 也有類似的額外成本，只是程度較輕。',
+        '另一個取捨：`-v` 和 `--mount` 都能掛載。`-v` 遇到主機路徑不存在時會自動建立資料夾，打錯路徑時你會得到一個空資料夾而不是錯誤；`--mount type=bind,...` 預設會直接報錯。寫腳本或正式部署時，`--mount` 比較不會默默出錯。',
+      ],
+    },
+    mistakes: [
+      { wrong: '資料庫容器沒有掛 volume，或掛錯路徑（postgres 18 以上還掛在 `/var/lib/postgresql/data`）。', why: '資料寫在容器的可寫層，升級 image、重建容器時全部消失。', right: '照官方 image 文件的路徑掛 named volume；建好後刪容器重建一次，確認資料還在。' },
+      { wrong: '用 `docker compose down -v` 或 `docker volume prune -a` 清空間。', why: '這兩個指令都會刪掉 named volume，資料庫內容直接消失，沒有資源回收筒。', right: '平常用 `docker compose down`（不加 `-v`）；真的要刪 volume 前，先 `docker volume ls` 確認名字並備份。' },
+      { wrong: '把專案的整個資料夾 bind mount 到 `/app`，結果 `node_modules` 不見或版本錯亂。', why: 'bind mount 蓋住了 image 裡 `/app/node_modules`；主機上的 node_modules 是 Windows 或 macOS 版，不能直接給 Linux 用。', right: '只掛 `src` 這類原始碼資料夾；或另外替 `/app/node_modules` 掛一個 volume。' },
+    ],
+    practice: [
+      { level: '深入思考', type: 'reveal', q: ['你把 PostgreSQL 從 `postgres:18` 升級到 `postgres:19`：刪掉舊容器，用同一個 volume 和新 image 建新容器。容器一直啟動失敗。請推理可能原因，並提出一個安全的升級流程。'], answer: ['PostgreSQL 大版本之間的資料檔格式不相容：volume 裡是 18 格式的資料檔，19 的伺服器不能直接讀，所以啟動失敗。volume 只保證資料還在，不會幫你轉換格式。', '安全流程：先用舊版本的容器 `pg_dump` 匯出（或用 `pg_upgrade`）→ 確認備份檔能讀 → 建一個新的 volume 給 19 → 用 19 的容器匯入 → 測試沒問題再刪舊 volume。舊 volume 保留到確定不需要回滾為止。', '這也說明為什麼 image 的 tag 要寫到大版本（`postgres:19`），不要寫 `latest`：`latest` 哪天跳到新的大版本，重建容器就會遇到同樣的問題。'] },
+    ],
+    keypoints: [
+      '容器的可寫層跟著容器消失；要留下來的資料放 volume 或 bind mount。',
+      '服務自己的資料（資料庫）用 named volume；開發時要即時編輯的原始碼用 bind mount。',
+      'volume 不是備份：`down -v`、`volume rm` 一下就沒了，另外備份到別台機器。',
+    ],
+    sources: ['m3-volumes', 'm3-bind', 'm3-postgres-hub', 'm3-run-env', 'm3-wsl', 'm3-compose-down', 'm3-volume-prune'],
+  },
+
+  '3-2': {
+    goals: [
+      '說出 `localhost` 在容器裡指的是容器自己',
+      '建立自己的 Docker 網路，讓 api 用名字 `db` 連到資料庫',
+      '分清主機的 port 和容器的 port，只把需要的 port 開給主機',
+    ],
+    analogy: {
+      text: ['公司裡每個人有自己的分機。同一間辦公室（同一個[[Docker 網路]]）的人，直接撥名字「db」就轉到資料庫那一桌。', '外面的客人只能打總機號碼，再由總機轉進來，這就是[[埠對應]]：主機的 15432 轉到容器的 5432。而你在自己座位上撥「localhost」，只會打到自己桌上的電話。'],
+      limit: ['真的電話總機轉接時大家都聽得到；Docker 預設的 bridge 網路沒有「撥名字」這個功能，只能用 IP 位址找人，所以要自己建網路。'],
+    },
+    model: {
+      svg: `<svg viewBox="0 0 560 340" role="img" aria-label="網路結構：主機上的瀏覽器連 localhost:3000，經過埠對應進到 api 容器的 3000；api 在 app-net 網路裡用 db:5432 連到 db 容器；主機上的資料庫工具連 localhost:15432 轉到 db 容器的 5432">
+        ${m3Marker('m3a3')}
+        <rect x="10" y="10" width="540" height="320" class="fill-surface stroke-ink" stroke-width="3"/>
+        <text x="24" y="38" font-size="18" font-weight="900">主機（你的電腦）</text>
+        ${m3Box(24, 56, 200, 60, 'm4', '瀏覽器', 'localhost:3000', false)}
+        ${m3Box(330, 56, 200, 60, 'm4', '資料庫工具', 'localhost:15432')}
+        <rect x="24" y="150" width="512" height="164" class="fill-surface stroke-ink" stroke-width="3" stroke-dasharray="8 6"/>
+        <text x="40" y="178" font-size="18" font-weight="900" class="mono">app-net</text>
+        ${m3Box(40, 200, 180, 76, 'm2', 'api', '聽 3000', true)}
+        ${m3Box(340, 200, 180, 76, 'm3', 'db', '聽 5432', true)}
+        ${m3Line('M124 116 V198', 'm3a3')}${m3Line('M430 116 V198', 'm3a3')}${m3Line('M220 238 H338', 'm3a3')}
+        <text x="279" y="228" text-anchor="middle" font-size="18" class="mono">db:5432</text>
+        <text x="134" y="146" font-size="18">3000→3000</text>
+        <text x="420" y="146" text-anchor="end" font-size="18">15432→5432</text>
+      </svg>`,
+      caption: '容器之間用「名字：容器的 port」；主機連容器用「localhost：主機的 port」。',
+    },
+    define: [
+      { term: 'Docker 網路', en: 'Docker network', def: 'Docker 的虛擬網路；自己建立的網路裡，容器可以用名字互相連線。', example: '`docker network create app-net`。' },
+    ],
+    examples: {
+      blocks: [
+        { type: 'heading', id: 'worked', text: '完整範例：api 連到 db' },
+        '假設 hello-api 已經照《資料庫與 SQL》7-1 改成連 PostgreSQL，連線字串從[[環境變數]] `DATABASE_URL` 讀。三個步驟：建網路、資料庫加入、API 加入。',
+        { type: 'tabs', tabs: [
+          { label: 'Windows PowerShell', body: [{ type: 'code', lang: 'powershell', title: 'PowerShell（換行用反引號 `）', code: M3_NET_PS }] },
+          { label: 'macOS zsh', body: [{ type: 'code', lang: 'bash', title: 'zsh（換行用反斜線 \\）', code: M3_NET_SH }] },
+        ] },
+        { type: 'unverified', body: ['本機沒有 Docker，上面的指令依官方文件撰寫，**未實跑**。`hello-api:1.1` 是 2-3 建出來的 image。'] },
+        '重點在連線字串的主機名稱是 `db`，port 是 `5432`：這是 db 容器的名字和它自己聽的 port。`-p 127.0.0.1:15432:5432` 只是讓主機上的工具也能連，api 用不到它。',
+        { type: 'svg', svg: `<svg viewBox="0 0 560 300" role="img" aria-label="localhost 在每個容器裡都指向自己：api 容器裡連 localhost:5432 會繞回 api 自己，沒有程式在聽，連線被拒絕；改連 db:5432，Docker 網路的 DNS 把 db 解析成 db 容器，連線成功">
+          ${m3Marker('m3a6')}
+          <rect x="10" y="20" width="250" height="250" class="fill-surface stroke-ink" stroke-width="3"/>
+          <text x="135" y="50" text-anchor="middle" font-size="18" font-weight="900" class="mono">api 容器</text>
+          ${m3Box(30, 70, 210, 60, 'm7', 'localhost:5432', '繞回自己：被拒絕', true)}
+          <path d="M240 100 H250 V150 H135 V132" class="stroke-ink" stroke-width="3" fill="none" marker-end="url(#m3a6)"/>
+          ${m3Box(30, 180, 210, 60, 'm3', 'db:5432', '交給 Docker DNS', true)}
+          <rect x="330" y="150" width="220" height="120" class="fill-surface stroke-ink" stroke-width="3"/>
+          <text x="440" y="180" text-anchor="middle" font-size="18" font-weight="900" class="mono">db 容器</text>
+          <text x="440" y="216" text-anchor="middle" font-size="18">PostgreSQL</text>
+          <text x="440" y="244" text-anchor="middle" font-size="18">聽 5432</text>
+          ${m3Line('M240 210 H328', 'm3a6')}
+        </svg>`, caption: '每個容器有自己的網路空間：`localhost` 永遠是「我自己」，要找別人就用名字。' },
+        '下面的檢查器列出常見的四種位址。選「從哪裡連」和「連哪個位址」，看連不連得到、為什麼。',
+        { type: 'widget', name: 'm3net', props: {
+          title: '從哪裡連、連哪個位址？',
+          setup: '設定：`db` 與 `api` 都在 `app-net`；`db` 用 `-p 127.0.0.1:15432:5432` 發布到主機。另一個容器 `tool` 沒指定網路，在預設的 bridge 上。',
+          froms: [{ label: '主機上的程式' }, { label: 'api 容器（app-net）' }, { label: 'tool 容器（預設 bridge）' }],
+          targets: [{ label: 'localhost:5432' }, { label: 'localhost:15432' }, { label: 'db:5432' }, { label: 'db:15432' }],
+          results: [
+            [
+              { ok: false, why: '5432 是容器裡的 port，沒有發布到主機的 5432。如果你的電腦自己也裝了 PostgreSQL，這裡會連到**那一個**，更容易搞混。' },
+              { ok: true, why: '主機的 15432 由埠對應轉到 db 容器的 5432。只綁在 127.0.0.1，區網的其他電腦連不到。' },
+              { ok: false, why: '`db` 這個名字只有 Docker 網路裡的 DNS 認得，主機查不到。' },
+              { ok: false, why: '主機不認得 `db`；而且主機端要用 localhost。' },
+            ],
+            [
+              { ok: false, why: '在 api 容器裡，`localhost` 是 api 自己。api 裡沒有程式聽 5432。' },
+              { ok: false, why: '15432 在主機那一側，api 容器裡的 localhost 還是 api 自己。' },
+              { ok: true, why: '同一個自建網路，Docker 的 DNS 把 `db` 解析成 db 容器的位址，用容器自己的 port 5432。' },
+              { ok: false, why: '容器之間要用容器的 port；15432 只存在於主機的埠對應。' },
+            ],
+            [
+              { ok: false, why: '`localhost` 是 tool 自己。' },
+              { ok: false, why: '`localhost` 是 tool 自己。' },
+              { ok: false, why: 'tool 不在 app-net。預設 bridge 不提供名字解析，也和 app-net 不通。用 `docker network connect app-net tool` 加入後就連得到。' },
+              { ok: false, why: '不在同一個網路，而且 15432 不是容器的 port。' },
+            ],
+          ],
+        } },
+        { type: 'table', head: ['', '預設 bridge', '自己建立的網路'], rows: [
+          ['什麼時候用到', '`docker run` 沒加 `--network`', '`docker network create` 後用 `--network` 加入；Compose 自動建立'],
+          ['用名字找容器', '不行，只能用 IP（舊的 `--link` 已不建議）', '可以，用容器名稱或別名'],
+          ['隔離', '所有沒指定網路的容器都在一起', '只有加入的容器在一起'],
+        ], caption: '結論：多個容器要互相連線時，一律放進自己建立的網路（或交給 Compose，3-3）。' },
+        { type: 'heading', id: 'deep', text: '深入：-p 預設對外開放，以及容器怎麼連回主機' },
+        '`-p 15432:5432` 沒寫位址時，預設聽主機的**所有**網路介面，同一個 Wi-Fi 上的人都可能連到你的資料庫。開發時寫成 `-p 127.0.0.1:15432:5432`，只給自己的電腦用。到了 Linux 伺服器上還有一個坑：Docker 發布的 port 會繞過 ufw 防火牆規則，以為「ufw 擋掉了」其實沒擋（5-2 會再談）。',
+        { type: 'table', head: ['想從容器連到', '用什麼位址', '備註'], rows: [
+          ['同網路的其他容器', '`容器名稱:容器的 port`', '最常用'],
+          ['主機上跑的程式（例如本機的 Ollama、另一個開發伺服器）', 'Docker Desktop：`host.docker.internal:port`', 'Linux 的 Docker Engine 預設沒有這個名字，要加 `--add-host=host.docker.internal:host-gateway`（僅第三方來源，未查證官方文件）'],
+          ['網際網路', '一般網址', '容器預設可以對外連線'],
+        ] },
+        '能不發布的 port 就不要發布。資料庫只給 api 用時，完全不需要 `-p`；這樣就算伺服器的防火牆設錯，資料庫也不會暴露在網路上。3-3 的 Compose 範例就是這樣做。',
+      ],
+    },
+    mistakes: [
+      { wrong: 'api 的連線字串寫 `postgres://...@localhost:5432/...`。', why: '容器裡的 localhost 是 api 自己，不是資料庫，會得到 `ECONNREFUSED`。', right: '兩個容器放同一個自建網路，連線字串寫 `db:5432`（容器名稱與容器的 port）。' },
+      { wrong: '容器之間用主機的 port 連線，例如 `db:15432`。', why: '埠對應只在主機那一側；容器之間走的是 Docker 網路，用容器自己聽的 port。', right: '容器之間一律用容器的 port（PostgreSQL 是 5432）。' },
+      { wrong: '為了方便，資料庫寫 `-p 5432:5432`。', why: '預設聽所有網路介面；在伺服器上等於把資料庫開給全世界，還可能繞過防火牆。', right: '只給本機用寫 `-p 127.0.0.1:5432:5432`；只給其他容器用就不要 `-p`。' },
+    ],
+    practice: [
+      { level: '深入思考', type: 'reveal', q: ['同事在自己電腦上用 `docker run -p 3000:3000 hello-api` 跑 API，本機瀏覽器打得開。他想讓同一個 Wi-Fi 的手機測試，手機卻連不上 `http://localhost:3000`。改成他電腦的區網 IP 後，有時可以、有時不行。請推理原因，並列出他該檢查的順序。'], answer: ['手機上的 localhost 是手機自己，當然連不到同事的電腦；要用電腦的區網 IP。', '用 IP 之後時好時壞，依序檢查：一、電腦的 IP 會不會變（DHCP 重新分配）；二、作業系統防火牆是否擋下外部連線（Windows 會依網路類型「公用／私人」套不同規則）；三、`-p` 有沒有綁在 127.0.0.1（綁了就只有本機能連）；四、程式本身是不是只聽 127.0.0.1，而不是 0.0.0.0。', '最後一點最常被忽略：容器裡的程式如果只聽 127.0.0.1，連埠對應都轉不進去，因為轉進來的連線不是從容器自己的 localhost 來的。Node.js 的 `listen(port)` 沒指定位址時聽所有介面；有些框架或範本預設只聽 `127.0.0.1`，要看文件確認。'] },
+    ],
+    keypoints: [
+      '容器裡的 `localhost` 是容器自己；容器之間用「名字：容器的 port」。',
+      '多個容器要互連就放進自建網路；預設 bridge 不能用名字找人。',
+      '`-p` 預設對所有介面開放：開發綁 127.0.0.1，只給容器用的服務不要發布。',
+    ],
+    sources: ['m3-bridge', 'm3-compose-net', 'm3-desktop-net', 'm3-desktop-howto', 'm3-firewall'],
+  },
+
+  '3-3': {
+    goals: [
+      '把 3-1、3-2 的一長串 docker run 參數改寫成一個 compose.yaml',
+      '用健康檢查加上 `depends_on` 的 `condition: service_healthy`，讓 api 等資料庫準備好才啟動',
+      '用 `docker compose up`、`logs`、`down` 管理整組服務，知道 `down -v` 會刪資料',
+    ],
+    analogy: {
+      text: ['樂團演出前，指揮手上有一份總譜：誰演奏什麼、什麼時候進來、誰要等誰。樂手不用各自記一堆口頭交代。', '[[Compose]] 的 `compose.yaml` 就是總譜。3-1、3-2 那些 `docker run` 參數（volume、網路、埠、環境變數）全部寫進一個檔案，`docker compose up` 一次全部就位。'],
+      limit: ['樂手聽得出前一段演奏結束了；Compose 預設只知道容器「跑起來了」，不知道裡面的資料庫「準備好了」。要靠健康檢查告訴它。'],
+    },
+    model: {
+      svg: `<svg viewBox="0 0 560 340" role="img" aria-label="Compose 的運作：compose.yaml 經過 docker compose up，建立 hello-api_default 網路與 hello-api_pgdata volume，先啟動 db，等 db 健康檢查通過後再啟動 api">
+        ${m3Marker('m3a4')}
+        ${m3Box(10, 20, 200, 70, 'm5', 'compose.yaml', '整組服務的總譜', true)}
+        ${m3Box(10, 140, 200, 70, 'm0', 'compose up', '一個指令', false)}
+        ${m3Line('M110 90 V138', 'm3a4')}
+        <rect x="250" y="20" width="300" height="300" class="fill-surface stroke-ink" stroke-width="3" stroke-dasharray="8 6"/>
+        <text x="266" y="48" font-size="18" font-weight="900" class="mono">hello-api_default</text>
+        ${m3Box(270, 70, 260, 66, 'm3', '1. db', '等健康檢查通過', false)}
+        ${m3Box(270, 176, 260, 66, 'm2', '2. api', 'db 健康之後才啟動', false)}
+        ${m3Line('M400 136 V174', 'm3a4')}
+        <text x="400" y="290" text-anchor="middle" font-size="18">volume：hello-api_pgdata</text>
+        ${m3Line('M210 175 H268', 'm3a4')}
+      </svg>`,
+      caption: '網路與 volume 的名字會加上專案名稱當前綴；專案名稱來自 `name:`，沒寫時用資料夾名稱。',
+    },
+    define: [
+      { term: 'Compose', en: 'Docker Compose', def: '用 `compose.yaml` 描述多個服務，一個指令全部建立、啟動或拆除。', example: '`docker compose up -d`。' },
+    ],
+    examples: {
+      blocks: [
+        { type: 'heading', id: 'worked', text: '完整範例：hello-api ＋ PostgreSQL' },
+        '在專案根目錄（和 Dockerfile 同一層）建 `compose.yaml`。檔名用 `compose.yaml` 是官方建議的寫法；舊的 `docker-compose.yml` 也還認得。檔案開頭**不需要** `version:`，寫了只會得到「已過時」的警告。',
+        { type: 'code', lang: 'yaml', title: 'compose.yaml', code: M3_COMPOSE },
+        { type: 'code', lang: 'text', title: '.env.example（commit 這個；真正的 .env 放進 .gitignore）', code: M3_ENV_EXAMPLE },
+        { type: 'table', head: ['區塊', '對應到 3-1、3-2 的', '說明'], rows: [
+          ['`build: .`', '`docker build .`', '用同一個資料夾的 Dockerfile 建 image（2-3 的多階段版本）'],
+          ['`ports`', '`-p 127.0.0.1:3000:3000`', '只有 api 發布到主機；db 沒有 `ports`'],
+          ['`environment`', '`-e`', '`${POSTGRES_PASSWORD:?…}` 從 `.env` 讀；沒設定就直接報錯停下，不會用空密碼啟動'],
+          ['`volumes`', '`-v pgdata:/var/lib/postgresql`', '最下面的 `volumes:` 宣告 named volume'],
+          ['網路', '`docker network create` ＋ `--network`', '不用寫：Compose 自動建一個網路，服務用名字互找（`db:5432`）'],
+          ['`healthcheck`', '（新的）', '每 5 秒跑一次 `pg_isready`；`$$` 代表字面上的 `$`，讓變數在容器裡展開'],
+          ['`depends_on` ＋ `condition: service_healthy`', '（新的）', 'db 的健康檢查通過後才建立 api'],
+        ] },
+        { type: 'svg', svg: `<svg viewBox="0 0 560 300" role="img" aria-label="從 docker run 參數到 compose.yaml 的對應：-p 對應 ports，-e 對應 environment，-v 對應 volumes，--network 不用寫由 Compose 自動建立，--name 對應服務名稱">
+          ${m3Marker('m3a5')}
+          <text x="10" y="28" font-size="18" font-weight="900">docker run 參數</text>
+          <text x="330" y="28" font-size="18" font-weight="900">compose.yaml</text>
+          ${[['--name db', 'services: db:'], ['-p', 'ports:'], ['-e', 'environment:'], ['-v', 'volumes:'], ['--network', '自動建立']].map(([a, b], i) => `${m3Box(10, 44 + i * 50, 200, 38, '', a, '', true)}${m3Box(330, 44 + i * 50, 220, 38, i === 4 ? 'm3' : 'm5', b, '', i !== 4)}${m3Line(`M210 ${63 + i * 50} H328`, 'm3a5')}`).join('')}
+        </svg>`, caption: '一長串參數變成有結構的檔案：可以 commit、可以 code review、每個人跑出來都一樣。' },
+        { type: 'heading', id: 'run', text: '啟動、看狀態、拆掉' },
+        { type: 'table', head: ['指令', '做什麼'], rows: [
+          ['`docker compose up -d --build`', '建 image（有變動才重建）、建網路與 volume、依順序啟動，`-d` 放到背景'],
+          ['`docker compose ps`', '列出這個專案的容器與狀態（含 healthy／unhealthy）'],
+          ['`docker compose logs -f api`', '持續看 api 的日誌，{kbd:Ctrl}+{kbd:C} 離開（容器不會停）'],
+          ['`docker compose down`', '停止並刪除容器與網路；**volume 保留**'],
+          ['`docker compose down -v`', '連 named volume 一起刪：資料庫內容會消失，確定要重來才用'],
+        ] },
+        { type: 'unverified', body: ['本機沒有 Docker，compose.yaml 依官方 Compose 規格撰寫，已用 YAML 解析器確認語法正確；`docker compose` 指令**未實跑**。'] },
+        '下面的播放器比較兩種 `depends_on` 寫法。短寫法只保證 db「先建立」，api 啟動時 PostgreSQL 往往還在初始化；長寫法會等健康檢查通過。時間是示意。',
+        { type: 'widget', name: 'm3compose', props: {
+          title: 'docker compose up 的時候發生什麼事',
+          services: ['db', 'api'],
+          scenarios: [
+            { label: '短寫法：depends_on: [db]', steps: [
+              { t: '0s', states: { db: 'created' }, log: '建立網路 hello-api_default、volume hello-api_pgdata，建立 db', note: '網路和 volume 先建好，接著依相依順序建立容器。' },
+              { t: '1s', states: { db: 'starting', api: 'created' }, log: 'db 啟動，PostgreSQL 開始初始化資料目錄', note: '短寫法只等 db「啟動了」，所以 api 緊接著被建立。' },
+              { t: '1s', states: { db: 'starting', api: 'running' }, log: 'api 啟動，馬上連 db:5432', note: '這時 PostgreSQL 還沒開始接受連線。' },
+              { t: '2s', states: { db: 'starting', api: 'exited' }, log: 'api：connect ECONNREFUSED db:5432，程式結束', note: '連線被拒絕；程式沒有重試就直接結束。' },
+              { t: '10s', states: { db: 'healthy', api: 'exited' }, log: 'db：pg_isready 通過 → healthy', note: '資料庫準備好了，但 api 已經停了。沒有重啟策略時就停在這裡（4-2）。' },
+            ] },
+            { label: '長寫法：condition: service_healthy', steps: [
+              { t: '0s', states: { db: 'created' }, log: '建立網路 hello-api_default、volume hello-api_pgdata，建立 db', note: '和短寫法一樣，先建網路、volume 與 db。' },
+              { t: '1s', states: { db: 'starting' }, log: 'db 啟動；api 等待 db 變成 healthy', note: 'api 還沒被建立。' },
+              { t: '5s', states: { db: 'starting' }, log: 'db：pg_isready 失敗（還在 start_period 內，不算次數）', note: '`start_period: 10s` 內的失敗不計入 `retries`，給資料庫初始化的時間。' },
+              { t: '10s', states: { db: 'healthy' }, log: 'db：pg_isready 通過 → healthy', note: '健康檢查第一次通過，狀態變成 healthy。' },
+              { t: '10s', states: { db: 'healthy', api: 'created' }, log: '建立並啟動 api', note: '條件滿足，Compose 才建立 api。' },
+              { t: '11s', states: { db: 'healthy', api: 'running' }, log: 'api：連上 db:5432，Listening on http://localhost:3000', note: '第一次連線就成功。打 `curl -i http://localhost:3000/api/v1/health` 確認。' },
+            ] },
+          ],
+        } },
+        { type: 'heading', id: 'deep', text: '深入：depends_on 只管啟動那一刻' },
+        '`condition: service_healthy` 只在 `docker compose up` 建立 api 的那一刻檢查一次。之後 db 當掉、重啟，api 手上的連線一樣會斷，Compose 不會幫你暫停 api。`restart: true` 只處理「你用 Compose 指令重啟或更新 db 時，順便重啟 api」，不包含容器自己當掉重啟的情況。所以 api 本身還是要能重試連線（自動化 7-2 的指數退避），加上重啟策略（4-2）。',
+        { type: 'table', head: ['healthcheck 欄位', '本課的值', '沒寫時的預設'], rows: [
+          ['`interval`：多久檢查一次', '5s', '30s'],
+          ['`timeout`：一次檢查等多久', '5s', '30s'],
+          ['`retries`：連續失敗幾次算 unhealthy', '5', '3'],
+          ['`start_period`：開機緩衝期，期間失敗不計次', '10s', '0s'],
+          ['`start_interval`：緩衝期內多久檢查一次', '（沒寫）', '5s'],
+        ], caption: '預設值來自 Dockerfile 的 `HEALTHCHECK` 文件，Compose 的 `healthcheck` 沿用同一組預設。' },
+        '這個 compose.yaml 是本機開發用的。正式環境還要處理：密碼改用 Docker secrets 或平台的秘密管理（4-1）、image 從 registry 拉而不是現場 `build`（6-1）、資料庫備份（7-2）。同一份檔案可以用 `compose.override.yaml` 或 `-f` 疊加不同環境的設定，基本結構不變。',
+      ],
+    },
+    mistakes: [
+      { wrong: '只寫 `depends_on: [db]`，以為 api 會等資料庫準備好。', why: '短寫法只保證 db 容器先啟動，不等 PostgreSQL 能接受連線；api 一啟動就可能 `ECONNREFUSED`。', right: '替 db 加 `healthcheck`（`pg_isready`），api 用 `condition: service_healthy`；api 本身也要會重試。' },
+      { wrong: '把密碼直接寫在 compose.yaml 的 `environment` 裡再 commit。', why: 'compose.yaml 會進 git，密碼就跟著進了歷史紀錄，刪掉檔案也還查得到。', right: '寫 `${POSTGRES_PASSWORD:?…}`，值放在 `.gitignore` 掉的 `.env`；commit 一份 `.env.example` 說明要填什麼。' },
+      { wrong: '想重新開始時打 `docker compose down -v`，或在 CI 腳本裡習慣性加 `-v`。', why: '`-v` 會刪掉 named volume，資料庫內容一起消失。', right: '平常用 `docker compose down`；真的要清資料前先備份，並在指令旁寫註解說明。' },
+    ],
+    practice: [
+      { level: '深入思考', type: 'reveal', q: ['你在 compose.yaml 加了第三個服務 `migrate`：用同一個 image 跑資料庫 migration，跑完就結束。api 必須等 migration 成功才能啟動，migrate 又必須等 db 健康。請寫出三個服務的 `depends_on` 設計，並說明 migration 失敗時會發生什麼事。'], answer: ['`migrate` 的 `depends_on`：`db: { condition: service_healthy }`。`api` 的 `depends_on`：`db: { condition: service_healthy }`，以及 `migrate: { condition: service_completed_successfully }`。', '`service_completed_successfully` 等的是「執行完而且結束代碼是 0」。migrate 失敗（結束代碼非 0）時，Compose 不會建立 api，`docker compose up` 會回報相依條件沒有滿足，你在 `docker compose logs migrate` 看原因。', '這比「api 啟動時順便跑 migration」好：多個 api 副本同時啟動時，不會搶著跑同一個 migration；失敗也會擋在 api 上線之前。'] },
+    ],
+    keypoints: [
+      'compose.yaml 把 volume、網路、埠、環境變數寫成一個檔案；不用寫 `version:`，網路自動建立。',
+      '資料庫加 `healthcheck`，api 用 `condition: service_healthy` 等它；api 自己仍要會重試。',
+      '`docker compose down` 保留 volume，`down -v` 連資料一起刪；密碼放 `.env`，不進 git。',
+    ],
+    sources: ['m3-compose-model', 'm3-compose-version', 'm3-compose-net', 'm3-compose-workload', 'm3-startup-order', 'm3-interpolation', 'm3-env-file', 'm3-healthcheck-ref', 'm3-compose-down', 'm3-postgres-hub'],
+  },
+});
+</script>

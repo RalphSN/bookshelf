@@ -1,0 +1,112 @@
+<script>
+/* ==========================================================================
+   課程資料：模組與單元清單。標題用 | 標出可以換行的詞組邊界。
+   單元內容由後面各模組的 defineLessons() 區塊補上。
+   ========================================================================== */
+const SITE = {
+  name: '資料分析與視覺化：用 Python 從資料看出答案',
+  updated: '2026 年 12 月',
+  verifiedOn: '2026-12-10',
+  version: 'v1',
+};
+
+/* 首頁主視覺：分析的五個步驟（結構圖，不是動畫） */
+const HERO_SVG = `<svg viewBox="0 0 560 400" role="img" aria-label="資料分析的五個步驟：問題、取得資料、清理、分析、溝通；溝通的結果常常引出新的問題，形成循環">
+  ${[['問題', '要回答什麼', 'm1', 200, 20], ['取得', 'CSV、Excel、SQL', 'm2', 390, 120], ['清理', '缺值、型別、重複', 'm3', 330, 280], ['分析', '分組、合併、統計', 'm4', 70, 280], ['溝通', '圖表與報告', 'm5', 10, 120]].map(([t, d, c, x, y]) => `<rect x="${x}" y="${y}" width="160" height="90" style="fill:var(--${c})" class="stroke-ink" stroke-width="4"/><text x="${x + 80}" y="${y + 42}" text-anchor="middle" font-size="20" font-weight="900" class="on-color">${t}</text><text x="${x + 80}" y="${y + 70}" text-anchor="middle" font-size="13" class="on-color">${d}</text>`).join('')}
+  <path d="M360 75 L400 120 M460 210 L430 280 M330 325 H230 M120 280 L95 210 M120 120 L200 75" class="stroke-ink" stroke-width="4"/>
+  <text x="280" y="215" text-anchor="middle" font-size="15" font-weight="900">一次比一次問得更準</text>
+</svg>`;
+
+const COURSES = [
+  { id: 0, title: '起點：|分析在做什麼', short: '起點', desc: '分析的五個步驟、準備 Python 環境、完成第一份小分析。', lessons: [
+    ['0-1', '分析的五個步驟：|從問題開始'],
+    ['0-2', '環境：|uv、Jupyter 與 VS Code'],
+    ['0-3', '第一份分析：|十分鐘看懂一份資料'],
+  ]},
+  { id: 1, title: 'pandas|基本功', short: 'pandas', desc: 'DataFrame 的心智模型、選取與篩選、讀寫 CSV、Excel 與資料庫。', lessons: [
+    ['1-1', 'DataFrame：|有標籤的表格'],
+    ['1-2', '選取與篩選：|loc、iloc 與條件'],
+    ['1-3', '讀與寫：|CSV、Excel、SQL'],
+  ]},
+  { id: 2, title: '清理|資料', short: '清理', desc: '缺值與型別、文字與日期、重複與異常值。', lessons: [
+    ['2-1', '缺值|與型別'],
+    ['2-2', '文字|與日期'],
+    ['2-3', '重複|與異常值'],
+  ]},
+  { id: 3, title: '轉換：|分組、合併、樞紐', short: '轉換', desc: 'groupby 的分組彙總、merge 合併表格、pivot 與長寬轉換。', lessons: [
+    ['3-1', 'groupby：|分組再彙總'],
+    ['3-2', 'merge：|把表接起來'],
+    ['3-3', '樞紐與|長寬轉換'],
+  ]},
+  { id: 4, title: '統計|思考', short: '統計', desc: '描述統計與分布、相關不是因果、抽樣與信賴區間。', lessons: [
+    ['4-1', '描述統計：|平均數會騙人'],
+    ['4-2', '相關|不是因果'],
+    ['4-3', '抽樣|與信賴區間'],
+  ]},
+  { id: 5, title: '視覺化', short: '圖表', desc: '選對圖表、用 matplotlib 與 seaborn 畫圖、做互動圖。', lessons: [
+    ['5-1', '選對圖表：|問題決定圖'],
+    ['5-2', 'matplotlib|與 seaborn'],
+    ['5-3', '互動圖：|Plotly'],
+  ]},
+  { id: 6, title: '時間|序列', short: '時間', desc: '時間索引與重取樣、移動平均與季節性。', lessons: [
+    ['6-1', '時間索引|與重取樣'],
+    ['6-2', '移動平均|與季節性'],
+  ]},
+  { id: 7, title: '溝通|與規模', short: '溝通', desc: '圖表設計原則、自動產出報告、資料變大時改用 Polars。', lessons: [
+    ['7-1', '圖表設計：|讓人一眼看懂'],
+    ['7-2', '報告：|自動產出與分享'],
+    ['7-3', '資料變大：|Polars 與 DuckDB'],
+  ]},
+  { id: 8, title: '速查|與一頁地圖', short: '地圖', desc: 'pandas 速查表與整本書的一頁地圖。', lessons: [
+    ['8-1', 'pandas 速查'],
+    ['8-2', '全書|一頁地圖'],
+  ]},
+];
+
+/** 中英文交界的斷點要補回空格，例如「Claude Code|與 Cowork」→「Claude Code 與 Cowork」 */
+function needsSpaceBetween(left, right) {
+  const latinEnd = /[A-Za-z0-9.)]$/;
+  const latinStart = /^[A-Za-z0-9(`]/;
+  const hanEnd = /\p{Script=Han}$/u;
+  const hanStart = /^\p{Script=Han}/u;
+  return (latinEnd.test(left) && hanStart.test(right)) || (hanEnd.test(left) && latinStart.test(right));
+}
+function splitPhrases(text) { return String(text).split('|'); }
+/** 去掉 | 斷點的純文字：給 <title>、搜尋、aria-label 用 */
+function plainTitle(text) {
+  return splitPhrases(text).reduce((out, phrase) => (out && needsSpaceBetween(out, phrase) ? `${out} ${phrase}` : out + phrase), '');
+}
+
+/* 由 COURSES 展開的單元清單與索引 */
+const LESSONS = [];
+const LESSON_BY_ID = {};
+COURSES.forEach((mod) => {
+  mod.lessons = mod.lessons.map(([id, title], i) => {
+    const lesson = { id, title, plain: plainTitle(title), moduleId: mod.id, index: i, content: null };
+    LESSONS.push(lesson);
+    LESSON_BY_ID[id] = lesson;
+    return lesson;
+  });
+});
+
+/** 由各模組的資料區塊呼叫，把內容掛到對應的單元上 */
+function defineLessons(map) {
+  Object.entries(map).forEach(([id, content]) => {
+    if (!LESSON_BY_ID[id]) throw new Error(`defineLessons：找不到單元 ${id}`);
+    LESSON_BY_ID[id].content = content;
+  });
+}
+
+/** 術語表：key 是內文中 [[key]] 的寫法；{ en, def, example?, lesson? } */
+const GLOSSARY = {};
+function defineTerms(map) {
+  Object.entries(map).forEach(([key, term]) => {
+    if (GLOSSARY[key]) console.warn('術語重複定義，保留第一個：', key);
+    else GLOSSARY[key] = term;
+  });
+}
+
+/** 參考資料：頁尾列表與單元來源共用 */
+const SOURCES = {};
+function defineSources(map) { Object.assign(SOURCES, map); }
+</script>

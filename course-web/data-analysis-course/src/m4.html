@@ -1,0 +1,434 @@
+<script>
+/* ==========================================================================
+   模組 4：統計思考
+   ========================================================================== */
+defineTerms({
+  '平均數': { en: 'mean', def: '所有數值加總後除以個數。每個值都會影響它，所以一個極端值就能把它拉走。', example: '`df["pay"].mean()`', lesson: '4-1' },
+  '中位數': { en: 'median', def: '把數值由小到大排好，正中間那一個（偶數個時取中間兩個的平均）。一半的值比它小、一半比它大，極端值幾乎拉不動它。', example: '`df["pay"].median()`', lesson: '4-1' },
+  '標準差': { en: 'standard deviation', def: '數值離平均數平均有多遠，單位和原資料相同。越大代表越分散。pandas 預設除以 n − 1（樣本標準差）。', example: '`df["pay"].std()`', lesson: '4-1' },
+  '分布': { en: 'distribution', def: '一欄數值「各種大小各有多少個」的整體樣子：集中在哪、散得多開、左右對不對稱、有沒有長尾巴。用直方圖看最快。', example: '薪資是右偏分布：多數人集中在中低段，少數高薪拖出一條長尾巴。', lesson: '4-1' },
+  '相關係數': { en: 'correlation coefficient', def: '皮爾森相關係數 r，介於 −1 到 1，量兩個數值欄位「一起沿著直線變化」的程度。只量直線關係，也不代表誰造成誰。', example: '`df["drinks"].corr(df["power"])`', lesson: '4-2' },
+  '因果': { en: 'causation', def: '改變 A 會讓 B 跟著改變。相關只說明兩者一起變動；要說因果，需要實驗或能排除其他解釋的設計。', example: '隨機分組的 A/B 測試可以回答因果問題。', lesson: '4-2' },
+  '混淆變數': { en: 'confounding variable', def: '同時影響「原因」和「結果」的第三個變數。沒有把它納入，就會把它造成的關聯誤以為是兩者之間的關係。', example: '氣溫同時推高冷飲銷量和用電量。', lesson: '4-2' },
+  '辛普森悖論': { en: "Simpson's paradox", def: '每一組裡的比較結果都相同，把各組合併之後結果卻反過來。原因是各組的人數比例不同，加上分組變數本身影響結果。', example: '腎結石治療：大、小結石兩組都是開刀成功率較高，合併後卻是另一種療法較高。', lesson: '4-2' },
+  '抽樣': { en: 'sampling', def: '從想了解的全體（母體）裡挑出一部分來量。隨機抽樣讓每個成員被抽到的機會都已知，結果才能推回母體並算出誤差。', example: '從 5,000 戶裡隨機抽 100 戶看電費。', lesson: '4-3' },
+  '標準誤': { en: 'standard error', def: '樣本統計量（例如樣本平均數）在重複抽樣時的標準差，用來表示「這個估計會晃多大」。平均數的標準誤是 σ/√n。', example: '`s.std() / len(s) ** 0.5`', lesson: '4-3' },
+  '信賴區間': { en: 'confidence interval', def: '由樣本算出的一個範圍。95% 指的是方法：重複抽樣很多次、每次都這樣算，約 95% 的區間會蓋到真值。對手上這一個區間，不能說「真值有 95% 機率在裡面」。', example: '平均電費 1,374 元，95% 信賴區間 1,258～1,489 元。', lesson: '4-3' },
+});
+
+defineSources({
+  'm4-dgbas-pay': { title: '行政院主計總處：114 年工業及服務業受僱員工全年總薪資中位數及分布統計結果（2026-11-30 發布）', url: 'https://ws.dgbas.gov.tw/001/Upload/463/relfile/10980/236912/114%E5%B9%B4%E5%8F%97%E5%83%B1%E5%93%A1%E5%B7%A5%E8%96%AA%E8%B3%87%E4%B8%AD%E4%BD%8D%E6%95%B8%E7%B5%B1%E8%A8%88%E7%B5%90%E6%9E%9C%E6%96%B0%E8%81%9E%E7%A8%BF.pdf' },
+  'm4-pd-std': { title: 'pandas 文件：Series.std（ddof 預設 1）', url: 'https://pandas.pydata.org/docs/reference/api/pandas.Series.std.html' },
+  'm4-pd-describe': { title: 'pandas 文件：DataFrame.describe', url: 'https://pandas.pydata.org/docs/reference/api/pandas.DataFrame.describe.html' },
+  'm4-pd-corr': { title: 'pandas 文件：Series.corr（method：pearson、spearman、kendall）', url: 'https://pandas.pydata.org/docs/reference/api/pandas.Series.corr.html' },
+  'm4-charig': { title: 'Charig et al. (1986) BMJ 292:879–882：開刀、經皮腎造廔取石與震波碎石的比較', url: 'https://pubmed.ncbi.nlm.nih.gov/3083922/' },
+  'm4-julious': { title: 'Julious & Mullee (1994) BMJ 309:1480：Confounding and Simpson’s paradox', url: 'https://pmc.ncbi.nlm.nih.gov/articles/PMC2541623/' },
+  'm4-anscombe': { title: 'Anscombe (1973) Graphs in Statistical Analysis, The American Statistician 27(1)', url: 'https://doi.org/10.1080/00031305.1973.10478966' },
+  'm4-greenland': { title: 'Greenland et al. (2016) Statistical tests, P values, confidence intervals, and power: a guide to misinterpretations', url: 'https://pmc.ncbi.nlm.nih.gov/articles/PMC4877414/' },
+  'm4-nist-ci': { title: 'NIST/SEMATECH e-Handbook：Confidence limits for the mean', url: 'https://www.itl.nist.gov/div898/handbook/eda/section3/eda352.htm' },
+  'm4-np-rng': { title: 'NumPy 文件：Random Generator（default_rng）', url: 'https://numpy.org/doc/stable/reference/random/generator.html' },
+});
+
+/* 圖用的小工具 */
+function m4Marker(id) {
+  return `<defs><marker id="${id}" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" class="fill-ink"/></marker></defs>`;
+}
+function m4Box(x, y, w, h, color, title, sub) {
+  const look = color ? `style="fill:var(--${color})" class="stroke-ink"` : 'class="fill-surface stroke-ink"';
+  const ink = color ? ' class="on-color"' : '';
+  const ty = sub ? y + h / 2 - 5 : y + h / 2 + 7;
+  return `<rect x="${x}" y="${y}" width="${w}" height="${h}" ${look} stroke-width="3"/>`
+    + `<text x="${x + w / 2}" y="${ty}" text-anchor="middle" font-size="19" font-weight="900"${ink}>${title}</text>`
+    + (sub ? `<text x="${x + w / 2}" y="${y + h / 2 + 20}" text-anchor="middle" font-size="18"${ink}>${sub}</text>` : '');
+}
+/* 把密度函數畫成填色曲線：f 定義在 0..1 */
+function m4Curve(f, x0, x1, baseY, height, color) {
+  const pts = [];
+  for (let i = 0; i <= 60; i += 1) {
+    const t = i / 60;
+    pts.push(`${(x0 + t * (x1 - x0)).toFixed(1)} ${(baseY - f(t) * height).toFixed(1)}`);
+  }
+  return `<path d="M${x0} ${baseY} L${pts.join(' L')} L${x1} ${baseY} Z" style="fill:var(--${color})" class="stroke-ink" stroke-width="2.5"/>`;
+}
+const m4Bell = (t) => Math.exp(-((t - 0.5) ** 2) / (2 * 0.13 ** 2));
+const m4Skew = (t) => (t <= 0.02 ? 0 : Math.exp(-((Math.log(t / 0.2)) ** 2) / (2 * 0.55 ** 2)));
+
+/* 4-1：主計總處 114 年本國籍全時受僱員工全年總薪資（萬元） */
+const M4_PAY_ROWS = [
+  ['第 1 十分位數', 37.0, ''], ['第 1 四分位數', 45.0, ''], ['中位數', 60.2, 'm4'],
+  ['平均數', 80.6, 'm7'], ['第 3 四分位數', 93.6, ''], ['第 9 十分位數', 143.9, ''],
+];
+/* 4-2：腎結石資料（Charig 1986；Julious & Mullee 1994 整理） */
+const M4_STONE_BARS = [['小結石', 93.1, 86.7, 'A 較高'], ['大結石', 73.0, 68.8, 'A 較高'], ['合計', 78.0, 82.6, 'B 較高']];
+/* 4-3：σ ≈ 708 元時，各樣本數的標準誤 */
+const M4_SE_ROWS = [[4, 354], [25, 142], [100, 71], [400, 35]];
+
+const M4_PAY_PY = `import numpy as np
+import pandas as pd
+import matplotlib.pyplot as plt
+
+# 虛構公司 200 位員工的年薪（萬元），右偏分布
+rng = np.random.default_rng(42)
+pay = pd.Series((28 + rng.lognormal(np.log(30), 0.85, 200)).round(1), name='annual_pay')
+
+print(pay.describe().round(1))
+print('below mean:', f"{(pay < pay.mean()).mean():.0%}")
+
+# 多一位年薪 3000 萬的人
+big = pd.concat([pay, pd.Series([3000.0])], ignore_index=True)
+print('add one 3000 -> mean', round(big.mean(), 1), '| median', big.median())
+
+ax = pay.plot(kind='hist', bins=25, color='lightgray', edgecolor='black')
+ax.axvline(pay.mean(), color='red', label=f'mean {pay.mean():.1f}')
+ax.axvline(pay.median(), color='blue', linestyle='--', label=f'median {pay.median():.1f}')
+ax.set_xlabel('annual pay (10k NTD)')
+ax.legend()`;
+
+const M4_STONES_CSV = 'treatment,stone_size,success,patients\nopen_surgery,small,81,87\nopen_surgery,large,192,263\npcnl,small,234,270\npcnl,large,55,80\n';
+const M4_STONES_PY = `import pandas as pd
+
+df = pd.read_csv('stones.csv')
+
+overall = df.groupby('treatment')[['success', 'patients']].sum()
+overall['rate'] = (overall['success'] / overall['patients']).round(3)
+print('== overall ==')
+print(overall)
+
+df['rate'] = (df['success'] / df['patients']).round(3)
+print('\\n== by stone size ==')
+print(df.pivot(index='stone_size', columns='treatment', values='rate'))
+
+print('\\n== who got which stones ==')
+print(df.pivot(index='treatment', columns='stone_size', values='patients'))`;
+
+const M4_CONFOUND_PY = `import numpy as np
+import pandas as pd
+
+# 虛構的 120 天：氣溫同時影響冷飲銷量與用電量
+rng = np.random.default_rng(7)
+temp = rng.uniform(14, 34, 120).round(1)
+drinks = (40 * temp + rng.normal(0, 60, 120)).round()
+power = (12 * temp + rng.normal(0, 25, 120)).round()
+df = pd.DataFrame({'temp': temp, 'drinks': drinks, 'power': power})
+print(df.head(3))
+print('r(drinks, power) =', round(df['drinks'].corr(df['power']), 2))
+
+def remove_temp(col):
+    """扣掉氣溫能解釋的部分，只留下殘差"""
+    slope, intercept = np.polyfit(df['temp'], df[col], 1)
+    return df[col] - (slope * df['temp'] + intercept)
+
+print('after removing temp r =', round(remove_temp('drinks').corr(remove_temp('power')), 2))`;
+
+const M4_CI_PY = `import numpy as np
+
+# 虛構母體：50,000 戶的月電費（右偏）
+rng = np.random.default_rng(2026)
+bills = (300 + rng.lognormal(np.log(900), 0.6, 50_000)).round()
+true_mean = bills.mean()
+print('population mean:', round(true_mean))
+
+n = 25
+T_975 = 2.064  # t 分布、自由度 24 的 97.5% 分位數
+
+# 一次真實的調查：只有一個樣本
+sample = rng.choice(bills, n, replace=False)
+m = sample.mean()
+se = sample.std(ddof=1) / np.sqrt(n)
+print(f'one sample: mean {m:.0f}, 95% CI {m - T_975 * se:.0f} ~ {m + T_975 * se:.0f}')
+
+# 模擬「重複調查 1000 次」：有幾個區間蓋到真值？
+hits = 0
+for _ in range(1000):
+    s = rng.choice(bills, n, replace=False)
+    se = s.std(ddof=1) / np.sqrt(n)
+    if abs(s.mean() - true_mean) <= T_975 * se:
+        hits += 1
+print(f'{hits} of 1000 intervals cover the true mean')`;
+
+defineLessons({
+  '4-1': {
+    goals: [
+      '說出平均數和中位數各回答什麼問題，看到右偏的資料知道要先看中位數',
+      '用 pandas 的 describe、mean、median、std 一次看完一欄數值的分布',
+      '用標準差與四分位數描述「散得多開」，不只報一個中心值',
+    ],
+    analogy: {
+      text: ['十個朋友在咖啡店，平均年收 60 萬；這時一位上市公司董事長走進來坐下，店裡的「平均年收」瞬間變成好幾百萬。沒有任何一個人變有錢，只是[[平均數]]被一個人拉走了。', '如果改問「坐在正中間那個人賺多少」，董事長進來之後答案幾乎不變。這就是[[中位數]]。'],
+      limit: ['咖啡店的例子只有一個極端值，很好認。真實資料常是一整條長尾巴（很多人小幅偏高），不是單一個怪人；這時兩個數都對，只是回答的問題不同，要看分布決定報哪一個。'],
+    },
+    model: {
+      svg: `<svg viewBox="0 0 560 300" role="img" aria-label="兩種分布：左邊左右對稱，平均數和中位數重疊在正中央；右邊右偏，有一條往右延伸的長尾巴，中位數在左、平均數被尾巴拉到右邊">
+        <text x="140" y="30" text-anchor="middle" font-size="19" font-weight="900">對稱分布</text>
+        <text x="420" y="30" text-anchor="middle" font-size="19" font-weight="900">右偏分布（長尾巴）</text>
+        ${m4Curve(m4Bell, 20, 260, 230, 150, 'm2')}
+        ${m4Curve(m4Skew, 300, 540, 230, 150, 'm4')}
+        <line x1="20" y1="230" x2="260" y2="230" class="stroke-ink" stroke-width="3"/>
+        <line x1="300" y1="230" x2="540" y2="230" class="stroke-ink" stroke-width="3"/>
+        <line x1="140" y1="62" x2="140" y2="230" class="stroke-ink" stroke-width="3" stroke-dasharray="6 5"/>
+        <text x="140" y="262" text-anchor="middle" font-size="18">平均數 ≈ 中位數</text>
+        <line x1="356" y1="62" x2="356" y2="230" class="stroke-ink" stroke-width="3" stroke-dasharray="6 5"/>
+        <line x1="400" y1="100" x2="400" y2="230" class="stroke-ink" stroke-width="4"/>
+        <text x="352" y="262" text-anchor="middle" font-size="18">中位數</text>
+        <text x="420" y="288" text-anchor="middle" font-size="18">平均數（被尾巴拉向右）</text>
+      </svg>`,
+      caption: '分布對稱時兩個數差不多；右偏時平均數一定被拉向尾巴那一邊。薪資、房價、電費、網站停留時間都是右偏。',
+    },
+    define: [
+      { term: '平均數', en: 'mean', def: '總和 ÷ 個數；每個值都有影響力。', example: '`s.mean()`' },
+      { term: '中位數', en: 'median', def: '排序後正中間的值；一半比它小、一半比它大。', example: '`s.median()`' },
+      { term: '標準差', en: 'standard deviation', def: '數值離平均數的典型距離，越大越分散。', example: '`s.std()`' },
+    ],
+    examples: {
+      blocks: [
+        { type: 'heading', id: 'm41-real', text: '真實資料：台灣的薪資' },
+        '主計總處 2026 年 11 月 30 日公布 114 年（2025 年）的統計：本國籍全時受僱員工全年總薪資的中位數是 60.2 萬元，平均數是 80.6 萬元。兩個數差了 20 萬，而且有 68.11% 的人低於平均數。',
+        { type: 'svg', svg: `<svg viewBox="0 0 560 250" role="img" aria-label="長條圖：114 年本國籍全時受僱員工全年總薪資。第 1 十分位數 37.0 萬、第 1 四分位數 45.0 萬、中位數 60.2 萬、平均數 80.6 萬、第 3 四分位數 93.6 萬、第 9 十分位數 143.9 萬">
+          ${M4_PAY_ROWS.map(([label, v, color], i) => {
+            const y = 16 + i * 38;
+            const w = Math.round(v * 2.1);
+            const look = color ? `style="fill:var(--${color})" class="stroke-ink"` : 'class="fill-surface stroke-ink"';
+            return `<text x="140" y="${y + 21}" text-anchor="end" font-size="18"${color ? ' font-weight="900"' : ''}>${label}</text><rect x="150" y="${y}" width="${w}" height="28" ${look} stroke-width="2.5"/><text x="${158 + w}" y="${y + 21}" font-size="18" font-weight="900">${v.toFixed(1)}</text>`;
+          }).join('')}
+        </svg>`, caption: '單位：萬元。中位數 60.2 萬、平均數 80.6 萬；最高 10% 的門檻 143.9 萬，把平均數拉高。資料來源：主計總處。' },
+        { type: 'timely', body: ['薪資統計每年更新一次，通常在年底公布前一年的資料。引用時寫清楚年份與範圍：「本國籍全時員工」的中位數是 60.2 萬；把部分工時與產業移工都算進去的「全體受僱員工」中位數是 56.6 萬、平均數 76.1 萬。'] },
+        '同一份新聞稿裡還有一個對照：電力及燃氣供應業的中位數 112.6 萬、平均數 114.2 萬，幾乎相等；電子零組件製造業的中位數 107.7 萬、平均數 143.8 萬，差了 36 萬。兩個數差得越多，分布越偏，高薪集中在少數人身上。',
+        { type: 'heading', id: 'm41-try', text: '動手：一個人就能拉走平均數' },
+        '下面是一間虛構小工作室：十位員工月薪 2.8～5.5 萬，再加上老闆。預設老闆月薪 6 萬時，平均數 4.1 萬、中位數 3.9 萬，兩個數很接近。',
+        { type: 'widget', name: 'm4meanmed', props: { base: [2.8, 3.0, 3.3, 3.5, 3.6, 3.9, 4.2, 4.6, 5.0, 5.5], owner: { min: 6, max: 40, value: 6 }, unit: '萬元', axisMax: 40, note: '把老闆拉到 40 萬：平均數變成 7.2 萬，標準差從 1.0 萬變成 10.9 萬，11 個人裡有 10 個低於平均；中位數一直停在 3.9 萬。' } },
+        '中位數只看「排在正中間的是誰」，老闆不管賺多少都排在最後一名，中間那個人不變。平均數把每一塊錢都算進去，所以老闆每多 1 萬，平均就多 1/11 萬。',
+        { type: 'heading', id: 'm41-sd', text: '標準差：離平均有多遠' },
+        '兩家門市連續 5 天的營業額（千元），平均都是 100。A 店是 80、95、100、105、120，B 店是 60、70、100、130、140。只報平均，兩家看起來一模一樣；老闆排班、備貨時真正在意的，是每天會差多少。',
+        { type: 'table', head: ['步驟', 'A 店', 'B 店'], rows: [
+          ['1. 每天減掉平均 100', '−20、−5、0、5、20', '−40、−30、0、30、40'],
+          ['2. 平方（去掉正負號）', '400、25、0、25、400', '1600、900、0、900、1600'],
+          ['3. 加總後除以 n − 1 = 4', '850 ÷ 4 = 212.5', '5000 ÷ 4 = 1250'],
+          ['4. 開根號，回到原本的單位', '約 14.6 千元', '約 35.4 千元'],
+        ], caption: '標準差的手算過程。第 3 步得到的是變異數（variance），單位是「千元的平方」，所以要開根號。' },
+        { type: 'code', lang: 'python', title: '用 pandas 驗算', code: 'import pandas as pd\n\na = pd.Series([80, 95, 100, 105, 120])\nb = pd.Series([60, 70, 100, 130, 140])\nprint(a.mean(), round(a.std(), 1))   # 100.0 14.6\nprint(b.mean(), round(b.std(), 1))   # 100.0 35.4' },
+        '粗略的讀法：分布接近鐘形時，大約三分之二的值落在「平均 ± 1 個標準差」裡。A 店大多數日子在 85～115 千元，B 店在 65～135 千元，B 店的備貨要留更多彈性。',
+        { type: 'heading', id: 'm41-pandas', text: '完整範例：用 pandas 一次看完分布' },
+        '`describe()` 一次給你個數、平均、標準差、最小值、四分位數與最大值。先看平均（mean）和中位數（50%）差多少，就知道分布偏不偏。下面用固定亂數種子產生一間虛構公司 200 人的年薪。',
+        { type: 'widget', name: 'pyrun', props: { title: '200 人的年薪：平均數 vs 中位數', packages: ['pandas', 'matplotlib'], code: M4_PAY_PY, note: '預期輸出：mean 67.4、50%（中位數）56.8、std 38.4；66% 的人低於平均。多一位 3000 萬的人之後，平均數跳到 82.0，中位數還是 56.8。' } },
+        '看直方圖時依序問三件事：資料集中在哪裡（高峰的位置）、散得多開（橫跨多寬）、形狀對不對稱（尾巴往哪邊拖）。如果出現兩個高峰，常代表資料裡混了兩群人，例如正職與兼職，這時先分組再算平均，比合在一起算有意義。',
+        { type: 'table', head: ['要回答的問題', '用哪個', 'pandas'], rows: [
+          ['「一般人」大概多少', '中位數', '`s.median()`'],
+          ['總額或人均分攤（預算、總營收）', '平均數', '`s.mean()`、`s.sum()`'],
+          ['散得多開', '標準差、四分位距', '`s.std()`、`s.quantile(0.75) - s.quantile(0.25)`'],
+          ['最低、最高的一群在哪', '分位數', '`s.quantile([0.1, 0.9])`'],
+          ['分組比較', '每組的中位數與個數', '`df.groupby("store")["amount"].agg(["median", "count"])`（見 3-1）'],
+        ], caption: '先決定問題，再決定用哪個數字。' },
+        { type: 'heading', id: 'm41-deep', text: '深入：平均數沒有錯，只是回答不同的問題' },
+        '平均數有一個中位數沒有的性質：平均 × 人數 = 總和。要估公司明年的薪資總預算、一條捷運線一天的總人次，就要用平均數；用中位數會低估。中位數適合回答「典型的一個人」，平均數適合回答「全部加起來」。',
+        '標準差也會被極端值拉大，因為它是用「離平均的距離平方」算的。右偏資料要描述分散程度，四分位距（第 3 四分位數減第 1 四分位數）比較穩，主計總處的 45.0～93.6 萬就是一例。另一個做法是截尾平均：去掉頭尾各 5% 再平均。',
+        '`std()` 有一個常見的坑：pandas 預設 `ddof=1`（除以 n − 1，樣本標準差），NumPy 的 `np.std` 預設 `ddof=0`（除以 n）。同一組 `[1, 2, 3]`，pandas 得到 1.0，NumPy 得到 0.816。資料是樣本、要推論母體時用 n − 1；兩邊要對數字時記得把 ddof 設成一樣。',
+      ],
+    },
+    mistakes: [
+      { wrong: '報告只寫「平均月營收 120 萬」。', why: '右偏的資料裡，平均數可能被一兩家大店拉高，多數門市其實遠低於這個數。', right: '同時寫中位數與個數，最好附一張直方圖，讓讀者看到分布。' },
+      { wrong: '看到平均數和中位數差很多，就把最大的幾筆刪掉。', why: '高的值可能是真的（真的有高薪、真的有大客戶），刪掉會讓總額與平均都失真。', right: '先查是不是輸入錯誤（2-3 的異常值檢查）；是真的就保留，改用中位數或分位數描述。' },
+      { wrong: '拿 pandas 的 `std()` 和 NumPy 的 `np.std()` 結果比對，發現不一樣就以為算錯。', why: '兩者預設的 ddof 不同：pandas 除以 n − 1，NumPy 除以 n。', right: '明確寫出 `ddof=1` 或 `ddof=0`，兩邊設定一致。' },
+    ],
+    practice: [
+      { level: '深入思考', type: 'reveal', q: ['公司公告「今年全體員工平均年薪從 70 萬升到 73.5 萬，成長 5%」。你另外查到中位數從 55 萬變成 55.5 萬。發生了什麼？如果你是員工代表，下一步要看哪些數字？'], answer: ['平均成長 5%、中位數只成長約 0.9%，代表增加的錢大多落在分布的高薪那一端：可能是主管獎金、少數高薪新進人員，或高薪族群人數變多。', '要看：各分位數（第 1、第 3 四分位數、第 9 十分位數）各自漲多少；按職級分組的中位數（groupby）；人數組成有沒有變（例如低薪人員離職也會推高平均與中位數）。', '常見的錯誤想法是「平均漲 5%，所以一般人也漲了 5%」。平均數回答的是總額問題，不是典型員工的問題。'] },
+    ],
+    keypoints: [
+      '平均數被每個值影響，一個極端值就能拉走它；中位數只看排在中間的值。',
+      '右偏的資料（薪資、房價、電費）先看中位數，報告時兩個數加個數一起寫。',
+      '只報中心不夠，還要用標準差或四分位距說明資料散得多開。',
+    ],
+    sources: ['m4-dgbas-pay', 'm4-pd-describe', 'm4-pd-std', 'm4-np-rng'],
+  },
+
+  '4-2': {
+    goals: [
+      '讀懂相關係數 r：方向、強弱，以及它看不到的東西（曲線、極端值）',
+      '說出混淆變數如何製造「看起來有關」的假象',
+      '用真實的腎結石資料看懂辛普森悖論，知道合併前要先分組看',
+    ],
+    analogy: {
+      text: ['夏天冰淇淋賣得多，溺水的人也多。冰淇淋不會讓人溺水，是第三個東西「天氣熱」同時讓大家吃冰、去游泳。', '資料裡兩欄一起變動，就像兩個人總是同時出現在同一家店；可能是一個帶另一個來，也可能只是兩人都住在附近。'],
+      limit: ['比喻裡的第三個因素一眼就猜得到。真實分析常常猜不到，或者根本沒有被記錄成欄位，所以「排除所有其他解釋」在觀察資料上做不到百分之百，要靠實驗或研究設計。'],
+    },
+    model: {
+      svg: `<svg viewBox="0 0 560 300" role="img" aria-label="混淆變數的關係圖：氣溫用箭頭指向冷飲銷量，也指向用電量；冷飲銷量和用電量之間是一條虛線，標示相關係數 0.91 但彼此沒有因果">
+        ${m4Marker('m4a2')}
+        ${m4Box(200, 20, 160, 70, 'm7', '氣溫', '混淆變數')}
+        ${m4Box(20, 200, 170, 70, 'm4', '冷飲銷量', '')}
+        ${m4Box(370, 200, 170, 70, 'm4', '用電量', '')}
+        <path d="M230 90 L140 197" class="stroke-ink" stroke-width="3" fill="none" marker-end="url(#m4a2)"/>
+        <path d="M330 90 L420 197" class="stroke-ink" stroke-width="3" fill="none" marker-end="url(#m4a2)"/>
+        <line x1="194" y1="235" x2="366" y2="235" class="stroke-ink" stroke-width="3" stroke-dasharray="7 6"/>
+        <text x="280" y="225" text-anchor="middle" font-size="18" font-weight="900">r = 0.91</text>
+        <text x="280" y="262" text-anchor="middle" font-size="18">沒有因果</text>
+        <text x="130" y="140" text-anchor="middle" font-size="18">影響</text>
+        <text x="430" y="140" text-anchor="middle" font-size="18">影響</text>
+      </svg>`,
+      caption: '箭頭是因果，虛線只是相關。把氣溫的影響扣掉之後，冷飲和用電量的相關從 0.91 掉到 −0.08（下方範例）。',
+    },
+    define: [
+      { term: '相關係數', en: 'correlation coefficient', def: '−1 到 1，量兩欄沿直線一起變化的程度。', example: '`df["a"].corr(df["b"])`' },
+      { term: '混淆變數', en: 'confounding variable', def: '同時影響原因與結果的第三個變數。', example: '氣溫。' },
+      { term: '辛普森悖論', en: "Simpson's paradox", def: '分組看和合併看，結論相反。', example: '腎結石治療資料。' },
+    ],
+    examples: {
+      blocks: [
+        { type: 'heading', id: 'm42-r', text: '相關係數 r：一個數字概括散布圖' },
+        'r 接近 1：x 大的時候 y 也大，點排成往右上的直線；接近 −1：排成往右下的直線；接近 0：沒有直線關係。一般粗略的說法是 |r| ≥ 0.7 算強、0.4 左右算中等、0.2 以下幾乎沒有，但這個門檻依領域而定，不是規定。',
+        { type: 'widget', name: 'm4corr', props: { n: 25, rho: 0.6 } },
+        '試三件事：把強度拉到 0，再打開「加一個極端點」，一個點就能讓 r 從接近 0 跳到 0.3 以上。打開「U 形關係」，點明明有很清楚的規律，r 卻接近 0。最後按「重抽一組」，同樣的設定、不同的 25 個點，r 會晃動，這是 4-3 要講的抽樣誤差。',
+        { type: 'heading', id: 'm42-calc', text: 'r 是怎麼算出來的' },
+        '散布圖上的兩條虛線是 x 的平均與 y 的平均，把平面切成四塊。右上與左下的點，x 和 y 同時高於或同時低於平均，乘起來是正的；左上與右下的點乘起來是負的。r 就是把每個點的「x 離平均多少 × y 離平均多少」加總，再除以兩欄各自的分散程度，讓結果落在 −1 到 1 之間。',
+        '所以 r 沒有單位：氣溫用攝氏或華氏、銷量用杯或打，r 都一樣。也因為是乘積加總，離平均越遠的點貢獻越大，這就是一個極端點能左右 r 的原因。',
+        { type: 'table', head: ['情境', '看到的相關', '可能的混淆變數'], rows: [
+          ['職場：加班時數多的員工，績效分數高', '正相關', '負責的專案難度、職級'],
+          ['生活：家裡書多的孩子，成績比較好', '正相關', '家庭收入、父母教育程度'],
+          ['程式：測試寫得多的專案，bug 回報也多', '正相關', '專案規模與使用者人數'],
+          ['外送：外送單量多的日子，客訴也多', '正相關', '下雨（單量變多、送餐也容易延遲）'],
+        ], caption: '相關但不能直接說成因果的例子；每一列都可能還有其他解釋。' },
+        { type: 'heading', id: 'm42-confound', text: '完整範例：把混淆變數的影響扣掉' },
+        '下面是虛構的 120 天資料：冷飲銷量和用電量都只受氣溫影響，彼此完全無關。直接算相關係數會得到 0.91；把兩欄各自「氣溫能解釋的部分」扣掉，只看剩下的殘差，相關就消失了。',
+        { type: 'widget', name: 'pyrun', props: { title: '氣溫是混淆變數', packages: ['pandas'], code: M4_CONFOUND_PY, note: '預期輸出：r(drinks, power) = 0.91，after removing temp r = -0.08。把 `power` 那一行改成 `12 * temp + 0.2 * drinks + rng.normal(0, 25, 120)`（讓用電量真的受冷飲銷量影響）再執行：r 變成 0.97，扣掉氣溫後還剩 0.36，真正的關係不會消失。' } },
+        { type: 'heading', id: 'm42-simpson', text: '真實資料：辛普森悖論' },
+        '1986 年 BMJ 的一篇研究比較兩種腎結石治療：A 是開刀，B 是經皮腎造廔取石（傷口小）。合併來看，B 的成功率 83% 高於 A 的 78%。但分成小結石、大結石兩組，兩組都是 A 比較高。',
+        { type: 'svg', svg: `<svg viewBox="0 0 560 330" role="img" aria-label="長條圖：小結石組 A 93.1%、B 86.7%，A 較高；大結石組 A 73.0%、B 68.8%，A 較高；合計 A 78.0%、B 82.6%，B 較高">
+          <rect x="300" y="8" width="20" height="20" style="fill:var(--m4)" class="stroke-ink" stroke-width="2"/><text x="328" y="25" font-size="18">A 開刀</text>
+          <rect x="420" y="8" width="20" height="20" class="fill-surface stroke-ink" stroke-width="2"/><text x="448" y="25" font-size="18">B 經皮</text>
+          ${M4_STONE_BARS.map(([label, a, b, win], i) => {
+            const x = 40 + i * 175;
+            const base = 260;
+            const ha = Math.round(a * 1.9);
+            const hb = Math.round(b * 1.9);
+            return `<rect x="${x}" y="${base - ha}" width="60" height="${ha}" style="fill:var(--m4)" class="stroke-ink" stroke-width="2.5"/><text x="${x + 30}" y="${base - ha - 8}" text-anchor="middle" font-size="18" font-weight="900">${a.toFixed(1)}</text>`
+              + `<rect x="${x + 66}" y="${base - hb}" width="60" height="${hb}" class="fill-surface stroke-ink" stroke-width="2.5"/><text x="${x + 96}" y="${base - hb - 8}" text-anchor="middle" font-size="18" font-weight="900">${b.toFixed(1)}</text>`
+              + `<text x="${x + 63}" y="${base + 28}" text-anchor="middle" font-size="18" font-weight="900">${label}</text><text x="${x + 63}" y="${base + 54}" text-anchor="middle" font-size="18">${win}</text>`;
+          }).join('')}
+          <line x1="20" y1="260" x2="540" y2="260" class="stroke-ink" stroke-width="3"/>
+        </svg>`, caption: '成功率（%）。每一組都是 A 較高，合併後反而是 B 較高。資料：Charig 等（1986），Julious 與 Mullee（1994）整理。' },
+        '原因在「誰拿到哪種結石」：A 開刀的 350 人裡有 263 人是難治的大結石，B 的 350 人裡有 270 人是好治的小結石。結石大小同時影響「醫師選哪種療法」和「成功率」，它就是混淆變數。合併時，B 的成績被一大群容易治的病人墊高了。',
+        { type: 'widget', name: 'pyrun', props: { title: '用 groupby 與 pivot 重現悖論', packages: ['pandas'], files: { 'stones.csv': M4_STONES_CSV }, code: M4_STONES_PY, note: '預期輸出：overall 的 rate，open_surgery 0.780、pcnl 0.826；by stone size，large 0.730 vs 0.688、small 0.931 vs 0.867；最後一張表看出兩種療法收到的病人組成完全不同。' } },
+        { type: 'heading', id: 'm42-check', text: '看到相關之後，報告前先問五個問題' },
+        { type: 'list', ordered: true, items: [
+          '時間順序：被當成原因的事，有沒有發生在結果之前？順序反過來就是反向因果。',
+          '混淆變數：有沒有第三個因素同時影響兩者？把它列成欄位，分組或扣掉再看一次。',
+          '分組比重：整體與分組的結論一致嗎？不一致就是辛普森悖論的訊號。',
+          '機制：說得出「A 怎麼造成 B」的具體過程嗎？說不出來，就先寫成相關。',
+          '實驗：能不能隨機分組做 A/B 測試？能做就做，這是回答因果最直接的方法。',
+        ] },
+        '報告的寫法也要跟著調整。觀察資料的結論寫成「A 與 B 有關（r = 0.6），可能受 C 影響」，不寫「A 導致 B」；只有隨機實驗的結果，才寫成「A 讓 B 提高了多少」。',
+        { type: 'heading', id: 'm42-deep', text: '深入：什麼時候該分組、怎麼證明因果' },
+        '分組看不一定比較對。結石大小在治療「之前」就決定了，而且影響醫師的選擇，所以要分組比較。如果分組變數是治療造成的結果（例如「術後住院天數」），按它分組反而會製造假象。該不該分組，取決於變數之間誰影響誰，資料本身不會告訴你。',
+        '要回答因果問題，最直接的方法是隨機分組實驗（A/B 測試）：用擲硬幣決定誰拿到哪種處理，混淆變數就會平均分散到兩組。做不了實驗時，只能盡量把已知的混淆變數納入（分組、迴歸），並在報告寫明「這是相關，可能還有未觀察到的因素」。',
+        '相關係數還有一個限制：Anscombe（1973）做了四組資料，r 都約 0.816，散布圖卻分別是直線、曲線、被一個點拉動的直線，與一個垂直的點群。所以算 r 之前一定先畫散布圖。資料有極端值或關係彎曲但單調時，可以改用 `df[["a", "b"]].corr(method="spearman")`，它用排名計算，比較不受極端值影響（`Series.corr` 的 spearman 需要另外安裝 SciPy）。',
+      ],
+    },
+    mistakes: [
+      { wrong: '「有用會員 App 的顧客平均消費高 30%，所以推廣 App 能提高消費。」', why: '本來就常來、買得多的人才會去裝 App，消費多是原因而不是結果；這是自我選擇造成的混淆。', right: '寫成「相關」，並設計實驗：隨機挑一半顧客推送 App 邀請，比較兩組的消費變化。' },
+      { wrong: 'r = 0.05，就下結論「兩者沒有關係」。', why: 'r 只量直線關係；U 形、飽和曲線等關係 r 都可能接近 0。', right: '先畫散布圖。關係是彎的，就描述形狀，或分段分析。' },
+      { wrong: '各門市資料直接加總，看到整體轉換率下降就認定「每家都變差」。', why: '各組比重改變（例如低轉換率的新門市變多）就能讓整體下降，每家其實都持平或變好。', right: '先 groupby 分組看，再看各組的比重有沒有變。' },
+    ],
+    practice: [
+      { level: '深入思考', type: 'reveal', q: ['某 App 的資料顯示：開啟深色模式的使用者，30 天留存率比沒開的高 12 個百分點。PM 想把深色模式設成預設值來提升留存。請列出至少兩種其他解釋，並設計一個能回答因果問題的做法。'], answer: ['解釋一（混淆變數）：會去設定裡找深色模式的人，本來就是重度、熟悉 App 的使用者，他們的留存本來就高。', '解釋二（反向因果）：留下來用得久的人，才有時間去調整設定；是留存導致開深色模式，不是反過來。', '做法：A/B 測試。新使用者隨機分成兩組，一組預設深色、一組預設淺色，其他都一樣，比較 30 天留存率。隨機分組讓「重度程度」平均分散在兩組，差異才能歸因給深色模式。', '補充：效果很可能遠小於 12 個百分點，因為原本的差距有一大部分來自使用者自己的選擇。'] },
+      { level: '深入思考', type: 'reveal', q: ['網站上個月：自然搜尋 8,000 次造訪、轉換率 6%；廣告 2,000 次、1%。這個月：自然搜尋 6,000 次、6.5%；廣告 6,000 次、1.2%。老闆看到「整體轉換率下降」很緊張。請算出整體轉換率，解釋原因，並寫一句給老闆的結論。'], answer: ['上個月：480 + 20 = 500 筆轉換，除以 10,000 次造訪，整體 5.0%。這個月：390 + 72 = 462 筆，除以 12,000 次，整體約 3.85%。', '兩個管道的轉換率都上升（6% → 6.5%、1% → 1.2%），整體卻下降。原因是組成改變：轉換率低的廣告流量從 20% 變成 50%，把整體平均往下拉，這就是辛普森悖論。', '給老闆的結論：「兩個管道的轉換都變好了；整體下降是因為廣告帶來大量低意願的造訪。要評估的是廣告每筆轉換的成本，而不是整體轉換率。」報表應該固定按管道分組呈現。'] },
+    ],
+    keypoints: [
+      '相關係數 r 只量直線關係，而且會被極端值拉動；算之前先畫散布圖。',
+      '兩欄一起變動，可能是混淆變數同時影響兩者；相關不能直接當成因果。',
+      '整體結論和分組結論可以相反（辛普森悖論）；合併資料前先分組看各組比重。',
+    ],
+    sources: ['m4-pd-corr', 'm4-charig', 'm4-julious', 'm4-anscombe'],
+  },
+
+  '4-3': {
+    goals: [
+      '說出為什麼樣本平均數每次抽都不一樣，以及它晃動的幅度怎麼隨樣本數變小',
+      '用 pandas／NumPy 算出平均數的 95% 信賴區間',
+      '正確解讀信賴區間，避開「真值有 95% 機率在這個區間裡」這個錯誤說法',
+    ],
+    analogy: {
+      text: ['喝一口湯判斷整鍋鹹不鹹：攪拌均勻之後，一湯匙就夠了；舀三匙比一匙更有把握，但不需要把整鍋喝完。', '攪拌就是隨機[[抽樣]]，湯匙大小是樣本數 n。每一口的鹹度都會有點不同，這個「晃動」是可以算出來的。'],
+      limit: ['湯攪拌一下就均勻了，真實的抽樣很難做到「隨機」：電話民調打不到不接電話的人、網路問卷只收到願意填的人。這種偏差不會因為樣本變大而消失，信賴區間也不包含它。'],
+    },
+    model: {
+      svg: `<svg viewBox="0 0 560 280" role="img" aria-label="抽樣的流程：母體的平均 μ 不知道；從母體隨機抽出 n 個，算出樣本平均 x̄；如果重抽很多次，所有 x̄ 會形成抽樣分布，寬度是 σ 除以根號 n">
+        ${m4Marker('m4a3')}
+        ${m4Box(10, 40, 120, 90, 'm2', '母體', 'μ 不知道')}
+        ${m4Box(150, 40, 120, 90, '', '一個樣本', '隨機 n 個')}
+        ${m4Box(290, 40, 120, 90, '', '樣本平均', 'x̄')}
+        ${m4Box(430, 40, 120, 90, 'm4', '抽樣分布', '寬 σ/√n')}
+        <path d="M130 85 H147" class="stroke-ink" stroke-width="3" fill="none" marker-end="url(#m4a3)"/>
+        <path d="M270 85 H287" class="stroke-ink" stroke-width="3" fill="none" marker-end="url(#m4a3)"/>
+        <path d="M410 85 H427" class="stroke-ink" stroke-width="3" fill="none" marker-end="url(#m4a3)"/>
+        <path d="M350 130 V180 H210 V133" class="stroke-ink" stroke-width="3" fill="none" stroke-dasharray="7 6" marker-end="url(#m4a3)"/>
+        <text x="280" y="210" text-anchor="middle" font-size="18">假想：重抽很多次</text>
+        <text x="280" y="258" text-anchor="middle" font-size="18" font-weight="900">真實調查只有一個樣本，抽樣分布要用算的</text>
+      </svg>`,
+      caption: '我們手上永遠只有一個樣本。抽樣分布是「如果重抽很多次」會看到的樣子，統計方法讓我們從一個樣本就估得出它的寬度。',
+    },
+    define: [
+      { term: '抽樣', en: 'sampling', def: '從母體挑一部分來量；隨機抽樣才能推回母體。', example: '`rng.choice(bills, 100)`' },
+      { term: '標準誤', en: 'standard error', def: '樣本平均數在重複抽樣時的標準差，約 σ/√n。', example: '`s.std() / len(s) ** 0.5`' },
+      { term: '信賴區間', en: 'confidence interval', def: '95% 描述的是方法：重複做很多次，約 95% 的區間蓋到真值。', example: '`m ± 1.98 × se`（n = 100）' },
+    ],
+    examples: {
+      blocks: [
+        { type: 'heading', id: 'm43-dist', text: '看抽樣分布長出來' },
+        '下面的母體是虛構的 5,000 戶月電費，右偏：多數人 1,000 元上下，少數用電大戶超過 3,000 元。每一步從母體隨機抽 25 次樣本，把每次的樣本平均數疊到下方的直方圖。',
+        { type: 'widget', name: 'm4sampdist', props: { sizes: [4, 25, 100], perStep: 25, steps: 20 } },
+        '換成 n = 4、25、100 各播一次，注意三件事。第一，樣本平均數集中在母體平均 μ（虛線）附近。第二，n 越大，直方圖越窄，寬度大約是 σ/√n。第三，母體明明是右偏的，n 夠大時樣本平均數的分布卻接近對稱的鐘形，這是中央極限定理。',
+        { type: 'svg', svg: `<svg viewBox="0 0 560 220" role="img" aria-label="長條圖：母體標準差約 708 元時，平均數的標準誤：n 等於 4 時 354 元、25 時 142 元、100 時 71 元、400 時 35 元">
+          ${M4_SE_ROWS.map(([n, se], i) => {
+            const y = 14 + i * 50;
+            const w = Math.round(se * 0.95);
+            return `<text x="110" y="${y + 25}" text-anchor="end" font-size="18" font-weight="900">n = ${n}</text><rect x="120" y="${y}" width="${w}" height="34" style="fill:var(--m4)" class="stroke-ink" stroke-width="2.5"/><text x="${128 + w}" y="${y + 25}" font-size="18">${se} 元</text>`;
+          }).join('')}
+        </svg>`, caption: '標準誤 = σ/√n。樣本數變 4 倍，誤差才減半：從 100 戶加到 400 戶，誤差只從 71 元降到 35 元。' },
+        { type: 'heading', id: 'm43-ci', text: '完整範例：從一個樣本算信賴區間' },
+        '真實調查只有一個樣本。用樣本標準差 s 代替不知道的 σ，標準誤就是 s/√n；95% 信賴區間是「樣本平均 ± t × 標準誤」。n = 25 時 t 約 2.064，n = 100 時約 1.984，樣本越大越接近 1.96。',
+        { type: 'widget', name: 'pyrun', props: { title: '算一個區間，再模擬重複調查 1000 次', packages: ['numpy'], code: M4_CI_PY, note: '預期輸出：population mean 1376；one sample 的區間 1035～1601；1000 個區間裡 919 個蓋到真值。把 `n` 改成 100、`T_975` 改成 1.984 再執行：區間變窄，而且 950 個蓋到。' } },
+        'n = 25 時只有 91.9% 蓋到，不到 95%。原因是母體右偏、樣本又小，t 公式背後的「近似常態」還不夠準；n = 100 時是 950 個，回到 95%。95% 是一個近似值，資料越偏、樣本越小，越要小心。',
+        { type: 'table', head: ['', '母體（想知道的）', '樣本（手上有的）'], rows: [
+          ['範圍', '全部 5,000 戶', '隨機抽到的 n 戶'],
+          ['平均', 'μ（固定，但不知道）', 'x̄（每次抽都不同）'],
+          ['標準差', 'σ', 's（`std(ddof=1)`）'],
+          ['用途', '要回答的問題', '用來估計 μ，並附上誤差'],
+        ], caption: '統計推論的方向：用樣本的 x̄ 與 s，推回母體的 μ。' },
+        '反過來也能事先算要抽多少：想讓 95% 信賴區間的半寬在 ±50 元以內，n ≈ (1.96 × σ ÷ 50)²。σ 用過去的資料或先導調查估約 708 元，算出來約 770 戶。半寬要縮成 ±25 元，就要約 3,080 戶，又是 4 倍。',
+        { type: 'heading', id: 'm43-read', text: '信賴區間到底在說什麼' },
+        '下面每一條橫線都是一個 95% 信賴區間，來自同一個母體、各自獨立抽的 100 戶。虛線是真正的 μ，它不會動；會動的是區間。',
+        { type: 'widget', name: 'm4ciwalk', props: { n: 100, t: 1.984, rows: 20 } },
+        '多按幾次「再抽 20 次」，累計比例會靠近 95%。這就是 95% 的意思：這個方法重複使用很多次，約 95% 的區間會蓋到 μ。對其中任何一條已經算出來的區間，它要嘛蓋到、要嘛沒蓋到，只是我們不知道是哪一種。',
+        { type: 'table', head: ['說法', '對或錯', '為什麼'], rows: [
+          ['用這個方法重複抽樣，約 95% 的區間會包含 μ', '對', '95% 是方法的長期成功率'],
+          ['μ 有 95% 的機率落在 1,258～1,489 元之間', '錯', 'μ 是固定的數；算好的區間只有包含或不包含兩種'],
+          ['95% 的家戶電費落在這個區間裡', '錯', '這是平均數的區間，個別家戶散得寬很多'],
+          ['區間越窄，代表估計越精確（假設抽樣沒有偏差）', '對', '寬度由 s 與 n 決定，n 越大越窄'],
+          ['區間很窄，所以結果一定可信', '錯', '抽樣方式有偏差時，區間會又窄又錯'],
+        ], caption: '信賴區間的對與錯說法。' },
+        { type: 'heading', id: 'm43-prop', text: '比例也有信賴區間：民調的 ±3%' },
+        '問「是或否」的調查，要估的是比例 p。標準誤是 √(p × (1 − p) ÷ n)，p 接近 0.5 時最大。隨機抽 1,000 人、p = 0.5 時，1.96 × √(0.25 ÷ 1000) ≈ 0.031，這就是民調常見的「抽樣誤差 ±3.1 個百分點」。',
+        '報告信賴區間時，一次寫齊四件事：估計值、區間、信心水準、樣本怎麼來的。例如「隨機抽樣 100 戶，平均月電費 1,374 元（95% 信賴區間 1,258～1,489 元）」。少了抽樣方式，讀者無法判斷這個區間有沒有意義。',
+        { type: 'heading', id: 'm43-deep', text: '深入：信賴區間沒有算進去的誤差' },
+        '信賴區間只量化「隨機抽樣」造成的誤差。問卷只發給會員、網路民調只收到自願填答的人、量測工具本身有偏差，這些非抽樣誤差不會因為 n 變大而縮小，區間裡也看不到。一個 10 萬人的自願填答問卷，可能比 1,000 人的隨機抽樣更不準。',
+        '「真值有 95% 機率在區間內」這種說法，屬於貝氏統計的可信區間（credible interval），要先指定先驗分布才算得出來。本課的信賴區間是頻率學派的做法，機率描述的是重複抽樣，不是 μ。Greenland 等人（2016）整理的常見誤讀清單，把這一條列為錯誤。',
+        '公式需要的條件不成立時（資料很偏、樣本小、要估中位數這種沒有簡單公式的量），可以用拔靴法（bootstrap）：從樣本裡有放回地重抽幾千次，看統計量的分布。抽樣與模型評估的更多細節，在機器學習基礎那本書會再用到。',
+      ],
+    },
+    mistakes: [
+      { wrong: '「95% 信賴區間 1,258～1,489 元，所以真正的平均電費有 95% 的機率在這裡。」', why: 'μ 是固定的數，不會隨機變動；95% 描述的是產生區間的方法在重複使用時的成功率。', right: '「用這個方法算出的區間，長期約 95% 會包含真正的平均；這次算出 1,258～1,489 元。」' },
+      { wrong: '樣本從 100 戶加到 200 戶，以為誤差會減半。', why: '標準誤和 √n 成反比，n 變 2 倍，誤差只變成約 0.71 倍。', right: '誤差要減半，樣本數要變 4 倍；先算需要的 n 再決定調查規模。' },
+      { wrong: '網路問卷收到 5 萬份，就說區間只有 ±0.5%，結果很準。', why: '自願填答不是隨機抽樣，偏差不會因為樣本大而消失，區間也沒有包含它。', right: '先說明抽樣方式與可能的偏差；只有隨機抽樣的區間才代表抽樣誤差。' },
+    ],
+    practice: [
+      { level: '深入思考', type: 'reveal', q: ['一份隨機抽樣 1,000 人的民調：某政策支持率 52%，報導寫「抽樣誤差 ±3.1 個百分點，信心水準 95%」。能不能說「過半數民眾支持」？想把誤差縮到 ±1.5 個百分點，大約要訪問幾人？還有哪些誤差沒有算進這個 ±3.1？'], answer: ['區間是 52 ± 3.1，也就是 48.9% 到 55.1%，包含 50%。資料不足以排除「其實不到一半」，所以不能說確定過半。', '比例的標準誤是 √(p(1−p)/n)；1.96 × √(0.52 × 0.48 / 1000) ≈ 0.031。誤差要從 3.1 縮到約一半，n 要變 4 倍，約 4,000 人；精確算 1.96² × 0.25 / 0.015² ≈ 4,268 人。', '沒算進去的：沒接電話或拒訪的人和受訪者想法不同（無反應偏差）、題目措辭引導、受訪者不說真話、抽樣清單本身漏掉某些人（例如只有市話）。這些非抽樣誤差常常比 ±3.1 還大。'] },
+      { level: '深入思考', type: 'reveal', q: ['兩家門市各隨機抽 100 位顧客打滿意度（1～10 分）。A 店平均 7.6，95% 信賴區間 7.2～8.0；B 店平均 7.0，區間 6.6～7.4。兩個區間有重疊，同事說「所以兩家沒有差別」。這個推論對嗎？'], answer: ['區間半寬 0.4 = 1.98 × 標準誤，所以每家的標準誤約 0.2。', '要比較的是「差距」7.6 − 7.0 = 0.6 的區間。兩個獨立樣本的差距，標準誤是 √(0.2² + 0.2²) ≈ 0.28，不是 0.2 + 0.2 = 0.4。差距的 95% 區間約 0.6 ± 1.97 × 0.28，也就是 0.04～1.16，不包含 0。', '結論：同事的推論錯了。兩個區間有重疊，不代表差距的區間包含 0；要比較兩組，直接算差距的信賴區間。另外也要問 0.6 分在實務上重不重要，那是另一個問題。'] },
+    ],
+    keypoints: [
+      '樣本平均數每次抽都不同，它的晃動幅度是標準誤 σ/√n：樣本變 4 倍，誤差才減半。',
+      '95% 信賴區間的 95% 是方法的成功率：重複很多次，約 95% 的區間蓋到真值。',
+      '信賴區間只包含隨機抽樣的誤差；抽樣方式有偏差時，樣本再大也救不回來。',
+    ],
+    sources: ['m4-nist-ci', 'm4-greenland', 'm4-np-rng'],
+  },
+});
+</script>

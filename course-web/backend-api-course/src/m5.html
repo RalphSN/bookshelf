@@ -1,0 +1,396 @@
+<script>
+/* ==========================================================================
+   模組 5：Webhook、背景工作與限流
+   ========================================================================== */
+defineTerms({
+  'Webhook': { en: 'webhook', def: '事件發生時，別的服務主動對你登記的網址送一個 HTTP POST。對你的伺服器來說，它就是一個由外部呼叫的端點。', example: '金流服務在付款成功時 POST 到 `/api/v1/webhooks/payments`。', lesson: '5-1' },
+  'Webhook 簽章': { en: 'webhook signature', def: '送方用雙方共享的密語，對請求內容算出的一段驗證碼，放在標頭裡。接收端用同一把密語再算一次，相同才相信請求真的來自送方、內容沒被改過。', example: '`webhook-signature: v1,K5oZ…`', lesson: '5-1' },
+  'HMAC': { en: 'Hash-based Message Authentication Code', def: '用一把密語和雜湊函式（例如 SHA-256）對訊息算出的驗證碼。沒有密語就算不出正確的值，訊息改一個位元組，結果整個不同。', example: '`createHmac(\'sha256\', secret).update(body).digest(\'base64\')`', lesson: '5-1' },
+  '冪等': { en: 'idempotent', def: '同一個操作做一次和做很多次，結果都一樣。接收端和背景工作都要冪等，因為重送與重試一定會發生。', example: '同一個事件編號第二次進來，只回 200、不再處理。', lesson: '5-1' },
+  '重放攻擊': { en: 'replay attack', def: '攻擊者攔到一個合法、簽好名的請求，原封不動再送一次。簽章擋不住，要靠時間戳和去重。', example: '把三天前的「付款成功」通知再送一次，想讓訂單再出貨。', lesson: '5-1' },
+  '背景工作': { en: 'background job', def: '不在請求當下做、而是先記下來，由另一個程式稍後執行的工作。請求可以馬上回應，慢的事情在背景慢慢做。', example: '下單後寄收據信、產生 PDF、同步到 ERP。', lesson: '5-2' },
+  '佇列': { en: 'queue', def: '排隊等著被處理的工作清單。產生工作的一方只管放進去，執行工作的一方（worker）依序取出。', example: '資料表 `jobs` 裡 `status = \'queued\'` 的那些列。', lesson: '5-2' },
+  '重試': { en: 'retry', def: '工作失敗後，等一段時間再做一次。只適合暫時性的失敗，而且要有次數上限。', example: 'ERP 回 503，等 0.6 秒後再試。', lesson: '5-2' },
+  '死信': { en: 'dead letter', def: '重試次數用完仍然失敗、被移出佇列等人處理的工作。留著它和錯誤訊息，才查得到為什麼失敗。', example: '`status = \'dead\'`、`last_error = \'舊系統回 400\'`。', lesson: '5-2' },
+  '速率限制': { en: 'rate limiting', def: '限制同一個使用者或來源在一段時間內能送多少請求，超過就回 429。保護伺服器不被大量請求拖垮。', example: '每個 IP 最多連發 5 個，之後每秒 1 個。', lesson: '5-3' },
+  '權杖桶': { en: 'token bucket', def: '速率限制的一種演算法：桶子最多放 N 個權杖，每秒補 r 個；每個請求拿走一個，桶空了就拒絕。N 決定能連發多少，r 決定長期平均速度。', example: '容量 5、每秒補 1 個：可以一次連發 5 個，之後每秒 1 個。', lesson: '5-3' },
+});
+
+defineSources({
+  'm5-std-webhooks': { title: 'Standard Webhooks 規格（webhook-id、webhook-timestamp、webhook-signature）', url: 'https://github.com/standard-webhooks/standard-webhooks/blob/main/spec/standard-webhooks.md' },
+  'm5-stripe-webhooks': { title: 'Stripe Docs：Receive Stripe events in your webhook endpoint（簽章、5 分鐘容許誤差、重送 3 天、順序不保證）', url: 'https://docs.stripe.com/webhooks' },
+  'm5-gh-validate': { title: 'GitHub Docs：Validating webhook deliveries', url: 'https://docs.github.com/en/webhooks/using-webhooks/validating-webhook-deliveries' },
+  'm5-gh-best': { title: 'GitHub Docs：Best practices for using webhooks（10 秒內回 2XX）', url: 'https://docs.github.com/en/webhooks/using-webhooks/best-practices-for-using-webhooks' },
+  'm5-gh-failed': { title: 'GitHub Docs：Handling failed webhook deliveries（不會自動重送）', url: 'https://docs.github.com/en/webhooks/using-webhooks/handling-failed-webhook-deliveries' },
+  'm5-node-crypto': { title: 'Node.js 文件：crypto.createHmac 與 crypto.timingSafeEqual', url: 'https://nodejs.org/api/crypto.html' },
+  'm5-sqlite-upsert': { title: 'SQLite 文件：UPSERT（ON CONFLICT DO NOTHING）', url: 'https://sqlite.org/lang_upsert.html' },
+  'm5-sqlite-returning': { title: 'SQLite 文件：RETURNING 子句（3.35.0 起）', url: 'https://sqlite.org/lang_returning.html' },
+  'm5-better-sqlite3': { title: 'better-sqlite3（GitHub）', url: 'https://github.com/WiseLibs/better-sqlite3' },
+  'm5-node-sqlite': { title: 'Node.js 文件：node:sqlite（v26 為 Stability 1.2 Release candidate）', url: 'https://nodejs.org/api/sqlite.html' },
+  'm5-node-releases': { title: 'Node.js：Previous Releases（v26 為 LTS）', url: 'https://nodejs.org/en/about/previous-releases' },
+  'm5-bullmq': { title: 'BullMQ 文件（Redis 為基礎的佇列）', url: 'https://docs.bullmq.io/' },
+  'm5-pgboss': { title: 'pg-boss（PostgreSQL 為基礎的佇列，GitHub）', url: 'https://github.com/timgit/pg-boss' },
+  'm5-aws-jitter': { title: 'AWS Architecture Blog：Exponential Backoff And Jitter', url: 'https://aws.amazon.com/blogs/architecture/exponential-backoff-and-jitter/' },
+  'm5-rfc6585': { title: 'IETF：RFC 6585（429 Too Many Requests 與 Retry-After）', url: 'https://www.rfc-editor.org/rfc/rfc6585' },
+  'm5-ratelimit-draft': { title: 'IETF：draft-ietf-httpapi-ratelimit-headers-12（RateLimit 標頭，2026-11-20，仍是草案）', url: 'https://datatracker.ietf.org/doc/draft-ietf-httpapi-ratelimit-headers/' },
+  'm5-hono-mw': { title: 'Hono 文件：Middleware（內建清單）', url: 'https://hono.dev/docs/concepts/middleware' },
+  'm5-hono-conninfo': { title: 'Hono 文件：ConnInfo Helper（getConnInfo）', url: 'https://hono.dev/docs/helpers/conninfo' },
+});
+
+/* 圖用的小工具：方框、箭頭（marker id 每張圖不同） */
+function m5Box(x, y, w, h, color, title, sub) {
+  const look = color ? `style="fill:var(--${color})" class="stroke-ink"` : 'class="fill-surface stroke-ink"';
+  const ink = color ? ' class="on-color"' : '';
+  const ty = sub ? y + h / 2 - 4 : y + h / 2 + 7;
+  return `<rect x="${x}" y="${y}" width="${w}" height="${h}" ${look} stroke-width="3"/>`
+    + `<text x="${x + w / 2}" y="${ty}" text-anchor="middle" font-size="18" font-weight="900"${ink}>${title}</text>`
+    + (sub ? `<text x="${x + w / 2}" y="${y + h / 2 + 20}" text-anchor="middle" font-size="16"${ink}>${sub}</text>` : '');
+}
+function m5Marker(id) {
+  return `<defs><marker id="${id}" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" class="fill-ink"/></marker></defs>`;
+}
+function m5Line(d, id) { return `<path d="${d}" class="stroke-ink" stroke-width="3" fill="none" marker-end="url(#${id})"/>`; }
+
+/* 5-2 逐格動畫：jobs 表與 worker 的狀態 */
+const M5_STATUS = { queued: ['排隊', 'm2'], running: ['執行中', 'm0'], done: ['完成', 'm3'], dead: ['死信', 'm7'] };
+function m5QueueFrame(t, jobs, workerJob) {
+  const rows = jobs.map((j, i) => {
+    const y = 80 + i * 58;
+    const [label, color] = M5_STATUS[j.status];
+    return `<rect x="6" y="${y}" width="434" height="50" class="fill-surface stroke-ink" stroke-width="2"/>`
+      + `<text x="14" y="${y + 32}" font-size="19" class="mono">#${j.id} ${j.type}</text>`
+      + `<rect x="212" y="${y + 7}" width="84" height="36" style="fill:var(--${color})" class="stroke-ink" stroke-width="2"/>`
+      + `<text x="254" y="${y + 32}" text-anchor="middle" font-size="19" font-weight="900" class="on-color">${label}</text>`
+      + `<text x="330" y="${y + 32}" text-anchor="middle" font-size="19">${j.attempts}/${j.max}</text>`
+      + `<text x="364" y="${y + 32}" font-size="19">${j.next || '—'}</text>`;
+  }).join('');
+  const busy = workerJob ? `<text x="503" y="176" text-anchor="middle" font-size="19">正在做</text><text x="503" y="206" text-anchor="middle" font-size="20" font-weight="900">#${workerJob}</text>` : '<text x="503" y="192" text-anchor="middle" font-size="19">閒著</text>';
+  const link = workerJob ? `<path d="M440 ${105 + (workerJob - 1) * 58} H454" class="stroke-ink" stroke-width="3"/>` : '';
+  return `<svg viewBox="0 0 560 260" role="img" aria-label="時間 ${t} 秒時的 jobs 表：${jobs.map((j) => `#${j.id} ${M5_STATUS[j.status][0]}，第 ${j.attempts} 次`).join('；')}；worker ${workerJob ? `正在做 #${workerJob}` : '閒著'}">
+    <text x="6" y="30" font-size="20" font-weight="900">t = ${t} 秒</text>
+    <text x="14" y="66" font-size="17">工作</text><text x="254" y="66" text-anchor="middle" font-size="17">狀態</text>
+    <text x="330" y="66" text-anchor="middle" font-size="17">次數</text><text x="364" y="66" font-size="17">下次</text>
+    ${rows}
+    <rect x="454" y="80" width="100" height="166" style="fill:var(--m6)" class="stroke-ink" stroke-width="3"/>
+    <text x="503" y="116" text-anchor="middle" font-size="19" font-weight="900" class="on-color">worker</text>
+    <g class="on-color">${busy}</g>
+    ${link}
+  </svg>`;
+}
+const M5_J = (id, type, status, attempts, max, next) => ({ id, type, status, attempts, max, next });
+const M5_QUEUE_FRAMES = [
+  { svg: m5QueueFrame('0.0', [M5_J(1, 'send-receipt', 'queued', 0, 5), M5_J(2, 'sync-erp', 'queued', 0, 5), M5_J(3, 'charge-legacy', 'queued', 0, 3)], null), note: '三筆工作寫進 `jobs` 表，狀態都是「排隊」。API 早就回了 202，使用者不用等。' },
+  { svg: m5QueueFrame('0.0', [M5_J(1, 'send-receipt', 'running', 1, 5), M5_J(2, 'sync-erp', 'queued', 0, 5), M5_J(3, 'charge-legacy', 'queued', 0, 3)], 1), note: 'worker 用一個 `UPDATE … RETURNING` 拿出 #1：同一步改成「執行中」、次數加 1。' },
+  { svg: m5QueueFrame('0.1', [M5_J(1, 'send-receipt', 'done', 1, 5), M5_J(2, 'sync-erp', 'queued', 0, 5), M5_J(3, 'charge-legacy', 'queued', 0, 3)], null), note: '#1 寄信成功，標成「完成」。' },
+  { svg: m5QueueFrame('0.1', [M5_J(1, 'send-receipt', 'done', 1, 5), M5_J(2, 'sync-erp', 'running', 1, 5), M5_J(3, 'charge-legacy', 'queued', 0, 3)], 2), note: '拿出 #2，呼叫 ERP。' },
+  { svg: m5QueueFrame('0.2', [M5_J(1, 'send-receipt', 'done', 1, 5), M5_J(2, 'sync-erp', 'queued', 1, 5, 't=0.8'), M5_J(3, 'charge-legacy', 'queued', 0, 3)], null), note: 'ERP 回 503。還有次數，放回佇列；`run_at` 往後推一段隨機的退避時間（0 到 1 秒之間，這次抽到 0.6 秒）。' },
+  { svg: m5QueueFrame('0.3', [M5_J(1, 'send-receipt', 'done', 1, 5), M5_J(2, 'sync-erp', 'queued', 1, 5, 't=0.8'), M5_J(3, 'charge-legacy', 'queued', 1, 3, 't=0.5')], null), note: '#2 還沒到時間，所以 worker 先做 #3。舊系統回 400 也被放回去重試，這是範例刻意留的缺點：400 重試幾次都一樣。' },
+  { svg: m5QueueFrame('0.5', [M5_J(1, 'send-receipt', 'done', 1, 5), M5_J(2, 'sync-erp', 'queued', 1, 5, 't=0.8'), M5_J(3, 'charge-legacy', 'queued', 2, 3, 't=1.9')], null), note: '#3 第 2 次又失敗。第 2 次的退避上限加倍成 2 秒，這次抽到 1.4 秒。' },
+  { svg: m5QueueFrame('0.8', [M5_J(1, 'send-receipt', 'done', 1, 5), M5_J(2, 'sync-erp', 'queued', 2, 5, 't=2.3'), M5_J(3, 'charge-legacy', 'queued', 2, 3, 't=1.9')], null), note: '#2 到時間了，第 2 次還是 503，再往後排。' },
+  { svg: m5QueueFrame('1.9', [M5_J(1, 'send-receipt', 'done', 1, 5), M5_J(2, 'sync-erp', 'queued', 2, 5, 't=2.3'), M5_J(3, 'charge-legacy', 'dead', 3, 3)], null), note: '#3 第 3 次失敗，次數用完，變成[[死信]]。它留在表裡，`last_error` 記著最後的錯誤，等人來看。' },
+  { svg: m5QueueFrame('2.3', [M5_J(1, 'send-receipt', 'done', 1, 5), M5_J(2, 'sync-erp', 'done', 3, 5), M5_J(3, 'charge-legacy', 'dead', 3, 3)], null), note: 'ERP 恢復了，#2 第 3 次成功。三筆工作各自落在「完成」或「死信」，沒有一筆不見。' },
+];
+
+const M5_WEBHOOK_TS = "// src/webhook.ts（節錄：簽章與驗證）\nexport function signWebhook(secret: Buffer, id: string, timestamp: number, body: string): string {\n  const mac = createHmac('sha256', secret).update(`${id}.${timestamp}.${body}`).digest('base64');\n  return `v1,${mac}`;\n}\n\nexport function verifyWebhook(secret: Buffer, headers: WebhookHeaders, rawBody: string, nowSeconds: number): VerifyResult {\n  const { id, timestamp, signature } = headers;\n  if (!id || !timestamp || !signature) return { ok: false, reason: 'missing webhook-id, webhook-timestamp or webhook-signature' };\n  const sentAt = Number(timestamp);\n  if (!Number.isInteger(sentAt) || Math.abs(nowSeconds - sentAt) > TOLERANCE_SECONDS) {\n    return { ok: false, reason: `timestamp ${timestamp} is outside ${TOLERANCE_SECONDS}s` };\n  }\n  const expected = Buffer.from(signWebhook(secret, id, sentAt, rawBody));\n  const isMatch = signature.split(' ').some((candidate) => {\n    const given = Buffer.from(candidate);\n    return given.length === expected.length && timingSafeEqual(given, expected);\n  });\n  return isMatch ? { ok: true } : { ok: false, reason: 'signature mismatch' };\n}";
+const M5_ROUTE_WEBHOOK = "// src/app.ts（節錄）：接收金流 Webhook\napp.post('/api/v1/webhooks/payments', async (c) => {\n  const rawBody = await c.req.text();             // 驗簽要用原始字串，不能先 JSON.parse\n  const headers = { id: c.req.header('webhook-id'), timestamp: c.req.header('webhook-timestamp'), signature: c.req.header('webhook-signature') };\n  const check = verifyWebhook(webhookSecret, headers, rawBody, Math.floor(now() / 1000));\n  if (!check.ok) return c.json(errorBody('INVALID_SIGNATURE', '簽章驗證失敗', [check.reason]), 401);\n\n  let body: unknown;\n  try { body = JSON.parse(rawBody); } catch { return c.json(errorBody('INVALID_JSON', '內容不是合法的 JSON'), 400); }\n  const parsed = PaymentEvent.safeParse(body);\n  if (!parsed.success) return c.json(errorBody('VALIDATION_FAILED', '事件格式不符', parsed.error.issues), 422);\n\n  const isNew = db.transaction(() => {\n    const inserted = db.prepare('INSERT INTO webhook_events (id, type, received_at) VALUES (?, ?, ?) ON CONFLICT(id) DO NOTHING')\n      .run(headers.id, parsed.data.type, now());\n    if (inserted.changes === 0) return false;     // 收過了：不再排工作\n    enqueue(db, 'apply-payment', { eventId: headers.id, ...parsed.data }, now());\n    return true;\n  })();\n  return c.json({ received: true, duplicate: !isNew }, 200);\n});";
+const M5_JOBS_TS = "// src/jobs.ts（節錄：取出、退避、失敗）\n/** 一個 UPDATE 同時「挑出」和「鎖住」：兩個 worker 不會拿到同一筆 */\nexport function claimNext(db: Database.Database, now: number): Job | undefined {\n  return db.prepare(`\n    UPDATE jobs SET status = 'running', attempts = attempts + 1, locked_at = @now\n    WHERE id = (SELECT id FROM jobs WHERE status = 'queued' AND run_at <= @now ORDER BY run_at, id LIMIT 1)\n    RETURNING *`).get({ now }) as Job | undefined;\n}\n\n/** 全抖動的指數退避：0 到 min(上限, 基準 × 2^(n-1)) 之間隨機 */\nexport function backoffMs(attempt: number, random: () => number = Math.random, baseMs = BASE_DELAY_MS): number {\n  return Math.round(random() * Math.min(MAX_DELAY_MS, baseMs * 2 ** (attempt - 1)));\n}\n\nexport function markFailed(db: Database.Database, job: Job, error: string, now: number, baseMs = BASE_DELAY_MS): string {\n  const isDead = job.attempts >= job.max_attempts;\n  const status = isDead ? 'dead' : 'queued';\n  const runAt = isDead ? job.run_at : now + backoffMs(job.attempts, Math.random, baseMs);\n  db.prepare('UPDATE jobs SET status = ?, run_at = ?, last_error = ?, locked_at = NULL WHERE id = ?')\n    .run(status, runAt, error, job.id);\n  return status;\n}";
+const M5_WORKER_TS = "// src/worker.ts（節錄）：POLL_MS = 500；Handler 是 (payload, job) => Promise<void>\nexport async function runWorker(db: Database.Database, handlers: Record<string, Handler>, signal: AbortSignal, baseMs?: number): Promise<void> {\n  requeueStale(db, Date.now());\n  while (!signal.aborted) {\n    const job = claimNext(db, Date.now());\n    if (!job) { await new Promise((r) => setTimeout(r, POLL_MS)); continue; }\n    const handler = handlers[job.type];\n    try {\n      if (!handler) throw new Error(`沒有 ${job.type} 的處理函式`);\n      await handler(JSON.parse(job.payload), job);\n      markDone(db, job.id);\n      console.log(`job ${job.id} ${job.type} done (attempt ${job.attempts})`);\n    } catch (error) {\n      const message = error instanceof Error ? error.message : String(error);\n      const status = markFailed(db, job, message, Date.now(), baseMs);\n      console.log(`job ${job.id} ${job.type} failed (attempt ${job.attempts}/${job.max_attempts}): ${message} -> ${status}`);\n    }\n  }\n}";
+const M5_ROUTE_JOBS = "// src/app.ts（節錄）：丟到背景、查詢狀態；limiter 見 5-3\napp.post('/api/v1/orders/:id/receipts', limiter, (c) => {\n  const orderId = Number(c.req.param('id'));\n  const jobId = enqueue(db, 'send-receipt', { orderId }, now());\n  c.header('Location', `/api/v1/jobs/${jobId}`);\n  return c.json({ jobId, status: 'queued' }, 202);\n});\n\napp.get('/api/v1/jobs/:id', limiter, (c) => {\n  const job = db.prepare('SELECT * FROM jobs WHERE id = ?').get(Number(c.req.param('id'))) as Job | undefined;\n  if (!job) return c.json(errorBody('NOT_FOUND', `找不到工作 ${c.req.param('id')}`), 404);\n  return c.json({ id: job.id, type: job.type, status: job.status, attempts: job.attempts, lastError: job.last_error });\n});";
+const M5_RATE_TS = "import type { Context, MiddlewareHandler } from 'hono';\nimport { errorBody } from './errors.ts';\n\nexport type TakeResult = { allowed: boolean; remaining: number; retryAfterSeconds: number };\n\n/** 權杖桶：容量 capacity，每秒補 refillPerSecond 個；一個請求拿一個 */\nexport class TokenBucket {\n  readonly capacity: number;\n  readonly refillPerSecond: number;\n  private tokens: number;\n  private updatedAt: number;\n\n  constructor(capacity: number, refillPerSecond: number, nowMs: number) {\n    this.capacity = capacity;\n    this.refillPerSecond = refillPerSecond;\n    this.tokens = capacity;\n    this.updatedAt = nowMs;\n  }\n\n  take(nowMs: number): TakeResult {\n    const elapsedSeconds = (nowMs - this.updatedAt) / 1000;\n    this.tokens = Math.min(this.capacity, this.tokens + elapsedSeconds * this.refillPerSecond);\n    this.updatedAt = nowMs;\n    if (this.tokens >= 1) {\n      this.tokens -= 1;\n      return { allowed: true, remaining: Math.floor(this.tokens), retryAfterSeconds: 0 };\n    }\n    const retryAfterSeconds = Math.ceil((1 - this.tokens) / this.refillPerSecond);\n    return { allowed: false, remaining: 0, retryAfterSeconds };\n  }\n}\n\nexport type RateLimitOptions = {\n  capacity: number;\n  refillPerSecond: number;\n  keyOf: (c: Context) => string;\n  now?: () => number;\n};\n\nexport function rateLimit(options: RateLimitOptions): MiddlewareHandler {\n  const buckets = new Map<string, TokenBucket>();\n  const now = options.now ?? Date.now;\n  return async (c, next) => {\n    const key = options.keyOf(c);\n    let bucket = buckets.get(key);\n    if (!bucket) {\n      bucket = new TokenBucket(options.capacity, options.refillPerSecond, now());\n      buckets.set(key, bucket);\n    }\n    const result = bucket.take(now());\n    if (!result.allowed) {\n      c.header('Retry-After', String(result.retryAfterSeconds));\n      return c.json(errorBody('RATE_LIMITED', `請求太頻繁，${result.retryAfterSeconds} 秒後再試`), 429);\n    }\n    await next();\n  };\n}";
+const M5_BURST_TS = "// 連續送 8 個請求，看哪幾個被限流\nfor (let i = 1; i <= 8; i++) {\n  const res = await fetch('http://localhost:8787/api/v1/orders/42/receipts', { method: 'POST' });\n  console.log(i, res.status, res.headers.get('retry-after') ?? '-', await res.text());\n}";
+
+defineLessons({
+  '5-1': {
+    goals: [
+      '用 HMAC 驗證 Webhook 真的來自送方、內容沒被改過，並用常數時間比較',
+      '用時間戳擋下重放攻擊，用事件編號加唯一鍵擋下重送',
+      '在 Hono 寫出「驗證 → 去重 → 排工作 → 快速回 200」的接收端',
+    ],
+    analogy: {
+      text: [
+        '收發室收到總部的指令信：信封有只有總部才有的蠟封、信上有寄出時間和編號。收發室先看蠟封，再看日期是否太舊，最後翻登記簿，登記過的編號就不再處理。',
+        '接收 [[Webhook]] 也一樣：蠟封是[[Webhook 簽章]]，登記簿是以事件編號為主鍵的表。',
+      ],
+      limit: ['蠟封看過就能仿，[[HMAC]] 不行：沒有密語算不出來，內容改一個字整個簽章都變。收發室還能打電話回總部確認，接收端只能靠簽章當場判斷。'],
+    },
+    model: {
+      svg: `<svg viewBox="0 0 560 320" role="img" aria-label="簽章的流程：金流服務用共享密語對事件編號、時間戳與內容算出 HMAC-SHA256，放進請求標頭；你的接收端收到後用同一把密語再算一次，再用常數時間比較兩個值，相同就收下，不同就回 401">
+        ${m5Marker('m5a1')}
+        ${m5Box(10, 40, 150, 70, 'm4', '金流服務', '有密語')}
+        ${m5Box(205, 40, 150, 70, 'm5', 'HMAC-SHA256', '密語算出簽章')}
+        ${m5Box(400, 40, 150, 70, 'm2', '請求標頭', '帶著簽章')}
+        ${m5Box(400, 200, 150, 70, 'm2', '你的接收端', '同一把密語')}
+        ${m5Box(205, 200, 150, 70, 'm5', '再算一次', 'HMAC-SHA256')}
+        ${m5Box(10, 200, 150, 70, 'm3', '比較', '常數時間')}
+        ${m5Line('M160 75 H203', 'm5a1')}${m5Line('M355 75 H398', 'm5a1')}
+        ${m5Line('M475 110 V198', 'm5a1')}${m5Line('M400 235 H357', 'm5a1')}${m5Line('M205 235 H162', 'm5a1')}
+        <text x="10" y="306" font-size="17">相同 → 收下；不同或時間太舊 → 401</text>
+      </svg>`,
+      caption: '密語不上網路：兩邊各自算、比對結果。',
+    },
+    define: [
+      { term: 'Webhook 簽章', en: 'webhook signature', def: '送方用共享密語對請求內容算出的驗證碼，放在標頭裡。', example: '`v1,K5oZ…`' },
+      { term: 'HMAC', en: 'Hash-based Message Authentication Code', def: '用密語加雜湊函式算出的驗證碼；沒有密語算不出來。', example: 'HMAC-SHA256。' },
+      { term: '冪等', en: 'idempotent', def: '做一次和做很多次，結果相同。', example: '同一事件收兩次，只處理一次。' },
+    ],
+    examples: {
+      blocks: [
+        '《自動化》4-2 寫過去重只記在記憶體的接收端；這課換成正式的 [[API]] 伺服器：時間戳、資料庫去重、交給佇列。',
+        { type: 'table', caption: '接收端要擋的四種請求', head: ['情況', '誰擋', '回應'], rows: [
+          ['偽造：自己送「付款成功」', 'HMAC 簽章', '401'],
+          ['竄改：金額改成 9', 'HMAC 簽章', '401'],
+          ['[[重放攻擊]]：舊請求原封不動再送', '時間戳：超過 5 分鐘就拒絕', '401'],
+          ['正常重送：送方沒收到回應', '事件編號＋唯一鍵', '200，不再處理'],
+        ] },
+        { type: 'heading', id: 'worked', text: '完整範例：驗證簽章（Standard Webhooks 格式）' },
+        '格式照 Standard Webhooks 規格：標頭 `webhook-id`、`webhook-timestamp`、`webhook-signature`，簽的是 `編號.時間戳.原始內容`。Stripe 的寫法不同，原理一樣：時間戳也簽進去，改不了。',
+        { type: 'code', lang: 'typescript', title: 'src/webhook.ts（節錄）', code: M5_WEBHOOK_TS },
+        { type: 'list', items: [
+          '**`timingSafeEqual`** 花的時間和哪裡不同無關；它要求等長，所以先比長度。用空格切開簽章標頭，是為了處理換密語時的多個簽章。',
+        ] },
+        { type: 'heading', id: 'route', text: '接到 Hono 的路由' },
+        { type: 'code', lang: 'typescript', title: 'src/app.ts（節錄）', code: M5_ROUTE_WEBHOOK },
+        '先用 `c.req.text()` 拿原始字串驗簽，驗過才 `JSON.parse` 和 [[zod]] 檢查。去重靠 `ON CONFLICT(id) DO NOTHING`：`changes === 0` 就是重送。寫事件和排工作包在同一個交易裡（見《資料庫與 SQL》3-2、3-3）。',
+        '回應前只寫兩列資料，真正的處理交給背景工作（5-2）。送方只等幾秒，GitHub 要求 10 秒內回應。',
+        { type: 'heading', id: 'run', text: '自己送一次：正常、重送、竄改、太舊' },
+        '`scripts/send-webhook.ts` 假裝是金流服務：用 `signWebhook` 簽名後送出；`tamper` 簽完再改金額，`old` 把時間戳設成 10 分鐘前。密語放在[[環境變數]]。',
+        { type: 'code', lang: 'bash', title: '產生測試用密語（兩個系統相同，複製印出的值）', code: "node -e \"console.log('whsec_' + require('node:crypto').randomBytes(32).toString('base64'))\"" },
+        { type: 'tabs', label: '選作業系統', tabs: [
+          { label: 'Windows：PowerShell', blocks: [{ type: 'code', lang: 'powershell', title: '兩個視窗都先設定；視窗 1 再啟動伺服器', code: "$env:WEBHOOK_SECRET = '貼上剛才的值'\nnode src/server.ts" }] },
+          { label: 'macOS：zsh', blocks: [{ type: 'code', lang: 'bash', title: '兩個視窗都先設定；視窗 1 再啟動伺服器', code: "export WEBHOOK_SECRET='貼上剛才的值'\nnode src/server.ts" }] },
+        ] },
+        { type: 'code', lang: 'bash', title: '視窗 2：正常、重送、竄改、太舊（兩個系統相同）', code: 'node scripts/send-webhook.ts evt_001\nnode scripts/send-webhook.ts evt_001\nnode scripts/send-webhook.ts evt_002 tamper\nnode scripts/send-webhook.ts evt_003 old' },
+        { type: 'code', lang: 'text', title: '實際輸出（Node 26.14.0）', code: '200 {"received":true,"duplicate":false}\n200 {"received":true,"duplicate":true}\n401 {"error":{"code":"INVALID_SIGNATURE","message":"簽章驗證失敗","details":["signature mismatch"]}}\n401 {"error":{"code":"INVALID_SIGNATURE","message":"簽章驗證失敗","details":["timestamp 1796381797 is outside 300s"]}}' },
+        '重送仍回 200，否則送方會一直重送；資料庫裡只有一個工作。下面把四種請求放慢來看。',
+        { type: 'widget', name: 'reqflow', props: {
+          title: '同一個 Webhook 端點，四種請求',
+          stations: ['路由：`POST /api/v1/webhooks/payments`', '讀原始 body，檢查三個標頭與時間戳', '重算 HMAC，常數時間比較', 'zod 檢查事件格式', '寫入 `webhook_events`（主鍵擋重複）', '同一個交易裡排背景工作'],
+          requests: [
+            { label: '第一次送達', req: 'POST /api/v1/webhooks/payments  webhook-id: evt_001', stopAt: null, status: '200 OK', body: '{"received":true,"duplicate":false}', notes: ['', '時間戳在 5 分鐘內。', '算出來的簽章和標頭裡的一樣。', '`payment.succeeded`，金額是整數。', '插入成功：第一次看到 evt_001。', '`apply-payment` 進佇列，交給 worker。'] },
+            { label: '同一事件重送', req: 'POST /api/v1/webhooks/payments  webhook-id: evt_001', stopAt: 4, status: '200 OK', body: '{"received":true,"duplicate":true}', notes: ['', '重送會帶新的時間戳，仍在 5 分鐘內。', '簽章正確：這真的是送方送的。', '格式正確。', '主鍵衝突，`changes` 是 0：收過了。回 200 讓送方停止重送，但不再排工作。'] },
+            { label: '金額被改過', req: 'POST /api/v1/webhooks/payments  webhook-id: evt_002（body 改過）', stopAt: 2, status: '401 Unauthorized', body: '{"error":{"code":"INVALID_SIGNATURE",…}}', notes: ['', '標頭齊全，時間也對。', '內容少了一個字，算出來的 HMAC 完全不同。'] },
+            { label: '10 分鐘前的請求', req: 'POST /api/v1/webhooks/payments  webhook-timestamp: 600 秒前', stopAt: 1, status: '401 Unauthorized', body: '{"error":{"code":"INVALID_SIGNATURE",…}}', notes: ['', '簽章其實是對的，但時間戳差了 600 秒，超過 300 秒的容許範圍：當成重放。'] },
+          ],
+        } },
+        { type: 'svg', svg: `<svg viewBox="0 0 560 300" role="img" aria-label="去重的流程：evt_001 第一次、evt_001 重送、evt_002 三個請求都進到以 webhook-id 為主鍵的去重表；第一次看到的 evt_001 與 evt_002 會排工作，evt_001 的重送只回 200">
+          ${m5Marker('m5a2')}
+          ${m5Box(10, 30, 160, 56, 'm2', 'evt_001', '第 1 次')}
+          ${m5Box(10, 120, 160, 56, 'm2', 'evt_001', '重送')}
+          ${m5Box(10, 210, 160, 56, 'm2', 'evt_002', '第 1 次')}
+          ${m5Box(215, 100, 150, 100, 'm0', '去重表', 'id 是主鍵')}
+          ${m5Box(400, 40, 150, 64, 'm3', '排工作', 'evt_001、evt_002')}
+          ${m5Box(400, 196, 150, 64, 'm5', '只回 200', 'evt_001 重送')}
+          ${m5Line('M170 58 L213 122', 'm5a2')}${m5Line('M170 148 H213', 'm5a2')}${m5Line('M170 238 L213 178', 'm5a2')}
+          ${m5Line('M365 130 L398 82', 'm5a2')}${m5Line('M365 170 L398 216', 'm5a2')}
+        </svg>`, caption: '送方保證「至少送達一次」，接收端用唯一鍵把它變成「效果上只處理一次」。' },
+        { type: 'heading', id: 'deep', text: '深入：常數時間比較、時鐘與順序' },
+        '`===` 遇到第一個不同的字元就停。攻擊者大量猜測並量回應時間，就能逐字猜出簽章；`timingSafeEqual` 一律比完全部，時間看不出差別。',
+        'Stripe 預設容許 5 分鐘時間差；失敗會重送最多 3 天，每次都換新時間戳和簽章，所以要靠事件編號去重。GitHub 不會自動重送。送達順序不保證，處理時用物件編號回頭查最新狀態。',
+      ],
+    },
+    mistakes: [
+      { wrong: '框架先把 body 解析成物件，驗簽時再 `JSON.stringify` 回來算 HMAC。', why: '重新序列化後，空白、欄位順序都可能和原本不同，簽章永遠對不上。', right: '用 `c.req.text()` 拿原始字串，先驗簽，驗過才 `JSON.parse`。' },
+      { wrong: '用 `expected === header` 比較簽章。', why: '比較在第一個不同的字元就停下，回應時間洩漏「猜對了幾個字元」。', right: '轉成 Buffer，先比長度，再用 `crypto.timingSafeEqual`。' },
+      { wrong: '先 `SELECT` 看事件是否存在，不存在再 `INSERT`。', why: '兩個重送同時到達，兩邊都查到「不存在」，形成[[競爭條件]]。', right: '編號設成主鍵，用 `ON CONFLICT DO NOTHING`，看 `changes`。' },
+    ],
+    practice: [
+      { level: '深入思考', type: 'reveal', q: ['你的時間戳容許 5 分鐘，有同事說：「那去重表只要保留 5 分鐘就好，更舊的請求反正會被時間戳擋掉。」以 Stripe 為送方，這個推理哪裡錯？去重表該保留多久？'], answer: ['時間戳擋的是「同一個請求被原封不動重放」。Stripe 每次重送都會產生新的時間戳和新的簽章，所以三天後的重送是一個時間戳新鮮、簽章正確的請求，會順利通過驗證。', '能擋住它的只有事件編號。去重紀錄至少要保留到送方不再重送為止：Stripe 正式環境最多 3 天，再加上手動重送的時間（Dashboard 可在 15 天內重送），實務上保留 30 天以上，或乾脆永久保留，一列只有幾十位元組。', '常見的錯誤想法是把「重放」和「重送」當成同一件事：前者是攻擊者複製舊請求，後者是送方的正常行為，兩者要用不同的機制擋。'] },
+    ],
+    keypoints: [
+      '驗簽用原始 body、HMAC-SHA256 和常數時間比較；時間戳也要簽進去並檢查。',
+      '重送是常態：用事件編號當主鍵去重，重送也回 200。',
+      '接收端只做驗證、去重、排工作，在幾秒內回應；處理留給背景。',
+    ],
+    sources: ['m5-std-webhooks', 'm5-stripe-webhooks', 'm5-gh-validate', 'm5-gh-best', 'm5-gh-failed', 'm5-node-crypto', 'm5-sqlite-upsert'],
+  },
+
+  '5-2': {
+    goals: [
+      '判斷哪些事要丟到背景，用 202 Accepted 加查詢狀態的端點回應',
+      '用一張 SQLite 表做出會退避重試、會放棄的佇列',
+      '處理 worker 當掉與重複執行：處理函式也要冪等',
+    ],
+    analogy: {
+      text: [
+        '餐廳櫃台收單、給你號碼牌，廚房照單依序做；做壞了重做，食材沒了就退單給經理。號碼牌是 202 加工作編號，單夾是[[佇列]]，退單是[[死信]]。',
+      ],
+      limit: ['師傅不會做到一半消失，worker 會：單子卡在「做到一半」，要有人巡檢放回去，同一張單就可能做兩次。'],
+    },
+    model: {
+      svg: `<svg viewBox="0 0 560 290" role="img" aria-label="背景工作的路線：請求進到 API，API 在 jobs 表寫一筆工作後立刻回 202；worker 從 jobs 表取出工作，去呼叫寄信或 ERP 等外部服務">
+        ${m5Marker('m5b1')}
+        ${m5Box(10, 30, 120, 64, 'm2', '請求', '')}
+        ${m5Box(150, 30, 120, 64, 'm4', 'API', '')}
+        ${m5Box(410, 30, 140, 64, 'm3', '回 202', '附工作編號')}
+        ${m5Box(150, 190, 120, 64, 'm2', '佇列', 'jobs 表')}
+        ${m5Box(300, 190, 120, 64, 'm6', 'worker', '')}
+        ${m5Box(440, 190, 110, 64, 'm5', '外部服務', '寄信、ERP')}
+        ${m5Line('M130 62 H148', 'm5b1')}${m5Line('M270 62 H408', 'm5b1')}
+        ${m5Line('M210 94 V188', 'm5b1')}${m5Line('M270 222 H298', 'm5b1')}${m5Line('M420 222 H438', 'm5b1')}
+        <text x="340" y="50" text-anchor="middle" font-size="16">立刻回應</text>
+        <text x="222" y="146" font-size="16">寫一筆</text>
+      </svg>`,
+      caption: '請求的路線只到「寫一筆」為止；慢的那一段由 worker 在另一條路上做。',
+    },
+    define: [
+      { term: '背景工作', en: 'background job', def: '先記下來、由另一個程式稍後執行的工作。', example: '下單後寄收據信。' },
+      { term: '佇列', en: 'queue', def: '排隊等待處理的工作清單；放進去和取出來的是不同程式。', example: '`jobs` 表裡排隊中的列。' },
+      { term: '重試', en: 'retry', def: '失敗後等一段時間再做一次，要有上限。', example: '503 後等 0.6 秒再試。' },
+    ],
+    examples: {
+      blocks: [
+        { type: 'table', caption: '該不該丟到背景', head: ['工作', '丟背景？', '為什麼'], rows: [
+          ['寄收據信、簡訊', '要', '依賴外部服務，可能慢或失敗；使用者不需要等它'],
+          ['查詢一筆訂單', '不要', '幾毫秒就好，使用者要馬上看到結果'],
+          ['扣庫存、建立訂單', '通常不要', '結果決定要回 201 還是 409，必須在請求裡完成'],
+        ] },
+        { type: 'heading', id: 'api', text: 'API 這一端：202 Accepted 加狀態查詢' },
+        { type: 'code', lang: 'typescript', title: 'src/app.ts（節錄）', code: M5_ROUTE_JOBS },
+        { type: 'code', lang: 'text', title: '實際輸出：curl -i 送出，再查狀態', code: 'HTTP/1.1 202 Accepted\nlocation: /api/v1/jobs/1\n{"jobId":1,"status":"queued"}\n\n$ curl -s http://localhost:8787/api/v1/jobs/1\n{"id":1,"type":"send-receipt","status":"queued","attempts":0,"lastError":null}' },
+        '202 是「收到了，還沒做完」；`Location` 告訴呼叫端去哪裡查進度。',
+        { type: 'heading', id: 'worked', text: '完整範例：用一張表做佇列' },
+        '[[背景工作]]先用 SQLite 做最小版本。套件用 `better-sqlite3`：Node 26 的 `node:sqlite` 還是 Release candidate。',
+        '`jobs` 表的欄位：`status`（queued／running／done／dead）、`attempts` 與 `max_attempts`、下次執行時間 `run_at`、`locked_at`、`last_error`，並在 `(status, run_at)` 建索引。',
+        { type: 'code', lang: 'typescript', title: 'src/jobs.ts（節錄）', code: M5_JOBS_TS },
+        { type: 'list', items: [
+          '**`claimNext`** 用一個 `UPDATE … RETURNING` 同時挑出、鎖住、回傳一筆，兩個 worker 不會拿到同一筆（SQLite 3.35 起）。',
+          '`backoffMs` 是全抖動的指數退避（見《自動化》7-2）；`markFailed` 還有次數就往後排，用完標成 `dead`。',
+          '完整檔案另有 `requeueStale`：把停在 `running` 太久的放回佇列。',
+        ] },
+        { type: 'code', lang: 'typescript', title: 'src/worker.ts（節錄）', code: M5_WORKER_TS },
+        { type: 'heading', id: 'demo', text: '跑一次：成功、暫時失敗、永遠失敗' },
+        '`scripts/demo-queue.ts` 放三筆工作：一次成功、前兩次 503、永遠 400（上限 3 次）；退避基準縮成 200 毫秒。',
+        { type: 'code', lang: 'text', title: '實際輸出：node scripts/demo-queue.ts（Node 26.14.0）', code: "job 1 send-receipt done (attempt 1)\njob 2 sync-erp failed (attempt 1/5): ERP 回 503 -> queued\njob 3 charge-legacy failed (attempt 1/3): 舊系統回 400：卡號欄位缺少 -> queued\njob 3 charge-legacy failed (attempt 2/3): 舊系統回 400：卡號欄位缺少 -> queued\njob 2 sync-erp failed (attempt 2/5): ERP 回 503 -> queued\njob 3 charge-legacy failed (attempt 3/3): 舊系統回 400：卡號欄位缺少 -> dead\njob 2 sync-erp done (attempt 3)" },
+        '下面把這次執行放慢（時間換算成基準 1 秒）。注意 #2 等待時 worker 先做 #3，以及 #3 的 400 白白重試了 3 次。',
+        { type: 'widget', name: 'm5frames', props: { title: '佇列裡三筆工作的一生', chip: '--m6', frames: M5_QUEUE_FRAMES } },
+        { type: 'svg', svg: `<svg viewBox="0 0 560 260" role="img" aria-label="工作的狀態圖：排隊中被取出變成執行中；成功就完成；失敗且還有次數就退避後回到排隊；失敗且次數用完就變成死信">
+          ${m5Marker('m5b2')}
+          ${m5Box(10, 90, 130, 70, 'm2', 'queued', '排隊')}
+          ${m5Box(215, 90, 130, 70, 'm0', 'running', '執行中')}
+          ${m5Box(420, 20, 130, 64, 'm3', 'done', '成功')}
+          ${m5Box(420, 170, 130, 64, 'm7', 'dead', '次數用完')}
+          ${m5Line('M140 125 H213', 'm5b2')}${m5Line('M345 110 L418 58', 'm5b2')}${m5Line('M345 140 L418 196', 'm5b2')}
+          ${m5Line('M280 160 V222 H75 V162', 'm5b2')}
+          <text x="178" y="250" text-anchor="middle" font-size="16">失敗、還有次數：退避後放回</text>
+        </svg>`, caption: '每一筆工作最後一定停在 done 或 dead；停在 running 太久的，由 `requeueStale` 放回 queued。' },
+        { type: 'heading', id: 'deep', text: '深入：至少一次，以及什麼時候換工具' },
+        'worker 寄完信、還沒 `markDone` 就當掉，`requeueStale` 會讓它再寄一次。佇列只保證「至少執行一次」，所以處理函式要[[冪等]]：寄前查是否寄過，對外呼叫帶冪等鍵（例如 `receipt-order-42`）。',
+        '5-1 把寫事件和排工作放在同一個交易，叫 outbox 模式；佇列放在 Redis 這類另一個系統時，就沒有這個保證。',
+        { type: 'table', head: ['做法', '適合'], rows: [
+          ['SQLite 表（本課）', '單一伺服器、量不大'],
+          ['pg-boss（PostgreSQL）', '已用 PostgreSQL、多台 worker'],
+          ['BullMQ（Redis）', '大量工作、排程、優先順序'],
+        ], caption: 'npm 上的版本（2026-12-04）：bullmq 6.7.12、pg-boss 12.41.0、better-sqlite3 13.2.0。' },
+      ],
+    },
+    mistakes: [
+      { wrong: '在請求處理函式裡直接寄信，寄完才回應。', why: '郵件服務慢，使用者就跟著等；它掛掉時下單也失敗，沒人會重寄。', right: '請求裡只寫一筆工作、回 202；寄信交給 worker，失敗會重試。' },
+      { wrong: '所有錯誤都一樣重試，包括 400、401。', why: '請求本身有錯，重試幾次都一樣，只是延後發現問題（範例的 #3）。', right: '分成暫時性（逾時、429、5xx）和永久性錯誤；永久性的直接標成 dead 並通知人。' },
+      { wrong: '假設每筆工作只會執行一次。', why: 'worker 當掉、部署重啟、逾時後被放回佇列，都會讓同一筆工作再跑一次，信就寄了兩封。', right: '處理函式要冪等：做之前查是否做過，對外呼叫帶冪等鍵。' },
+    ],
+    practice: [
+      { level: '深入思考', type: 'reveal', q: ['你部署新版時直接重啟程式，worker 正在處理「扣點數並寄通知」的工作（先扣點數、再寄信）。重啟後會發生什麼？請改寫這個工作，讓它被執行兩次也不會出錯。'], answer: ['重啟時這筆工作停在 `running`。5 分鐘後 `requeueStale` 把它放回佇列，新的 worker 從頭再做一次：點數被扣兩次，信可能寄兩封。', '改法一：把它拆成兩個工作。第一個只扣點數，用「工作編號」當唯一鍵寫一筆扣點紀錄（`INSERT … ON CONFLICT DO NOTHING`），插入成功才真的扣；成功後才排第二個寄信工作。', '改法二：寄信工作在寄之前查「這筆扣點的通知寄過沒」，對郵件服務帶冪等鍵。另外部署時可以先讓 worker 收到結束訊號後做完手上這筆再退出（範例的 `AbortSignal` 就是為了這件事），減少卡住的工作，但不能取代冪等。'] },
+    ],
+    keypoints: [
+      '慢的、依賴外部服務的事丟到背景：請求裡寫一筆工作、回 202 和查詢網址。',
+      '佇列的核心是原子地「取出並鎖住」；失敗依指數退避加抖動重試，用完變死信。',
+      '佇列只保證至少執行一次，處理函式一定要冪等。',
+    ],
+    sources: ['m5-sqlite-returning', 'm5-better-sqlite3', 'm5-node-sqlite', 'm5-aws-jitter', 'm5-bullmq', 'm5-pgboss'],
+  },
+
+  '5-3': {
+    goals: [
+      '說出權杖桶的容量與補充速率各自控制什麼',
+      '寫一個 Hono middleware，超過就回 429 與 Retry-After',
+      '選對限流的依據（使用者或 IP），知道多台伺服器時記憶體版本不夠',
+    ],
+    analogy: {
+      text: [
+        '遊樂設施入口有一個碗，工作人員每秒放一枚代幣進去，碗最多裝 5 枚。每個人進場要拿一枚；碗空了就得等下一枚。剛開門時碗是滿的，前 5 個人可以一口氣進去，之後大約每秒進一個人。這就是[[權杖桶]]。',
+      ],
+      limit: ['真的碗是所有人共用一個；API 的[[速率限制]]通常是每個使用者各有一個碗。另外程式不會真的每秒放一枚：它只記「剩幾枚」和「上次更新的時間」，下一個請求來時才一次算出這段時間該補多少，所以權杖可以是 3.4 枚這種小數。'],
+    },
+    model: {
+      svg: `<svg viewBox="0 0 560 300" role="img" aria-label="權杖桶：上方每秒補充 r 個權杖到容量 b 的桶子；請求進來時檢查桶裡有沒有權杖，有就拿走一個並通過，沒有就回 429 並附上 Retry-After">
+        ${m5Marker('m5c1')}
+        ${m5Box(20, 20, 160, 60, 'm0', '補充', '每秒 r 個')}
+        ${m5Line('M100 80 V108', 'm5c1')}
+        <path d="M20 112 H200 L188 270 H32 Z" class="fill-surface stroke-ink" stroke-width="4"/>
+        <text x="110" y="140" text-anchor="middle" font-size="17">容量 b 個</text>
+        ${[0, 1, 2].map((i) => `<circle cx="${70 + i * 40}" cy="236" r="16" style="fill:var(--m0)" class="stroke-ink" stroke-width="3"/>`).join('')}
+        ${m5Box(255, 30, 100, 56, 'm2', '請求', '')}
+        ${m5Box(230, 150, 150, 70, 'm5', '桶裡有權杖？', '')}
+        ${m5Box(420, 80, 130, 64, 'm3', '通過', '拿走 1 個')}
+        ${m5Box(420, 220, 130, 64, 'm7', '429', 'Retry-After')}
+        ${m5Line('M305 86 V148', 'm5c1')}${m5Line('M200 185 H228', 'm5c1')}
+        ${m5Line('M380 170 L418 120', 'm5c1')}${m5Line('M380 200 L418 244', 'm5c1')}
+        <text x="386" y="140" font-size="16">有</text>
+        <text x="386" y="246" font-size="16">沒有</text>
+      </svg>`,
+      caption: '容量 b 決定能一口氣連發多少；補充速率 r 決定長期的平均速度。',
+    },
+    define: [
+      { term: '速率限制', en: 'rate limiting', def: '限制一段時間內能送多少請求，超過回 429。', example: '每個 IP 每秒 1 個，最多連發 5 個。' },
+      { term: '權杖桶', en: 'token bucket', def: '容量 N、每秒補 r 個權杖；請求拿一個，空了就拒絕。', example: '容量 5、每秒補 1。' },
+    ],
+    examples: {
+      blocks: [
+        '先玩模擬器。按「一次連發 6 個」：前 5 個通過、第 6 個被擋。再按「播放」，把自動流量調到每秒 2 個、補充速率維持 1：一開始靠桶裡的存量全部通過，存量用完後大約一半被擋。把容量拉大，只會延後開始擋的時間；長期能通過的量由補充速率決定。',
+        { type: 'widget', name: 'm5bucket', props: { capacity: 5, refill: 1, traffic: 2 } },
+        { type: 'heading', id: 'worked', text: '完整範例：權杖桶 middleware' },
+        { type: 'code', lang: 'typescript', title: 'src/rate-limit.ts', code: M5_RATE_TS },
+        { type: 'list', items: [
+          '**不用計時器補權杖**：`take` 被呼叫時，用「現在減上次更新時間」乘上速率，一次補齊，再用 `Math.min` 截在容量。一萬個使用者不需要一萬個計時器。',
+          '`Retry-After` 是「還差多少個權杖 ÷ 每秒補幾個」再無條件進位，單位是秒（RFC 6585 定義 429 時就建議附上它）。',
+          '`now` 可以從外面傳進來：正式環境用 `Date.now`，測試時傳假時鐘，不用真的等一秒（6-1）。',
+        ] },
+        '在 5-2 的兩個路由前面掛上同一個 limiter：容量 5、每秒補 1，依連線的 IP 分桶。`getConnInfo` 是 `@hono/node-server` 提供的輔助函式，從連線取得對方位址。',
+        { type: 'code', lang: 'typescript', title: 'src/server.ts 與 src/app.ts（節錄）', code: "// src/server.ts：依對方 IP 分桶\nclientKey: (c) => getConnInfo(c).remote.address ?? 'unknown',\n\n// src/app.ts：同一個 limiter 掛在需要保護的路由\nconst limiter = rateLimit({ capacity: 5, refillPerSecond: 1, keyOf: clientKey, now });\napp.post('/api/v1/orders/:id/receipts', limiter, (c) => { /* … */ });" },
+        { type: 'code', lang: 'typescript', title: 'scripts/burst.ts', code: M5_BURST_TS },
+        { type: 'code', lang: 'text', title: '實際輸出：node scripts/burst.ts（欄位：第幾個、狀態碼、Retry-After、body）', code: '1 202 - {"jobId":2,"status":"queued"}\n2 202 - {"jobId":3,"status":"queued"}\n3 202 - {"jobId":4,"status":"queued"}\n4 202 - {"jobId":5,"status":"queued"}\n5 202 - {"jobId":6,"status":"queued"}\n6 429 1 {"error":{"code":"RATE_LIMITED","message":"請求太頻繁，1 秒後再試","details":[]}}\n7 429 1 {"error":{"code":"RATE_LIMITED","message":"請求太頻繁，1 秒後再試","details":[]}}\n8 429 1 {"error":{"code":"RATE_LIMITED","message":"請求太頻繁，1 秒後再試","details":[]}}' },
+        '馬上再查 `GET /api/v1/jobs/1` 也拿到 429：兩個路由共用同一個 limiter，桶子是同一個。想讓查詢和寫入各算各的，就建兩個 limiter。',
+        { type: 'table', caption: '用什麼分桶', head: ['依據', '適合', '問題'], rows: [
+          ['IP 位址', '還沒登入的端點：登入、註冊、忘記密碼', '公司、學校、行動網路常常很多人共用一個 IP；放在反向代理後面時，看到的全是代理的 IP'],
+          ['使用者編號', '登入後的 API', '要先通過認證才知道是誰，所以掛在認證 middleware 之後'],
+          ['API 金鑰', '給其他程式呼叫的 API', '同一個金鑰可能被很多台機器共用；方案不同可以給不同容量'],
+          ['使用者＋路徑', '某些端點特別貴（匯出、搜尋）', '要維護的桶變多'],
+        ] },
+        { type: 'svg', svg: `<svg viewBox="0 0 560 300" role="img" aria-label="固定視窗與權杖桶的比較：固定視窗每分鐘 5 次時，在 0 分 59 秒送 5 個、1 分 00 秒再送 5 個，2 秒內放行 10 個；權杖桶容量 5、每 12 秒補 1 個，同樣的請求只放行前 5 個">
+          <text x="10" y="28" font-size="18" font-weight="900">固定視窗：每分鐘 5 次</text>
+          <path d="M40 110 H520" class="stroke-ink" stroke-width="3" data-free-ends="時間軸"/>
+          <path d="M280 96 V124" class="stroke-ink" stroke-width="3" data-free-ends="刻度"/>
+          <text x="40" y="140" text-anchor="middle" font-size="16">0:00</text>
+          <text x="280" y="140" text-anchor="middle" font-size="16">1:00</text>
+          <text x="520" y="140" text-anchor="middle" font-size="16">2:00</text>
+          ${[0, 1, 2, 3, 4].map((i) => `<rect x="${244 + i * 6}" y="66" width="4" height="40" style="fill:var(--m3)"/><rect x="${286 + i * 6}" y="66" width="4" height="40" style="fill:var(--m3)"/>`).join('')}
+          <text x="350" y="76" font-size="16">2 秒內放行 10 個</text>
+          <text x="10" y="186" font-size="18" font-weight="900">權杖桶：容量 5，每 12 秒補 1 個</text>
+          <path d="M40 260 H520" class="stroke-ink" stroke-width="3" data-free-ends="時間軸"/>
+          ${[0, 1, 2, 3, 4].map((i) => `<rect x="${244 + i * 6}" y="216" width="4" height="40" style="fill:var(--m3)"/><rect x="${286 + i * 6}" y="216" width="4" height="40" style="fill:var(--m7)"/>`).join('')}
+          <text x="350" y="226" font-size="16">放行 5 個，後 5 個回 429</text>
+          <text x="40" y="290" font-size="16">綠色：通過　紅色：被擋</text>
+        </svg>`, caption: '固定視窗在邊界前後各放滿一次，瞬間流量可以到限制的兩倍；權杖桶的連發量永遠不超過容量。' },
+        { type: 'heading', id: 'deep', text: '深入：多台伺服器、記憶體與標頭' },
+        '範例的桶子存在程式的 `Map` 裡。開 3 台伺服器、由負載平衡器輪流分配時，每台各有一套桶子，實際上限變成 3 倍；重啟時全部歸零。多台的情況要把計數放到共用的地方（常見是 Redis，用一段腳本在伺服器端原子地「補充並扣除」）。`Map` 也會隨著不同 IP 一直變大，正式版要定期清掉已經補滿、很久沒用的桶。',
+        '放在反向代理或 CDN 後面時，要用代理加的 `X-Forwarded-For` 取得真正的用戶端 IP；但這個標頭用戶端也能自己偽造，只能信任「你自己的代理」寫進去的那一段。設定錯了，攻擊者每個請求換一個假 IP，就繞過限流了。',
+        'Hono 4.13.23 的內建 middleware 沒有限流（有 `body-limit`，那是限制 body 大小），社群套件 `hono-rate-limiter` 可以參考，但本課沒有實測它。回應標頭方面，IETF 的 `RateLimit`、`RateLimit-Policy` 標頭草案在 2026-11-20 出到第 12 版，仍不是 RFC；目前能確定的標準是 429 加 `Retry-After`。',
+      ],
+    },
+    mistakes: [
+      { wrong: '登入後的 API 也只依 IP 限流。', why: '同一間公司的人共用一個對外 IP，一個人狂刷，全公司一起被擋；放在代理後面時，所有人都是同一個 IP。', right: '登入後依使用者編號或 API 金鑰分桶；IP 只用在還不知道是誰的端點。' },
+      { wrong: '回 429 但不附 `Retry-After`，或乾脆回 500。', why: '呼叫端不知道要等多久，只好立刻重試，讓流量更大；500 還會讓對方以為你的伺服器壞了。', right: '回 429、附 `Retry-After` 秒數，body 用統一的錯誤格式。' },
+      { wrong: '部署成多台伺服器後，仍然用記憶體裡的 `Map` 計數。', why: '每台各算各的，上限變成台數倍；重啟就歸零。', right: '多台時把計數放到共用儲存（例如 Redis），用原子操作更新。' },
+    ],
+    practice: [
+      { level: '深入思考', type: 'reveal', q: ['手機 App 啟動時會一口氣送 12 個請求同步資料，之後平均每 3 秒送 1 個。你希望正常使用不會被擋，但腳本每秒狂送 10 個時會被擋下大部分。權杖桶的容量和補充速率怎麼設？說出推理。'], answer: ['容量要涵蓋啟動時的連發：至少 12，再留一點餘裕，例如 15。容量只影響「一口氣能送多少」，不影響長期速度。', '補充速率要高於正常的長期平均（每 3 秒 1 個，約 0.33 個／秒），也要容許偶爾快一點的操作，例如設每秒 1 個。這樣正常使用時桶子幾乎總是滿的。', '檢查惡意情境：每秒送 10 個，前 15 個靠存量通過，之後每秒只補 1 個，約 90% 被擋。常見的錯誤是把補充速率設成每秒 12 個來「容納啟動連發」，那腳本每秒送 10 個就永遠不會被擋。連發交給容量，平均交給速率。'] },
+    ],
+    keypoints: [
+      '權杖桶兩個參數：容量決定能連發多少，補充速率決定長期平均。',
+      '超過就回 429 加 `Retry-After`；用時間差一次補權杖，不用計時器。',
+      '依使用者或金鑰分桶比依 IP 準確；多台伺服器要用共用儲存計數。',
+    ],
+    sources: ['m5-rfc6585', 'm5-ratelimit-draft', 'm5-hono-mw', 'm5-hono-conninfo'],
+  },
+});
+</script>

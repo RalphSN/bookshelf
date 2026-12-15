@@ -1,0 +1,473 @@
+<script>
+/* ==========================================================================
+   模組 4：認證與授權
+   ========================================================================== */
+defineTerms({
+  '認證': { en: 'authentication', def: '確認「你是誰」：檢查帳號密碼、session 或 token，判斷這個請求來自哪個使用者。失敗時回 401。', example: '登入時比對密碼；之後每個請求用 cookie 查出是阿明。', lesson: '4-1' },
+  '授權': { en: 'authorization', def: '確認「你能不能做這件事」：已經知道是誰之後，再判斷這個人能不能用這個功能、能不能動這筆資料。失敗時回 403（或 404）。', example: '阿明可以看自己的訂單，不能看小華的。', lesson: '4-3' },
+  '密碼雜湊': { en: 'password hashing', def: '把密碼算成一串無法反推回去的值再存起來；登入時把輸入的密碼用同樣的方法再算一次比對。專用演算法（Argon2id、scrypt、bcrypt）故意算得慢、吃記憶體，讓攻擊者猜不動。', example: '`$argon2id$v=19$m=19456,t=2,p=1$…`', lesson: '4-1' },
+  '鹽': { en: 'salt', def: '每個密碼各自配一段隨機值，和密碼一起算雜湊，並存在雜湊結果旁邊。同一個密碼在不同帳號會得到不同結果，事先算好的對照表就沒用了。', example: 'PHC 字串裡 `$AT2alJfmvk0HLB7+yYTuxw$` 那一段。', lesson: '4-1' },
+  'session': { en: 'session，工作階段', def: '登入成功後，伺服器記下一筆「這個隨機編號屬於誰、什麼時候到期」，把編號交給瀏覽器。之後的請求帶著編號回來，伺服器查表就知道是誰。', example: 'sessions 表的一列：`token_hash → user_id 1，8 小時後到期`。', lesson: '4-1' },
+  'cookie': { en: 'HTTP cookie', def: '伺服器用 `Set-Cookie` 回應標頭交給瀏覽器的小段資料；之後瀏覽器向同一個網站發請求時，會自動放進 `Cookie` 請求標頭帶回來。', example: '`Set-Cookie: __Host-sid=5w8a…; HttpOnly; Secure; SameSite=Lax`', lesson: '4-1' },
+  'XSS': { en: 'Cross-Site Scripting，跨站腳本', def: '攻擊者想辦法讓自己的 JavaScript 在你的網頁上執行。它能讀到頁面上 JavaScript 讀得到的所有東西，也能以使用者的身分發請求。', example: '留言欄沒有跳脫，有人留下一段會執行的 script 標籤。', lesson: '4-2' },
+  'JWT': { en: 'JSON Web Token', def: '把一段 JSON（誰、角色、到期時間）編碼後加上簽章的字串，格式是 `header.payload.signature`。伺服器用密鑰驗簽章，不必查資料庫就能相信內容沒被改過；內容沒有加密，誰都看得到。', example: '`eyJhbGciOiJIUzI1NiIs….eyJzdWIiOiIxIi….IIv1S86d…`', lesson: '4-2' },
+  'CSRF': { en: 'Cross-Site Request Forgery，跨站請求偽造', def: '別的網站讓你的瀏覽器對你已登入的網站送出請求；瀏覽器會自動帶上 cookie，伺服器以為是你本人操作。只要靠 cookie 認證就要防。', example: '惡意網頁藏一個自動送出的表單，對 `/api/v1/orders` 下單。', lesson: '4-2' },
+  'IDOR': { en: 'Insecure Direct Object Reference，不安全的直接物件參照', def: '伺服器拿請求裡的 id 直接去查資料，沒有確認這筆資料是不是這個使用者的。改一個數字就能看到或改到別人的資料；OWASP 稱為物件層級授權失效（BOLA）。', example: '把 `/orders/42` 改成 `/orders/43`，看到小華的訂單。', lesson: '4-3' },
+});
+
+defineSources({
+  'm4-owasp-password': { title: 'OWASP Cheat Sheet：Password Storage（Argon2id 最低 19 MiB、2 輪、平行度 1；bcrypt 72 位元組上限）', url: 'https://cheatsheetseries.owasp.org/cheatsheets/Password_Storage_Cheat_Sheet.html' },
+  'm4-owasp-auth': { title: 'OWASP Cheat Sheet：Authentication（密碼長度、統一錯誤訊息、回應時間）', url: 'https://cheatsheetseries.owasp.org/cheatsheets/Authentication_Cheat_Sheet.html' },
+  'm4-owasp-session': { title: 'OWASP Cheat Sheet：Session Management（64 位元熵、cookie 屬性、登入後換 ID、不放 localStorage）', url: 'https://cheatsheetseries.owasp.org/cheatsheets/Session_Management_Cheat_Sheet.html' },
+  'm4-noders-argon2': { title: '@node-rs/argon2（npm，預設 m=19456、t=2、p=1，16 位元組鹽）', url: 'https://www.npmjs.com/package/@node-rs/argon2' },
+  'm4-node-crypto': { title: 'Node.js 文件：crypto.argon2()（v24.7.0 加入，memory 以 1 KiB 為單位）', url: 'https://nodejs.org/api/crypto.html#cryptoargon2algorithm-parameters-callback' },
+  'm4-node-threadpool': { title: 'Node.js 文件：UV_THREADPOOL_SIZE（背景執行緒池，預設 4）', url: 'https://nodejs.org/api/cli.html#uv_threadpool_sizesize' },
+  'm4-hono-cookie': { title: 'Hono 文件：Cookie Helper（getCookie、setCookie、deleteCookie）', url: 'https://hono.dev/docs/helpers/cookie' },
+  'm4-mdn-setcookie': { title: 'MDN：Set-Cookie（HttpOnly、Secure、SameSite、__Host- 前綴）', url: 'https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Headers/Set-Cookie' },
+  'm4-rfc7519': { title: 'RFC 7519：JSON Web Token (JWT)', url: 'https://www.rfc-editor.org/rfc/rfc7519' },
+  'm4-rfc8725': { title: 'RFC 8725：JSON Web Token Best Current Practices（3.1 固定演算法、2.1 alg none）', url: 'https://www.rfc-editor.org/rfc/rfc8725' },
+  'm4-owasp-jwt': { title: 'OWASP Cheat Sheet：JSON Web Token（撤銷清單、短效期、不接受 alg none）', url: 'https://cheatsheetseries.owasp.org/cheatsheets/JSON_Web_Token_Cheat_Sheet.html' },
+  'm4-hono-jwt': { title: 'Hono 文件：JWT Auth Middleware（alg 必填、c.get(\'jwtPayload\')）', url: 'https://hono.dev/docs/middleware/builtin/jwt' },
+  'm4-owasp-csrf': { title: 'OWASP Cheat Sheet：CSRF Prevention（Fetch Metadata、SameSite 是縱深防禦、XSS 會讓 CSRF 防護失效）', url: 'https://cheatsheetseries.owasp.org/cheatsheets/Cross-Site_Request_Forgery_Prevention_Cheat_Sheet.html' },
+  'm4-hono-csrf': { title: 'Hono 文件：CSRF Protection（只檢查表單類型的 Content-Type，檢查 Origin 與 Sec-Fetch-Site）', url: 'https://hono.dev/docs/middleware/builtin/csrf' },
+  'm4-rfc9110': { title: 'RFC 9110：HTTP Semantics（15.5.2 401 必須帶 WWW-Authenticate；15.5.4 403 可改回 404 隱藏存在）', url: 'https://www.rfc-editor.org/rfc/rfc9110#section-15.5.2' },
+  'm4-owasp-bola': { title: 'OWASP API Security Top 10 2023：API1 Broken Object Level Authorization', url: 'https://api-security.owasp.org/editions/2023/en/0xa1-broken-object-level-authorization' },
+  'm4-hono-factory': { title: 'Hono 文件：Factory Helper（createMiddleware）', url: 'https://hono.dev/docs/helpers/factory' },
+});
+
+/* 圖用的小工具：方框、箭頭（viewBox 寬 700） */
+function m4Box(x, y, w, h, color, title, sub) {
+  const look = color ? `style="fill:var(--${color})" class="stroke-ink"` : 'class="fill-surface stroke-ink"';
+  const ink = color ? ' class="on-color"' : '';
+  const ty = sub ? y + h / 2 - 4 : y + h / 2 + 8;
+  return `<rect x="${x}" y="${y}" width="${w}" height="${h}" ${look} stroke-width="3"/>`
+    + `<text x="${x + w / 2}" y="${ty}" text-anchor="middle" font-size="22" font-weight="900"${ink}>${title}</text>`
+    + (sub ? `<text x="${x + w / 2}" y="${y + h / 2 + 22}" text-anchor="middle" font-size="19"${ink}>${sub}</text>` : '');
+}
+function m4Marker(id) {
+  return `<defs><marker id="${id}" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" class="fill-ink"/></marker></defs>`;
+}
+function m4Line(d, id) { return `<path d="${d}" class="stroke-ink" stroke-width="3" fill="none" marker-end="url(#${id})"/>`; }
+
+/* 執行過的程式碼（Node 22 型別剝除＋tsc --strict 檢查過；Node 26 直接 node 檔名.ts） */
+const M4_SESSION_TS = "import { Hono } from 'hono';\nimport type { Context } from 'hono';\nimport { serve } from '@hono/node-server';\nimport { getCookie, setCookie, deleteCookie } from 'hono/cookie';\nimport { DatabaseSync } from 'node:sqlite';\nimport { randomBytes, createHash } from 'node:crypto';\nimport { hash, verify } from '@node-rs/argon2';\nimport { z } from 'zod';\n\nconst ARGON2 = { memoryCost: 19456, timeCost: 2, parallelism: 1 }; // OWASP 最低設定\nconst COOKIE = '__Host-sid';\nconst TTL_SECONDS = 8 * 60 * 60;\n\nconst db = new DatabaseSync('app.db');\ndb.exec(`CREATE TABLE IF NOT EXISTS users (id INTEGER PRIMARY KEY, email TEXT UNIQUE, password_hash TEXT);\n  CREATE TABLE IF NOT EXISTS sessions (token_hash TEXT PRIMARY KEY, user_id INTEGER, expires_at INTEGER);`);\n\nconst signupBody = z.object({ email: z.email(), password: z.string().min(15).max(128) });\nconst loginBody = z.object({ email: z.email(), password: z.string().min(1).max(128) });\nconst sha256 = (text: string): string => createHash('sha256').update(text).digest('hex');\nconst now = (): number => Math.floor(Date.now() / 1000);\nconst fail = (c: Context, status: 400 | 401, code: string, message: string, details: unknown[] = []) =>\n  c.json({ error: { code, message, details } }, status);\nconst DUMMY_HASH = await hash('dummy-password-for-timing', ARGON2); // 帳號不存在時的替身\n\nconst app = new Hono();\n\napp.post('/api/v1/users', async (c) => {\n  const input = signupBody.safeParse(await c.req.json().catch(() => null));\n  if (!input.success) return fail(c, 400, 'VALIDATION_FAILED', '輸入格式不正確', input.error.issues);\n  const passwordHash = await hash(input.data.password, ARGON2);\n  db.prepare('INSERT INTO users (email, password_hash) VALUES (?, ?)').run(input.data.email, passwordHash);\n  return c.json({ email: input.data.email }, 201);\n});\n\napp.post('/api/v1/sessions', async (c) => {\n  const input = loginBody.safeParse(await c.req.json().catch(() => null));\n  if (!input.success) return fail(c, 400, 'VALIDATION_FAILED', '輸入格式不正確', input.error.issues);\n  const user = db.prepare('SELECT id, password_hash FROM users WHERE email = ?').get(input.data.email) as\n    { id: number; password_hash: string } | undefined;\n  const isValid = await verify(user?.password_hash ?? DUMMY_HASH, input.data.password);\n  if (!user || !isValid) return fail(c, 401, 'INVALID_CREDENTIALS', 'email 或密碼錯誤');\n  const token = randomBytes(32).toString('base64url');\n  db.prepare('INSERT INTO sessions VALUES (?, ?, ?)').run(sha256(token), user.id, now() + TTL_SECONDS);\n  setCookie(c, COOKIE, token, { httpOnly: true, secure: true, sameSite: 'Lax', path: '/', maxAge: TTL_SECONDS });\n  return c.body(null, 204);\n});\n\napp.get('/api/v1/me', (c) => {\n  const token = getCookie(c, COOKIE) ?? '';\n  const me = db.prepare(`SELECT u.id, u.email FROM sessions s JOIN users u ON u.id = s.user_id\n    WHERE s.token_hash = ? AND s.expires_at > ?`).get(sha256(token), now());\n  return me ? c.json(me) : fail(c, 401, 'UNAUTHENTICATED', '請先登入');\n});\n\napp.delete('/api/v1/sessions/current', (c) => {\n  db.prepare('DELETE FROM sessions WHERE token_hash = ?').run(sha256(getCookie(c, COOKIE) ?? ''));\n  deleteCookie(c, COOKIE, { path: '/', secure: true });\n  return c.body(null, 204);\n});\n\nserve({ fetch: app.fetch, port: 3000 });\n";
+const M4_JWT_TS = "import { Hono } from 'hono';\nimport { serve } from '@hono/node-server';\nimport { jwt, sign } from 'hono/jwt';\nimport type { JwtVariables } from 'hono/jwt';\nimport { HTTPException } from 'hono/http-exception';\nimport { randomUUID } from 'node:crypto';\n\nconst JWT_SECRET = process.env.JWT_SECRET;\nif (!JWT_SECRET || JWT_SECRET.length < 32) throw new Error('JWT_SECRET 未設定或短於 32 字元');\nconst ACCESS_TOKEN_SECONDS = 15 * 60;\nconst revokedIds = new Set<string>(); // 撤銷清單（示範用；正式環境放資料庫或 Redis）\n\nconst app = new Hono<{ Variables: JwtVariables }>();\n\napp.post('/api/v1/tokens', async (c) => {\n  // 密碼檢查同 4-1，這裡省略\n  const now = Math.floor(Date.now() / 1000);\n  const payload = { sub: '1', role: 'member', jti: randomUUID(), iat: now, exp: now + ACCESS_TOKEN_SECONDS };\n  return c.json({ accessToken: await sign(payload, JWT_SECRET, 'HS256'), expiresIn: ACCESS_TOKEN_SECONDS }, 201);\n});\n\napp.use('/api/v1/me', jwt({ secret: JWT_SECRET, alg: 'HS256' }));\napp.use('/api/v1/me', async (c, next) => {\n  if (revokedIds.has(c.get('jwtPayload').jti)) {\n    return c.json({ error: { code: 'TOKEN_REVOKED', message: 'token 已撤銷', details: [] } }, 401);\n  }\n  await next();\n});\n\napp.get('/api/v1/me', (c) => c.json(c.get('jwtPayload')));\n\napp.post('/api/v1/tokens/revoke', jwt({ secret: JWT_SECRET, alg: 'HS256' }), (c) => {\n  revokedIds.add(c.get('jwtPayload').jti);\n  return c.body(null, 204);\n});\n\n// 內建 middleware 的 401 改成統一錯誤格式\napp.onError((err, c) => {\n  if (err instanceof HTTPException && err.status === 401) {\n    const challenge = err.getResponse().headers.get('WWW-Authenticate') ?? 'Bearer';\n    return c.json({ error: { code: 'UNAUTHENTICATED', message: 'token 無效或已過期', details: [] } }, 401, { 'WWW-Authenticate': challenge });\n  }\n  console.error(err);\n  return c.json({ error: { code: 'INTERNAL_ERROR', message: '伺服器錯誤', details: [] } }, 500);\n});\n\nserve({ fetch: app.fetch, port: 3001 });\nconsole.log('http://localhost:3001');\n";
+const M4_AUTHZ_TS = "import { Hono } from 'hono';\nimport { serve } from '@hono/node-server';\nimport { getCookie } from 'hono/cookie';\nimport { createMiddleware } from 'hono/factory';\nimport { DatabaseSync } from 'node:sqlite';\n\ntype User = { id: number; name: string; role: 'member' | 'admin' };\ntype Env = { Variables: { user: User } };\n\nconst db = new DatabaseSync(':memory:');\ndb.exec(`\n  CREATE TABLE orders (id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL, item TEXT, total INTEGER);\n  INSERT INTO orders VALUES (42, 1, '鍵盤', 2490), (43, 2, '耳機', 5990);\n`);\n// 示範用：session token → 使用者（4-1 是查 sessions 資料表）\nconst SESSIONS = new Map<string, User>([\n  ['token-amin', { id: 1, name: '阿明', role: 'member' }],\n  ['token-boss', { id: 9, name: '店長', role: 'admin' }],\n]);\n\nconst fail = (code: string, message: string) => ({ error: { code, message, details: [] } });\n\n// 第 1 道：認證。你是誰？\nconst requireUser = createMiddleware<Env>(async (c, next) => {\n  const user = SESSIONS.get(getCookie(c, '__Host-sid') ?? '');\n  if (!user) return c.json(fail('UNAUTHENTICATED', '請先登入'), 401);\n  c.set('user', user);\n  await next();\n});\n\n// 第 2 道（功能層級）：這個角色能不能用這個功能？\nconst requireRole = (role: User['role']) => createMiddleware<Env>(async (c, next) => {\n  if (c.get('user').role !== role) return c.json(fail('FORBIDDEN', '沒有權限使用這個功能'), 403);\n  await next();\n});\n\nconst app = new Hono<Env>();\napp.use('/api/v1/*', requireUser);\n\n// 有 IDOR 的寫法：只看 id\napp.get('/api/v1/unsafe/orders/:id', (c) => {\n  const order = db.prepare('SELECT id, user_id AS userId, item, total FROM orders WHERE id = ?').get(Number(c.req.param('id')));\n  return order ? c.json(order) : c.json(fail('NOT_FOUND', '找不到訂單'), 404);\n});\n\n// 第 2 道（物件層級）：這筆資料是不是你的？條件直接寫進查詢\napp.get('/api/v1/orders/:id', (c) => {\n  const order = db.prepare('SELECT id, user_id AS userId, item, total FROM orders WHERE id = ? AND user_id = ?')\n    .get(Number(c.req.param('id')), c.get('user').id);\n  return order ? c.json(order) : c.json(fail('NOT_FOUND', '找不到訂單'), 404);\n});\n\napp.get('/api/v1/admin/orders', requireRole('admin'), (c) => {\n  return c.json({ items: db.prepare('SELECT id, user_id AS userId, item, total FROM orders LIMIT 20').all() });\n});\n\nserve({ fetch: app.fetch, port: 3002 });\nconsole.log('http://localhost:3002');\n";
+
+const M4_RUN_ZSH = `npm install hono @hono/node-server zod @node-rs/argon2
+node server.ts   # 另開一個終端機視窗做下面的事
+B=http://localhost:3000/api/v1
+J='{"email":"amin@example.com","password":"correct-horse-battery"}'
+curl -i -X POST $B/users -H 'Content-Type: application/json' -d "$J"
+curl -i -c cookies.txt -X POST $B/sessions -H 'Content-Type: application/json' -d "$J"
+curl -b cookies.txt $B/me
+curl -b cookies.txt -X DELETE $B/sessions/current`;
+
+const M4_RUN_OUT = `{"email":"amin@example.com"}                                   201
+set-cookie: __Host-sid=CxGXuX7s…; Max-Age=28800; Path=/; HttpOnly; Secure; SameSite=Lax   204
+{"id":1,"email":"amin@example.com"}                            200
+# 登出後拿事先複製的舊 cookie 再打 /me
+{"error":{"code":"UNAUTHENTICATED","message":"請先登入","details":[]}}           401
+# 不存在的帳號：和密碼錯的回應一模一樣
+{"error":{"code":"INVALID_CREDENTIALS","message":"email 或密碼錯誤","details":[]}}  401`;
+
+const M4_JWT_RUN = `export JWT_SECRET=$(node -e "console.log(require('crypto').randomBytes(32).toString('base64url'))")
+node jwt-server.ts &
+B=http://localhost:3001/api/v1
+T=$(curl -s -X POST $B/tokens | node -e "process.stdin.on('data',d=>console.log(JSON.parse(d).accessToken))")
+curl -H "Authorization: Bearer $T" $B/me
+curl -X POST -H "Authorization: Bearer $T" $B/tokens/revoke
+curl -H "Authorization: Bearer $T" $B/me`;
+
+const M4_JWT_OUT = `{"accessToken":"eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxIiwicm9sZSI6Im1lbWJlciIs…","expiresIn":900}
+# 帶 token 打 /me
+{"sub":"1","role":"member","jti":"e706901a-…","iat":1796382508,"exp":1796383408}   200
+# payload 改成 "role":"admin" 但簽章照舊；alg 改成 none
+{"error":{"code":"UNAUTHENTICATED","message":"token 無效或已過期","details":[]}}   401
+# 撤銷後再用同一個 token
+{"error":{"code":"TOKEN_REVOKED","message":"token 已撤銷","details":[]}}   401`;
+
+const M4_CSRF_TS = `import { csrf } from 'hono/csrf';
+app.use('/api/*', csrf({ origin: 'https://shop.example.com' }));`;
+
+const M4_AUTHZ_OUT = `$ curl $B/orders/42                                   # 沒帶 cookie
+{"error":{"code":"UNAUTHENTICATED","message":"請先登入","details":[]}}   401
+$ curl -b __Host-sid=token-amin $B/orders/42           # 阿明看自己的
+{"id":42,"userId":1,"item":"鍵盤","total":2490}   200
+$ curl -b __Host-sid=token-amin $B/unsafe/orders/43    # 有 IDOR 的版本
+{"id":43,"userId":2,"item":"耳機","total":5990}   200
+$ curl -b __Host-sid=token-amin $B/orders/43           # 修好的版本
+{"error":{"code":"NOT_FOUND","message":"找不到訂單","details":[]}}   404
+$ curl -b __Host-sid=token-amin $B/admin/orders        # 一般會員打管理功能
+{"error":{"code":"FORBIDDEN","message":"沒有權限使用這個功能","details":[]}}   403
+$ curl -b __Host-sid=token-boss $B/admin/orders        # 店長
+{"items":[{"id":42,…},{"id":43,…}]}   200`;
+
+defineLessons({
+  '4-1': {
+    goals: [
+      '分清楚[[認證]]與[[授權]]，說出登入之後伺服器靠什麼「記得你」',
+      '用 Argon2id 存密碼（OWASP 最低設定 19 MiB、2 輪、平行度 1），說出為什麼不能用 SHA-256',
+      '用 Hono 寫出註冊、登入、查自己、登出四個端點，cookie 帶 HttpOnly、Secure、SameSite',
+    ],
+    analogy: {
+      text: ['健身房入會時，櫃台不影印你的身分證，只留下「能比對、但還原不出原樣」的指紋模板。之後每次來，櫃台比對成功就給你一個手環，手環號碼對應到櫃台登記簿上的一行：誰、幾點到期。', '在館內你只要亮手環。離場時櫃台把那一行劃掉，手環就廢了。指紋模板是[[密碼雜湊]]，手環是 [[cookie]] 裡的 session ID，登記簿是伺服器上的 [[session]] 表。'],
+      limit: ['手環是實物；cookie 只是一串字，被複製走就能冒用，所以要靠 HttpOnly、Secure 與到期時間保護。指紋比對講求快；密碼雜湊剛好相反，故意做得又慢又吃記憶體，讓偷到資料庫的人猜不動。'],
+    },
+    model: {
+      svg: `<svg viewBox="0 0 700 420" role="img" aria-label="左欄是登入，只做一次：瀏覽器送 email 與密碼，伺服器用 Argon2id 比對雜湊，sessions 表新增一列並回 Set-Cookie。右欄是之後每個請求：瀏覽器自動帶上 cookie，伺服器用 session ID 查 sessions 表，查到就知道你是誰。左邊慢，右邊快">
+        ${m4Marker('m4a1')}
+        <text x="20" y="34" font-size="22" font-weight="900">① 登入：只做一次</text>
+        <text x="370" y="34" font-size="22" font-weight="900">② 之後每個請求</text>
+        ${m4Box(20, 52, 310, 80, '', '瀏覽器', 'POST email＋密碼')}
+        ${m4Box(20, 170, 310, 80, 'm4', '伺服器', 'Argon2id 比對雜湊')}
+        ${m4Box(20, 288, 310, 80, '', 'sessions 表', '新增一列，回 Set-Cookie')}
+        ${m4Line('M175 132 V168', 'm4a1')}${m4Line('M175 250 V286', 'm4a1')}
+        ${m4Box(370, 52, 310, 80, '', '瀏覽器', '自動帶上 Cookie')}
+        ${m4Box(370, 170, 310, 80, 'm4', '伺服器', '用 session ID 查表')}
+        ${m4Box(370, 288, 310, 80, '', '查到：你是阿明', '往下走到授權（4-3）')}
+        ${m4Line('M525 132 V168', 'm4a1')}${m4Line('M525 250 V286', 'm4a1')}
+        <text x="175" y="404" text-anchor="middle" font-size="20">慢：故意花時間與記憶體</text>
+        <text x="525" y="404" text-anchor="middle" font-size="20">快：查一列資料</text>
+      </svg>`,
+      caption: '密碼只在登入那一趟出現；之後證明身分的是一個隨機的 session ID。',
+    },
+    define: [
+      { term: '認證', en: 'authentication', def: '確認請求來自哪個使用者，失敗回 401（名稱叫 Unauthorized，意思是「沒認證」）。' },
+      { term: '密碼雜湊', en: 'password hashing', def: '用故意很慢的單向函式（Argon2id、scrypt、bcrypt）加上每人不同的[[鹽]]，把密碼算成無法還原的字串。' },
+      { term: 'session', en: 'server-side session', def: '伺服器端的一筆記錄：隨機 ID 對應到使用者與到期時間。ID 放 cookie，資料留伺服器。' },
+    ],
+    examples: {
+      blocks: [
+        { type: 'heading', id: 'store', text: '密碼怎麼存：五種做法，資料庫外洩時的下場' },
+        '假設資料庫整份被偷走，存法決定攻擊者要花多少力氣。',
+        { type: 'table', head: ['存法', '資料庫外洩時', '結論'], rows: [
+          ['明文', '直接拿到密碼，還能去登入別的網站', '✗'],
+          ['可解密的加密', '金鑰常和資料庫一起被偷，全部還原', '✗'],
+          ['SHA-256（沒有鹽）', '相同密碼結果相同，查事先算好的表就中', '✗'],
+          ['SHA-256＋鹽', '要逐一猜，但 SHA-256 算得快，顯示卡猜得動', '✗'],
+          ['Argon2id＋鹽', '每猜一次都要 19 MiB 記憶體、跑 2 輪，平行猜很貴', '✓ OWASP 首選'],
+        ], caption: 'OWASP 的順序：Argon2id → scrypt → bcrypt（舊系統）→ PBKDF2（需要 FIPS 認證時）。' },
+        { type: 'svg', svg: `<svg viewBox="0 0 700 290" role="img" aria-label="Argon2id 的 PHC 字串拆成五段：演算法 argon2id、版本 19、參數 m=19456 t=2 p=1、鹽、雜湊結果。鹽與參數都存在字串裡，驗證時不需要另外查">
+          ${[['$argon2id', '演算法：Argon2id'], ['$v=19', '版本 0x13（十進位 19）'], ['$m=19456,t=2,p=1', '參數：19 MiB、2 輪、平行度 1'], ['$AT2alJfmvk0HLB7+yYTuxw', '鹽：16 位元組隨機值'], ['$L1CaMB4l7A5GOD5EYdJVmQ…', '雜湊結果：32 位元組']].map(([seg, label], i) => `<rect x="20" y="${12 + i * 54}" width="330" height="44" style="fill:var(--${['m4', 'm2', 'm3', 'm5', 'm0'][i]})" class="stroke-ink" stroke-width="3"/>
+            <text x="34" y="${41 + i * 54}" font-size="20" font-weight="700" class="on-color mono">${seg}</text>
+            <path d="M350 ${34 + i * 54} H372" class="stroke-ink" stroke-width="3"/>
+            <text x="380" y="${41 + i * 54}" font-size="20">${label}</text>`).join('')}
+        </svg>`, caption: '這叫 PHC 字串格式：鹽與參數跟著雜湊一起存，資料庫只要一個欄位。這是本課程式真的存進 SQLite 的值。' },
+        { type: 'heading', id: 'worked', text: '完整範例：註冊、登入、查自己、登出' },
+        '[[zod]] 驗證輸入（見 3-1），`@node-rs/argon2` 算雜湊，`node:sqlite` 存資料（見 3-2），Hono 的 cookie helper 讀寫 cookie。實際跑過，型別檢查開 `strict`。',
+        { type: 'code', lang: 'ts', title: 'server.ts', code: M4_SESSION_TS },
+        '四個重點：資料庫只存雜湊，連 session ID 也只存 SHA-256；帳號不存在時也驗一次替身雜湊；session ID 是 32 位元組隨機值（OWASP 要求至少 64 位元熵）；cookie 名稱的 `__Host-` 前綴讓瀏覽器強制 Secure、Path=/、不設 Domain。',
+        { type: 'code', lang: 'zsh', title: '安裝、啟動、用 curl 走一輪（macOS zsh；Windows 用 Git Bash）', code: M4_RUN_ZSH },
+        'Windows 想用 PowerShell：把 JSON 存成 `login.json`（`Out-File -Encoding ascii`），改用 `curl.exe … -d "@login.json"`，避開引號被拆掉的問題。',
+        { type: 'code', lang: 'text', title: '實際輸出（只留關鍵行，右邊是狀態碼）', code: M4_RUN_OUT },
+        '動畫把同一輪畫成循序圖。看第 8 到 12 步：登出時刪掉那一列，被複製走的舊 cookie 立刻失效，4-2 會拿這點和 JWT 比較。',
+        { type: 'widget', name: 'm4trip', props: {
+          title: '一次登入的來回：誰傳了什麼、誰記住了什麼',
+          lanes: ['瀏覽器', '伺服器', '資料庫'],
+          stateLabels: ['瀏覽器存的 cookie', 'sessions 表'],
+          modes: [{ label: '登入到登出', steps: [
+            { from: 0, to: 1, label: 'POST 登入', msg: 'POST /api/v1/sessions\n{"email":"amin@example.com","password":"correct-horse-battery"}', note: '密碼只在這一趟出現，正式環境一定走 HTTPS。', state: ['（沒有）', '（空）'] },
+            { from: 1, to: 1, label: 'Argon2id 比對', msg: "SELECT id, password_hash FROM users WHERE email = ?\nverify('$argon2id$v=19$m=19456,t=2,p=1$…', 輸入的密碼) → true", note: '用雜湊裡記下的鹽與參數，把輸入的密碼再算一次；結果相同就是對的。', state: ['（沒有）', '（空）'] },
+            { from: 1, to: 2, label: 'INSERT', msg: "INSERT INTO sessions (token_hash, user_id, expires_at)\nVALUES (sha256('5w8a…'), 1, 現在＋8 小時)", note: '產生 32 位元組隨機值當 session ID；表裡只存它的 SHA-256。', state: ['（沒有）', '9f2c…（雜湊）→ 使用者 1，8 小時後到期'] },
+            { from: 1, to: 0, label: 'Set-Cookie', msg: 'HTTP/1.1 204 No Content\nset-cookie: __Host-sid=5w8a…; Max-Age=28800; Path=/; HttpOnly; Secure; SameSite=Lax', note: '瀏覽器收下 cookie。HttpOnly 讓頁面上的 JavaScript 讀不到它。', state: ['__Host-sid=5w8a…', '9f2c…（雜湊）→ 使用者 1，8 小時後到期'] },
+            { from: 0, to: 1, label: 'GET /me', msg: 'GET /api/v1/me\nCookie: __Host-sid=5w8a…', note: '之後每個請求，瀏覽器都自動帶上這個 cookie，前端程式不用自己加。', state: ['__Host-sid=5w8a…', '9f2c…（雜湊）→ 使用者 1，8 小時後到期'] },
+            { from: 1, to: 2, label: 'SELECT', msg: "SELECT u.id, u.email FROM sessions s JOIN users u …\nWHERE s.token_hash = sha256('5w8a…') AND s.expires_at > 現在", note: '每個請求都回去查：這個 session 還在不在、過期了沒。', state: ['__Host-sid=5w8a…', '9f2c…（雜湊）→ 使用者 1，8 小時後到期'] },
+            { from: 1, to: 0, label: '200 OK', msg: 'HTTP/1.1 200 OK\n{"id":1,"email":"amin@example.com"}', note: '查到了，伺服器知道這是阿明。', state: ['__Host-sid=5w8a…', '9f2c…（雜湊）→ 使用者 1，8 小時後到期'] },
+            { from: 0, to: 1, label: 'DELETE 登出', msg: 'DELETE /api/v1/sessions/current\nCookie: __Host-sid=5w8a…', note: '按下登出。', state: ['__Host-sid=5w8a…', '9f2c…（雜湊）→ 使用者 1，8 小時後到期'] },
+            { from: 1, to: 2, label: 'DELETE 那列', msg: "DELETE FROM sessions WHERE token_hash = sha256('5w8a…')", note: '伺服器刪掉那一列。從這一刻起，這個 session ID 不再對應到任何人。', state: ['__Host-sid=5w8a…', '（空）'] },
+            { from: 1, to: 0, label: 'Max-Age=0', msg: 'HTTP/1.1 204 No Content\nset-cookie: __Host-sid=; Max-Age=0; Path=/; Secure', note: '也請瀏覽器把 cookie 丟掉。就算瀏覽器沒丟，伺服器那邊已經作廢。', state: ['（沒有）', '（空）'] },
+            { from: 0, to: 1, label: '舊 cookie', bad: true, msg: 'GET /api/v1/me\nCookie: __Host-sid=5w8a…（登出前被複製走的）', note: '假設有人在登出前複製了這個 cookie，現在拿來用。', state: ['（攻擊者手上：__Host-sid=5w8a…）', '（空）'] },
+            { from: 1, to: 0, label: '401', bad: true, msg: 'HTTP/1.1 401 Unauthorized\n{"error":{"code":"UNAUTHENTICATED","message":"請先登入","details":[]}}', note: '表裡查不到，直接 401。撤銷是立即生效的。', state: ['（攻擊者手上：__Host-sid=5w8a…）', '（空）'] },
+          ] }],
+        } },
+        { type: 'heading', id: 'cookie', text: 'cookie 的每個屬性在防什麼' },
+        { type: 'table', head: ['屬性', '作用', '少了會怎樣'], rows: [
+          ['`HttpOnly`', '頁面上的 JavaScript 讀不到這個 cookie', '[[XSS]] 一行程式就能把 session 偷走'],
+          ['`Secure`', '只在 HTTPS 連線送出', '公共 Wi-Fi 上的明文 HTTP 會被看到'],
+          ['`SameSite=Lax`', '別的網站發起的 POST 不帶這個 cookie', '[[CSRF]] 風險變高（4-2）'],
+          ['`Path=/`＋不設 `Domain`', '只送回發 cookie 的這台主機', '設了 `Domain=example.com`，所有子網域都拿得到'],
+          ['`Max-Age=28800`', '8 小時後瀏覽器丟掉', '沒設就是關掉瀏覽器才丟；伺服器端的到期時間仍要自己檢查'],
+          ['`__Host-` 前綴', '瀏覽器強制上面的 Secure、Path=/、無 Domain', '設定寫錯時不會有人提醒你'],
+        ], caption: 'OWASP 建議：明確設定 SameSite（Strict 或 Lax），不要依賴瀏覽器預設。' },
+        { type: 'heading', id: 'deep-slow', text: '深入：慢才是重點，但慢也有成本' },
+        '偷到資料庫的人是在自己的機器上離線猜，你的登入次數限制管不到。Argon2id 讓每次猜測都要一塊記憶體，顯示卡幾千個核心共用有限的記憶體，平行的優勢就被壓下來。',
+        '代價落在你的伺服器：非同步雜湊在 Node 的背景執行緒池裡算，預設 4 條（`UV_THREADPOOL_SIZE`），人一多就排隊。下面是粗估模型。',
+        { type: 'widget', name: 'knobs', props: {
+          title: '記憶體成本 × 同時登入人數：伺服器要付多少',
+          sliders: [
+            { id: 'mem', label: '每次雜湊的記憶體', unit: 'MiB', min: 7, max: 64, value: 19, ends: ['OWASP 最低組合之一', '更保守'] },
+            { id: 'users', label: '同一瞬間按下登入的人數', min: 1, max: 200, value: 50 },
+            { id: 'pool', label: '背景執行緒數', min: 1, max: 16, value: 4, ends: ['', '預設 4'] },
+          ],
+          compute: (v) => {
+            const running = Math.min(v.users, v.pool);
+            const peak = v.mem * running;
+            const rounds = Math.ceil(v.users / v.pool);
+            return {
+              rows: [
+                { label: '同時在算的雜湊', value: `${running} 個`, ratio: running / 16 },
+                { label: '雜湊用掉的記憶體峰值', value: `${peak} MiB`, ratio: peak / (64 * 16) },
+                { label: '最後一個人要排幾輪', value: `${rounds} 輪`, ratio: rounds / 200 },
+              ],
+              note: `${v.users} 人同時登入、${v.pool} 條執行緒：一次只算 ${running} 個，記憶體峰值約 ${peak} MiB，最後一個人要等 ${rounds} 輪雜湊。調高記憶體讓攻擊者更痛，也讓這兩個數字一起變大。`,
+            };
+          },
+        } },
+        '現況：Node 24.7 起內建 `crypto.argon2()`（Node 26 文件未標實驗性），但它只回傳原始位元組，鹽與 PHC 格式要自己處理，所以本課用套件。bcrypt 只看前 72 位元組。參數要隨硬體調高：登入成功時用 `parseOptions` 讀舊雜湊的參數，比現在弱就用剛輸入的密碼重算存回去。',
+      ],
+    },
+    mistakes: [
+      { wrong: '用 `sha256(password)` 或 MD5 存密碼，覺得「有雜湊就安全」。', why: '通用雜湊設計得很快，資料庫外洩後攻擊者能以極高速度離線猜；沒有鹽時連猜都不用，查表就好。', right: 'Argon2id（至少 m=19456、t=2、p=1），每個密碼自動配隨機鹽，存 PHC 字串。' },
+      { wrong: '查不到 email 就馬上回「此帳號不存在」，查到才去驗密碼。', why: '訊息與回應時間都洩漏了「哪些 email 有註冊」，攻擊者可以先篩出真帳號再猜密碼。', right: '一律回「email 或密碼錯誤」；帳號不存在時也用替身雜湊驗一次，讓時間一致。' },
+      { wrong: '把 `userId=1; role=admin` 直接寫進 cookie，或用流水號當 session ID。', why: 'cookie 在使用者手上，改一個字就變成別人或管理員；流水號一猜就中。', right: 'cookie 只放 32 位元組的隨機 ID，使用者資料與角色留在伺服器的 sessions 表。' },
+    ],
+    practice: [
+      { level: '深入思考', type: 'reveal', q: ['你接手一個舊系統：users 表的 `password` 欄位存的是沒加鹽的 MD5。你不知道任何人的密碼，但想在不強迫所有人重設密碼的前提下，盡快把資料庫升級到 Argon2id。要怎麼做？上線當天就要讓外洩風險下降。'], answer: ['不能等使用者登入才換：很多人半年才登入一次，這段期間 MD5 仍然躺在資料庫裡。', '當天就做「包一層」：對每一列算 `argon2id(md5值)`，存進新欄位並標記 `scheme = md5-argon2`，然後刪掉舊的 MD5 欄位。現在資料庫外洩，攻擊者面對的是 Argon2id。', '登入時依 scheme 分流：`md5-argon2` 的帳號，先對輸入的密碼算 MD5，再用 Argon2id 驗證；成功後立刻用原始密碼重算純 Argon2id，改成 `scheme = argon2id`。', '常見的錯誤想法是「直接 argon2(md5) 就永遠這樣」：MD5 那層可能被拿來做撞庫比對（同一個 MD5 值在別的外洩資料裡出現過），所以仍要在登入時逐步換掉。'] },
+    ],
+    keypoints: [
+      '認證回答「你是誰」，失敗回 401；授權回答「你能做什麼」，在 4-3。',
+      '密碼用 Argon2id＋隨機鹽存 PHC 字串，OWASP 最低 19 MiB、2 輪、平行度 1；不用 SHA-256、MD5。',
+      'session 是伺服器端的一列資料，cookie 只放隨機 ID 並設 HttpOnly、Secure、SameSite；登出就是刪那一列。',
+    ],
+    sources: ['m4-owasp-password', 'm4-owasp-auth', 'm4-owasp-session', 'm4-noders-argon2', 'm4-node-crypto', 'm4-node-threadpool', 'm4-hono-cookie', 'm4-mdn-setcookie'],
+  },
+
+  '4-2': {
+    goals: [
+      '看懂 [[JWT]] 的三段結構，知道它只有簽章、沒有加密',
+      '從撤銷、儲存位置、XSS、CSRF 四個面向比較 session 與 JWT',
+      '用 Hono 簽發與驗證 JWT，固定演算法，並說出什麼情況該選哪一個',
+    ],
+    analogy: {
+      text: ['session 像寄物處的號碼牌：牌子上只有號碼，櫃台每次都翻帳本確認。JWT 像主辦單位蓋了章的入場證：上面直接寫著姓名、區域、有效到幾點，門口警衛只看章是不是真的，不用打電話回總部。', '入場證省下了每次查帳本的工夫，所以分散在很多入口（很多服務）時特別方便。'],
+      limit: ['入場證發出去就收不回來：警衛不查名單，作廢的證到期前照樣能進，除非你把黑名單發給每個門口，那又回到查帳本。還有，入場證上的字誰都看得懂；JWT 的內容只是編碼，任何拿到的人都能解開來讀。'],
+    },
+    model: {
+      svg: `<svg viewBox="0 0 700 380" role="img" aria-label="上排是 session：瀏覽器送隨機 ID，伺服器每次查 sessions 表。下排是 JWT：用戶端送出整張簽過章的 token，伺服器用密鑰驗簽章與到期時間，不查資料庫。取捨是能隨時撤銷，對上省一次查詢">
+        ${m4Marker('m4b1')}
+        <text x="20" y="32" font-size="22" font-weight="900">session：伺服器查帳本</text>
+        ${m4Box(20, 48, 200, 84, '', '瀏覽器', 'sid＝隨機值')}
+        ${m4Box(250, 48, 200, 84, 'm4', '伺服器', '拿 sid 查表')}
+        ${m4Box(480, 48, 200, 84, 'm3', 'sessions 表', '每次都查')}
+        ${m4Line('M220 90 H248', 'm4b1')}${m4Line('M450 90 H478', 'm4b1')}
+        <text x="20" y="190" font-size="22" font-weight="900">JWT：伺服器只驗簽章</text>
+        ${m4Box(20, 206, 200, 84, '', '用戶端', '整張 token')}
+        ${m4Box(250, 206, 200, 84, 'm4', '伺服器', '驗簽章、看 exp')}
+        <rect x="480" y="206" width="200" height="84" class="fill-bg stroke-ink" stroke-width="3" stroke-dasharray="8 6"/>
+        <text x="580" y="256" text-anchor="middle" font-size="20">不查資料庫</text>
+        ${m4Line('M220 248 H248', 'm4b1')}
+        <text x="350" y="350" text-anchor="middle" font-size="22" font-weight="900">能隨時撤銷 ↔ 省一次查詢</text>
+      </svg>`,
+      caption: '兩者都是「認證」的方法；差在狀態放在伺服器（session），還是放在 token 本身（JWT）。',
+    },
+    define: [
+      { term: 'JWT', en: 'JSON Web Token（RFC 7519）', def: '`header.payload.signature` 三段 Base64url 字串。header 說用什麼演算法，payload 放聲明（`sub` 是誰、`exp` 何時到期），signature 用密鑰算出，用來確認前兩段沒被改。', example: 'HS256 用同一把密鑰簽與驗；RS256、ES256 用私鑰簽、公鑰驗。' },
+      { term: 'CSRF', en: 'Cross-Site Request Forgery', def: '利用「瀏覽器會自動帶 cookie」，讓使用者在不知情下對已登入的網站送出改資料的請求。', example: '惡意網站的隱藏表單 POST 到你的 API。' },
+    ],
+    examples: {
+      blocks: [
+        { type: 'svg', svg: `<svg viewBox="0 0 700 300" role="img" aria-label="JWT 的三段：header 解開是 alg HS256；payload 解開是 sub、role、exp；signature 是用 JWT_SECRET 算出的 HMAC。前兩段只是 Base64url 編碼，誰都能解開">
+          ${m4Box(20, 20, 200, 70, 'm2', 'header', '')}${m4Box(250, 20, 200, 70, 'm4', 'payload', '')}${m4Box(480, 20, 200, 70, 'm0', 'signature', '')}
+          <text x="235" y="62" text-anchor="middle" font-size="28" font-weight="900">.</text>
+          <text x="465" y="62" text-anchor="middle" font-size="28" font-weight="900">.</text>
+          <text x="30" y="126" font-size="18" class="mono">{"alg":"HS256",</text>
+          <text x="30" y="152" font-size="18" class="mono"> "typ":"JWT"}</text>
+          <text x="260" y="126" font-size="18" class="mono">{"sub":"1",</text>
+          <text x="260" y="152" font-size="18" class="mono"> "role":"member",</text>
+          <text x="260" y="178" font-size="18" class="mono"> "exp":1796383408}</text>
+          <text x="490" y="126" font-size="18">HMAC-SHA256(</text>
+          <text x="490" y="152" font-size="18">前兩段,</text>
+          <text x="490" y="178" font-size="18">JWT_SECRET)</text>
+          <text x="350" y="240" text-anchor="middle" font-size="20" font-weight="900">前兩段只是 Base64url 編碼：誰都能解開來讀</text>
+          <text x="350" y="276" text-anchor="middle" font-size="20">簽章只保證「沒被改過」，不保證「沒被看過」</text>
+        </svg>`, caption: '這是下面範例實際簽出的 token 解開後的樣子。' },
+        { type: 'heading', id: 'worked', text: '完整範例：簽發、驗證、撤銷' },
+        '金鑰從[[環境變數]] `JWT_SECRET` 讀，至少 32 字元；驗證用 Hono 內建的 `jwt` [[middleware]]，`alg` 是必填，等於把可接受的演算法釘死。撤銷清單用 `jti`（token 的唯一編號）當鍵。',
+        { type: 'code', lang: 'ts', title: 'jwt-server.ts', code: M4_JWT_TS },
+        { type: 'code', lang: 'zsh', title: '跑一輪（macOS；Windows 可用 Git Bash 跑同樣的指令）', code: M4_JWT_RUN },
+        { type: 'code', lang: 'text', title: '實際輸出', code: M4_JWT_OUT },
+        '兩個觀察：竄改內容或把 alg 改成 none 都過不了驗證；撤銷有效，是因為 middleware 每次都查 `revokedIds`，這本質上就是 session 的「查帳本」。',
+        { type: 'heading', id: 'trip', text: '登出之後，被偷的那一份還能不能用' },
+        '情境：使用者按了登出，但 cookie 或 token 早被複製走了。切換兩種做法比較。',
+        { type: 'widget', name: 'm4trip', props: {
+          title: '登出之後：session 與 JWT 的差別',
+          lanes: ['用戶端', '伺服器', '資料庫'],
+          stateLabels: ['用戶端手上', '伺服器端的記錄'],
+          modes: [
+            { label: 'session', steps: [
+              { from: 0, to: 1, label: 'POST 登入', msg: 'POST /api/v1/sessions', note: '登入成功。', state: ['（沒有）', '（空）'] },
+              { from: 1, to: 2, label: 'INSERT', msg: 'INSERT INTO sessions …', note: '伺服器記下一列。', state: ['（沒有）', 's1 → 阿明'] },
+              { from: 1, to: 0, label: 'Set-Cookie', msg: 'set-cookie: __Host-sid=s1; HttpOnly; Secure; SameSite=Lax', note: '瀏覽器拿到 cookie。假設這時有人複製了一份。', state: ['sid=s1（另有一份被複製走）', 's1 → 阿明'] },
+              { from: 0, to: 1, label: 'DELETE 登出', msg: 'DELETE /api/v1/sessions/current', note: '使用者按登出。', state: ['sid=s1（另有一份被複製走）', 's1 → 阿明'] },
+              { from: 1, to: 2, label: 'DELETE 那列', msg: 'DELETE FROM sessions WHERE …', note: '伺服器刪掉那一列。', state: ['被複製走的 sid=s1', '（空）'] },
+              { from: 0, to: 1, label: '偷來的 sid', bad: true, msg: 'GET /api/v1/me\nCookie: __Host-sid=s1', note: '攻擊者拿複製的 cookie 來試。伺服器照例查表。', state: ['被複製走的 sid=s1', '（空）'] },
+              { from: 1, to: 0, label: '401', msg: 'HTTP/1.1 401 Unauthorized', note: '查不到，擋下。session 的撤銷是立即的。', state: ['被複製走的 sid=s1', '（空）'] },
+            ] },
+            { label: 'JWT（沒有撤銷清單）', steps: [
+              { from: 0, to: 1, label: 'POST 登入', msg: 'POST /api/v1/tokens', note: '登入成功。', state: ['（沒有）', '（什麼都不存）'] },
+              { from: 1, to: 1, label: '用密鑰簽章', msg: "sign({ sub: '1', role: 'member', exp: 現在＋15 分鐘 }, JWT_SECRET, 'HS256')", note: '伺服器簽出 token，不在任何地方留紀錄。', state: ['（沒有）', '（什麼都不存）'] },
+              { from: 1, to: 0, label: '回傳 JWT', msg: '{"accessToken":"eyJhbGciOi…","expiresIn":900}', note: '用戶端拿到 token。假設這時有人複製了一份。', state: ['JWT（另有一份被複製走）', '（什麼都不存）'] },
+              { from: 0, to: 1, label: 'POST 登出', msg: 'POST /api/v1/logout', note: '使用者按登出。', state: ['JWT（另有一份被複製走）', '（什麼都不存）'] },
+              { from: 1, to: 1, label: '沒東西可刪', bad: true, msg: '// 伺服器沒有記錄可以刪，只能請前端把 token 丟掉', note: '前端丟掉自己那份，但複製走的那份不受影響。', state: ['被複製走的 JWT', '（什麼都不存）'] },
+              { from: 0, to: 1, label: '偷來的 JWT', bad: true, msg: 'GET /api/v1/me\nAuthorization: Bearer eyJhbGciOi…', note: '攻擊者拿複製的 token 來試。', state: ['被複製走的 JWT', '（什麼都不存）'] },
+              { from: 1, to: 0, label: '200 OK', bad: true, msg: 'HTTP/1.1 200 OK\n{"sub":"1","role":"member",…}', note: '簽章正確、還沒過期，伺服器只能接受。到 exp 之前都有效；要擋就得加撤銷清單，也就是又開始查資料。', state: ['被複製走的 JWT', '（什麼都不存）'] },
+            ] },
+          ],
+        } },
+        { type: 'heading', id: 'compare', text: '取捨表：不是誰比較新，是誰比較適合' },
+        { type: 'table', head: ['面向', 'session＋cookie', 'JWT'], rows: [
+          ['登出、停權', '刪一列，立即生效', '要等 exp，或另做撤銷清單（又要查資料）'],
+          ['角色被調整', '下一個請求就生效', 'token 裡的舊角色到期前都有效'],
+          ['每個請求的成本', '查一次資料庫或快取', '驗一次簽章，不查資料'],
+          ['多個服務共用', '每個服務都要能查同一個 session 存放處', '有密鑰或公鑰就能各自驗'],
+          ['大小', 'cookie 值 43 字元', '本例兩百多字元，每個請求都帶'],
+          ['內容外洩', 'ID 本身沒有資訊', 'payload 誰都讀得到，不能放秘密'],
+        ], caption: '自己的網站配自己的 API（同一個網域）：session 通常比較簡單也比較安全。服務對服務、短效的跨服務憑證：JWT 比較順手。' },
+        { type: 'heading', id: 'storage', text: '放在哪裡：XSS 與 CSRF 的拉鋸' },
+        { type: 'table', head: ['token 放在', 'XSS 偷得走嗎', 'CSRF 風險', '怎麼補'], rows: [
+          ['HttpOnly cookie（session 或 JWT 都可以）', '讀不到值；但 XSS 仍能在頁面上以你的身分發請求', '有，瀏覽器會自動帶', 'SameSite＋檢查 Origin（Hono `csrf()`）'],
+          ['localStorage', '偷得走，任何腳本都讀得到', '沒有，要程式手動加標頭', 'OWASP 不建議放 session 識別碼'],
+          ['JavaScript 變數（記憶體）', '執行中讀得到；重新整理就沒了', '沒有', '要搭配換發機制，複雜度高'],
+          ['伺服器對伺服器（沒有瀏覽器）', '不適用', '不適用', 'JWT 最自然的場合'],
+        ], caption: '沒有「完全不怕 XSS」的位置：XSS 能直接在你的頁面上發請求。防 XSS 要靠輸出跳脫與安全標頭（見 7-3）。' },
+        '用 cookie 就要補 CSRF。Hono 內建的 `csrf()` 檢查 `Origin` 與 `Sec-Fetch-Site` 標頭，只要其中一個表示「來自自己的網站」就放行。',
+        { type: 'code', lang: 'ts', title: '掛上 csrf()', code: M4_CSRF_TS },
+        { type: 'table', head: ['POST /api/v1/orders 來自', 'Content-Type', '實測結果'], rows: [['自己的網站', '表單', '201'], ['別人的網站', '表單', '403 Forbidden'], ['別人的網站', '`application/json`', '201（csrf() 不檢查）']], caption: '用 `app.request()` 不開伺服器直接測的結果。' },
+        '第三行是設計：`csrf()` 只檢查表單會用的三種 Content-Type。跨站送 JSON 會先觸發預檢請求，[[CORS]] 沒放行那個來源，瀏覽器就不送。端點只要接受表單格式，就一定要掛 `csrf()`。',
+        { type: 'widget', name: 'knobs', props: {
+          title: 'JWT 有效期：被偷後的風險 vs 換發次數',
+          sliders: [{ id: 'exp', label: 'access token 有效期', unit: '分鐘', min: 5, max: 1440, step: 5, value: 15, ends: ['很短', '一整天'] }],
+          compute: (v) => {
+            const perDay = Math.round(1440 / v.exp);
+            return {
+              rows: [
+                { label: '被偷後最長還能用', value: `${v.exp} 分鐘`, ratio: v.exp / 1440 },
+                { label: '每位使用者每天換發', value: `約 ${perDay} 次`, ratio: perDay / 288 },
+              ],
+              note: `有效期 ${v.exp} 分鐘：沒有撤銷清單時，token 被偷最多能用 ${v.exp} 分鐘；每位使用者每天要換發約 ${perDay} 次。換發靠存在伺服器端、可撤銷的 refresh token，也就是又回到 session 的做法。`,
+            };
+          },
+        } },
+        { type: 'heading', id: 'deep-jwt', text: '深入：JWT 不是錯，是常被用在不需要它的地方' },
+        '「無狀態」是 JWT 最常見的理由，但要做登出、停權，狀態就回來了。很多網站最後變成「短效 JWT＋存在資料庫的 refresh token」，比 session 複雜，換到的只是少一次查詢。',
+        '演算法要釘死。RFC 8725 要求函式庫讓呼叫端指定接受的演算法；歷史上出過「把 alg 改成 none 就不驗簽章」與「把 RS256 改成 HS256、拿公鑰當 HMAC 密鑰」兩種攻擊。Hono 的 `jwt()` 與 `verify()` 都要求傳 `alg`，就是在擋這個。',
+        'JWT 合適的場合：一個服務簽、很多服務驗（RS256、ES256，驗的一方只拿公鑰）、有效期以分鐘計、內容不怕被看，例如發給內部微服務的短效憑證、OpenID Connect 的 ID token。',
+      ],
+    },
+    mistakes: [
+      { wrong: '把 email、手機或內部權限細節放進 payload，以為 JWT 有加密。', why: 'payload 只是 Base64url 編碼，拿到 token 的人都能解開來讀，包括瀏覽器擴充套件與日誌系統。', right: '只放識別用的 `sub`、必要的角色與 `exp`；其他資料由伺服器查。' },
+      { wrong: '驗證時沒指定演算法，讓函式庫「照 header 寫的 alg 來驗」。', why: 'header 在攻擊者手上：改成 `none` 或換成別的演算法，可能讓偽造的 token 通過。', right: '固定可接受的演算法（Hono 的 `alg: \'HS256\'`），密鑰至少 32 位元組、放環境變數。' },
+      { wrong: 'JWT 有效期設 30 天、放 localStorage，登出只是前端刪掉它。', why: '被 XSS 偷走後一個月都能用，伺服器沒有任何辦法收回。', right: '同網域的網站改用 HttpOnly cookie 的 session；一定要 JWT 時，有效期以分鐘計、搭配可撤銷的 refresh token。' },
+    ],
+    practice: [
+      { level: '深入思考', type: 'reveal', q: ['你的團隊有一個網站和自己的 API，同一個網域。有人提議「改成 JWT 放 localStorage，前端每個請求自己加 Authorization 標頭，比較現代，而且不用擔心 CSRF」。請從撤銷、XSS、CSRF 三個角度評估，並給出你的建議。'], answer: ['CSRF：說法正確。瀏覽器不會自動帶 localStorage 的內容，跨站請求沒有 token。但現在的 session cookie 搭配 SameSite=Lax 與 `csrf()`，CSRF 本來就已經處理掉，這不是換方案的理由。', 'XSS：變得更糟。原本 HttpOnly cookie 讓 XSS 只能「在頁面上代發請求」；放 localStorage 後，XSS 可以把 token 整個帶走，在攻擊者自己的機器上一直用到過期。', '撤銷：變得更糟。停權、改密碼、使用者回報被盜時，session 刪一列就好；JWT 要等過期或另建撤銷清單，而撤銷清單每個請求都要查，等於把 session 又做了一次。', '建議：維持 session＋HttpOnly cookie。只有出現「別的服務要驗這個身分、又不能查我們的資料庫」的需求時，才另外發短效 JWT 給那個服務用。'] },
+    ],
+    keypoints: [
+      'JWT 只有簽章、沒有加密：內容誰都能讀，簽章只保證沒被改過；驗證時一定要固定演算法。',
+      'session 能立即撤銷；JWT 到期前收不回來，要撤銷就得查清單，等於回到 session。',
+      '放 cookie 要防 CSRF（SameSite＋`csrf()`），放 localStorage 擋不住 XSS 偷走；同網域的網站優先用 session。',
+    ],
+    sources: ['m4-rfc7519', 'm4-rfc8725', 'm4-owasp-jwt', 'm4-hono-jwt', 'm4-owasp-session', 'm4-owasp-csrf', 'm4-hono-csrf'],
+  },
+
+  '4-3': {
+    goals: [
+      '分清楚 401 與 403：前者是「不知道你是誰」，後者是「知道，但不准」',
+      '把授權拆成兩層：功能層級（角色）與物件層級（這筆資料是不是你的）',
+      '認出 [[IDOR]] 並修好：擁有者條件直接寫進查詢，別人的資料回 404',
+    ],
+    analogy: {
+      text: ['公司大樓的門禁卡：刷卡進大門，證明你是員工（認證）。但進得了大門，不代表每間辦公室都能進（功能層級的授權），更不代表你能打開同事的置物櫃（物件層級的授權）。', 'IDOR 就像置物櫃只看櫃號、不看是誰的：知道號碼就打得開。'],
+      limit: ['大樓裡有警衛和監視器，偷開別人櫃子會被看到。API 沒有人在看：攻擊者把網址裡的 42 改成 43 不需要任何技巧，寫個迴圈就能把 1 到 100000 全試一遍。每一個請求都要由程式自己檢查。'],
+    },
+    model: {
+      svg: `<svg viewBox="0 0 700 300" role="img" aria-label="請求先過認證關：不知道你是誰就回 401。通過後再過授權關：知道你是誰但不准，就回 403 或 404。兩關都過才處理請求並回 200">
+        ${m4Marker('m4c1')}
+        ${m4Box(10, 40, 120, 90, '', '請求', '')}
+        ${m4Box(170, 40, 160, 90, 'm4', '認證', '你是誰？')}
+        ${m4Box(370, 40, 160, 90, 'm4', '授權', '能做這件事嗎？')}
+        ${m4Box(570, 40, 120, 90, 'm3', '處理', '回 200')}
+        ${m4Line('M130 85 H168', 'm4c1')}${m4Line('M330 85 H368', 'm4c1')}${m4Line('M530 85 H568', 'm4c1')}
+        ${m4Line('M250 130 V210', 'm4c1')}${m4Line('M450 130 V210', 'm4c1')}
+        <text x="262" y="176" font-size="19">不知道是誰</text>
+        <text x="462" y="176" font-size="19">知道是誰，但不准</text>
+        ${m4Box(190, 212, 120, 64, 'm7', '401', '')}
+        ${m4Box(380, 212, 140, 64, 'm7', '403／404', '')}
+      </svg>`,
+      caption: '順序固定：先認證、再授權。授權那一關要問兩次：能用這個功能嗎？能動這筆資料嗎？',
+    },
+    define: [
+      { term: '授權', en: 'authorization', def: '已經知道請求者是誰之後，判斷他能不能做這個操作。分功能層級（角色、權限）與物件層級（資料的擁有者、所屬團隊）。', example: '一般會員不能打 `/api/v1/admin/orders`；阿明不能讀訂單 43。' },
+      { term: 'IDOR', en: 'Insecure Direct Object Reference（OWASP API 安全前十名第 1 名 BOLA）', def: '用請求帶來的 id 直接存取資料，沒有確認擁有關係。', example: '`SELECT * FROM orders WHERE id = ?`，少了 `AND user_id = ?`。' },
+    ],
+    examples: {
+      blocks: [
+        { type: 'heading', id: 'codes', text: '401、403、404：該回哪一個' },
+        { type: 'table', head: ['情況', '狀態碼', '錯誤 code', '為什麼'], rows: [
+          ['沒帶 cookie、session 過期、token 錯', '401', '`UNAUTHENTICATED`', '不知道你是誰，該去登入'],
+          ['密碼錯', '401', '`INVALID_CREDENTIALS`', '認證失敗，不分帳號或密碼錯（4-1）'],
+          ['一般會員打管理功能', '403', '`FORBIDDEN`', '知道是誰但角色不符；功能存在本就公開'],
+          ['阿明讀小華的訂單 43', '404', '`NOT_FOUND`', '回 403 等於承認 43 存在；RFC 9110 允許改回 404'],
+          ['阿明讀不存在的訂單 99', '404', '`NOT_FOUND`', '和上一列一模一樣，分不出差別'],
+        ], caption: '403 與 404 的選擇：資料的「存在」本身是否敏感。訂單、私人檔案用 404；公開的功能用 403。' },
+        { type: 'svg', svg: `<svg viewBox="0 0 700 330" role="img" aria-label="同一個請求 GET /orders/43 帶著阿明的 cookie。上排只用 id 查詢 WHERE id = 43，回傳小華的訂單，資料外洩。下排查詢加上 AND user_id = 1，查不到，回 404，沒有外洩">
+          ${m4Marker('m4c2')}
+          <text x="20" y="32" font-size="22" font-weight="900">只看 id</text>
+          ${m4Box(20, 48, 240, 84, '', 'GET /orders/43', '阿明的 cookie')}
+          ${m4Box(300, 48, 190, 84, '', 'WHERE', 'id = 43')}
+          ${m4Box(520, 48, 160, 84, 'm7', '小華的訂單', '✗ 外洩')}
+          ${m4Line('M260 90 H298', 'm4c2')}${m4Line('M490 90 H518', 'm4c2')}
+          <text x="20" y="200" font-size="22" font-weight="900">id 加上擁有者</text>
+          ${m4Box(20, 216, 240, 84, '', 'GET /orders/43', '阿明的 cookie')}
+          ${m4Box(300, 216, 190, 84, '', 'WHERE id = 43', 'AND user_id = 1')}
+          ${m4Box(520, 216, 160, 84, 'm3', '404', '✓ 不外洩')}
+          ${m4Line('M260 258 H298', 'm4c2')}${m4Line('M490 258 H518', 'm4c2')}
+        </svg>`, caption: '修法只是查詢多一個條件；`user_id` 一定取自 session，不能取自請求內容。' },
+        { type: 'heading', id: 'worked', text: '完整範例：兩道關卡寫成 middleware 與查詢條件' },
+        '`requireUser` 負責認證並把使用者放進 context；`requireRole` 負責功能層級；物件層級寫在查詢裡。為了聚焦，session 改用寫死的對照表，實際做法是 4-1 的 sessions 表。',
+        { type: 'code', lang: 'ts', title: 'authz-server.ts', code: M4_AUTHZ_TS },
+        { type: 'code', lang: 'text', title: '實際輸出（B=http://localhost:3002/api/v1）', code: M4_AUTHZ_OUT },
+        '逐站看六種請求各在哪裡被擋下。特別看「有 IDOR 的版本」：每站都通過、回 200，拿到的卻是別人的資料；不出錯、不留錯誤日誌，只能靠審查與測試找。',
+        { type: 'widget', name: 'reqflow', props: {
+          title: '同一個訂單端點，六種請求',
+          stations: ['路由：`GET /api/v1/orders/:id`', '認證：cookie 對應到誰', '授權（功能）：這個角色能用嗎', '授權（物件）：這筆訂單是你的嗎', '查資料庫並回應'],
+          requests: [
+            { label: '阿明看自己的 42', req: 'GET /api/v1/orders/42  Cookie: __Host-sid=token-amin', stopAt: null, status: '200 OK', body: '{"id":42,"userId":1,"item":"鍵盤","total":2490}', notes: ['', '查到阿明（id 1）。', '會員可以看訂單。', '`WHERE id = 42 AND user_id = 1` 查得到。', '回傳自己的訂單。'] },
+            { label: '沒帶 cookie', req: 'GET /api/v1/orders/42', stopAt: 1, status: '401 Unauthorized', body: '{"error":{"code":"UNAUTHENTICATED",…}}', notes: ['', '沒有 cookie，不知道你是誰。'] },
+            { label: 'session 已登出', req: 'GET /api/v1/orders/42  Cookie: __Host-sid=（已刪除的 ID）', stopAt: 1, status: '401 Unauthorized', body: '{"error":{"code":"UNAUTHENTICATED",…}}', notes: ['', 'sessions 表查不到這個 ID（4-1 第 9 步刪掉了）。'] },
+            { label: '阿明看小華的 43', req: 'GET /api/v1/orders/43  Cookie: __Host-sid=token-amin', stopAt: 3, status: '404 Not Found', body: '{"error":{"code":"NOT_FOUND","message":"找不到訂單",…}}', notes: ['', '查到阿明（id 1）。', '會員可以看訂單。', '`WHERE id = 43 AND user_id = 1` 查不到。回 404，不透露 43 存在。'] },
+            { label: '有 IDOR 的版本', req: 'GET /api/v1/unsafe/orders/43  Cookie: __Host-sid=token-amin', stopAt: null, status: '200 OK（但這是小華的訂單）', body: '{"id":43,"userId":2,"item":"耳機","total":5990}', notes: ['', '查到阿明（id 1）。', '會員可以看訂單。', '這一站其實不存在：程式沒有檢查，直接放行。', '`WHERE id = 43` 查到小華的訂單，原封不動回傳。'] },
+            { label: '會員打管理功能', req: 'GET /api/v1/admin/orders  Cookie: __Host-sid=token-amin', stopAt: 2, status: '403 Forbidden', body: '{"error":{"code":"FORBIDDEN","message":"沒有權限使用這個功能",…}}', notes: ['', '查到阿明，角色是 member。', '`requireRole(\'admin\')` 擋下。管理功能的存在不是秘密，回 403。'] },
+          ],
+        } },
+        { type: 'heading', id: 'where', text: '每一種操作都要檢查，不只讀取' },
+        { type: 'table', head: ['操作', '有洞的寫法', '修好的寫法'], rows: [
+          ['讀一筆', '`WHERE id = ?`', '`WHERE id = ? AND user_id = ?`，查不到回 404'],
+          ['列清單', '`SELECT * FROM orders LIMIT 20`', '`WHERE user_id = ?`，分頁照 2-2'],
+          ['修改、刪除', '`UPDATE … WHERE id = ?`', '`UPDATE … WHERE id = ? AND user_id = ?`，`changes` 是 0 就回 404'],
+          ['建立', 'body 裡的 `userId` 照單全收', '`userId` 一律取自 session，body 的同名欄位忽略或拒絕'],
+        ], caption: '原則：擁有者永遠來自伺服器知道的身分，不來自請求內容。' },
+        { type: 'heading', id: 'deep-authz', text: '深入：為什麼 IDOR 是 API 漏洞第一名' },
+        'OWASP API Security Top 10（2023）把物件層級授權失效排第 1，評為容易利用、容易發現、非常普遍。原因很樸素：每個端點都要記得檢查，漏掉一個就整個破功，而漏掉時程式照常回 200，沒有任何錯誤訊息提醒你。',
+        '把 id 換成 UUID 只能讓「猜」變難，擋不住「拿到」：id 可能出現在分享連結、日誌、別的 API 回應裡。OWASP 也說隨機 id 是加分，不是授權檢查的替代品。比較可靠的做法是把擁有者條件放進[[資料存取層]]的函式（見 3-2），讓「忘記加條件」在結構上很難發生，再用兩個測試帳號寫整合測試互相讀對方的資料（見 6-1）。',
+        '規格細節：RFC 9110 規定 401 必須帶 `WWW-Authenticate` 標頭。Bearer token 時 Hono 的 `jwt()` 會自動加；cookie session 沒有標準值可填，多數 API 只回 401 與錯誤 JSON。這是實務與規格的落差，前端看狀態碼與 `error.code` 判斷。',
+      ],
+    },
+    mistakes: [
+      { wrong: '只檢查「有沒有登入」，就讓請求直接用網址上的 id 查資料。', why: '登入只證明你是誰；任何會員都能把 42 改成 43 讀到別人的訂單，這就是 IDOR。', right: '查詢加上 `AND user_id = ?`，user_id 取自 session；查不到回 404。' },
+      { wrong: '前端把「管理」按鈕藏起來，後端的 `/admin/*` 沒加角色檢查。', why: '藏按鈕只是介面；任何人都能用 curl 直接打端點。', right: '後端每個管理端點掛 `requireRole(\'admin\')`，前端隱藏只是使用體驗。' },
+      { wrong: '沒登入回 403，沒權限回 401，兩個混著用。', why: '用戶端靠狀態碼決定下一步：401 該導去登入，403 該顯示「沒有權限」；混用會讓已登入的人被一直踢回登入頁。', right: '不知道是誰 → 401；知道是誰但不准 → 403；不想透露資料存在 → 404。' },
+    ],
+    practice: [
+      { level: '深入思考', type: 'reveal', q: ['你的 API 新增了「團隊」：訂單屬於團隊，團隊有 owner、member、viewer 三種角色。viewer 只能看，member 能改，owner 還能刪。現在要寫 `DELETE /api/v1/teams/:teamId/orders/:orderId`。列出你要做的每一個檢查，以及每一個失敗時回什麼狀態碼。'], answer: ['1. 認證：查 session，查不到 → 401。', '2. 團隊成員資格：查 `team_members` 有沒有（teamId, 目前使用者）這一列。沒有 → 404，不透露這個團隊存在。', '3. 角色：成員資格那一列的角色是不是 owner。是成員但不是 owner → 403；他本來就看得到這個團隊，隱藏沒有意義。', '4. 訂單屬於這個團隊：`DELETE FROM orders WHERE id = ? AND team_id = ?`，changes 是 0 → 404。容易漏的是這一步：只檢查使用者是 A 團隊的 owner，卻用網址上的 orderId 刪掉 B 團隊的訂單，這是換了形狀的 IDOR。', '5. 全部通過 → 204。補一個測試：A 團隊的 owner 刪 B 團隊的訂單，預期 404。'] },
+    ],
+    keypoints: [
+      '先認證後授權：不知道是誰回 401，知道是誰但不准回 403，不想透露資料存在回 404。',
+      '授權分兩層：功能層級看角色（middleware），物件層級看擁有者（寫進查詢條件）。',
+      'IDOR 不會報錯、只會外洩；擁有者一律取自 session，讀、列、改、刪、建都要檢查，並用兩個帳號寫測試。',
+    ],
+    sources: ['m4-rfc9110', 'm4-owasp-bola', 'm4-hono-factory', 'm4-hono-cookie', 'm4-owasp-session'],
+  },
+});
+</script>

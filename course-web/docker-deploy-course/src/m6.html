@@ -1,0 +1,412 @@
+<script>
+/* ==========================================================================
+   模組 6：CI/CD
+   ========================================================================== */
+defineTerms({
+  'CI': { en: 'Continuous Integration，持續整合', def: '每次把程式碼推上去，就由自動化流程建置、測試；在這本書裡還包含建出 image 並推到 registry。目的是讓「能不能用」在幾分鐘內就知道，而不是上線時才發現。', example: '推到 main 後，GitHub Actions 自動建出 `ghcr.io/you/shop-api:sha-3f9c2a1`。', lesson: '6-1' },
+  'CD': { en: 'Continuous Delivery／Continuous Deployment，持續交付／持續部署', def: '把 CI 產出的成品自動送上線的流程。持續交付是「隨時可以一鍵上線」，持續部署是「通過檢查就自動上線」。', example: 'image 推上 GHCR 後，部署 job 用 SSH 叫伺服器換成新 tag。', lesson: '6-1' },
+  'CI/CD': { en: 'CI/CD pipeline', def: 'CI 與 CD 串成的一整條自動化流程：推送 → 建置 → 測試 → 產出成品 → 部署。', example: '`git push` 之後五分鐘，新版就在線上。', lesson: '6-1' },
+  '回滾': { en: 'rollback', def: '新版上線後出問題時，退回上一個能用的版本。容器部署的回滾就是「改回上一個 image tag」，前提是舊 image 還在、資料庫還相容。', example: '`./switch.sh blue` 把流量切回舊版。', lesson: '6-2' },
+  '藍綠部署': { en: 'blue-green deployment', def: '同時準備兩套環境：一套在線上（例如藍），新版部署到另一套（綠），健康檢查通過後由反向代理一次把流量切過去；舊的那套留著待命，回滾就是切回去。', example: '藍跑 v1、綠跑 v2，Caddy 從 `app_blue` 改指 `app_green`。', lesson: '6-2' },
+  '滾動部署': { en: 'rolling deployment', def: '有好幾個相同容器時，一次只換掉一個（或一小批），換好、健康了再換下一個。全程都有容器在服務，但部署期間新舊版本並存。', example: '3 個容器依序換成 v2，每次只有 1 個在重啟。', lesson: '6-2' },
+});
+
+defineSources({
+  'm6-docker-ghcr': { title: 'Docker Docs：Push to multiple registries with GitHub Actions（login-action@v4、setup-buildx-action@v4、build-push-action@v7）', url: 'https://docs.docker.com/build/ci/github-actions/push-multi-registries/' },
+  'm6-docker-tags': { title: 'Docker Docs：Manage tags and labels with GitHub Actions（metadata-action@v6）', url: 'https://docs.docker.com/build/ci/github-actions/manage-tags-labels/' },
+  'm6-docker-cache': { title: 'Docker Docs：Cache management with GitHub Actions（type=gha）', url: 'https://docs.docker.com/build/ci/github-actions/cache/' },
+  'm6-metadata': { title: 'GitHub：docker/metadata-action（type=sha 預設 7 碼、latest=auto 規則、自動轉小寫）', url: 'https://github.com/docker/metadata-action' },
+  'm6-gh-publish': { title: 'GitHub Docs：Publishing Docker images（actions/checkout@v6、建議用 commit SHA 釘選 action）', url: 'https://docs.github.com/en/actions/tutorials/publish-packages/publish-docker-images' },
+  'm6-ghcr': { title: 'GitHub Docs：Working with the Container registry（預設私有、GITHUB_TOKEN、PAT classic）', url: 'https://docs.github.com/en/packages/working-with-a-github-packages-registry/working-with-the-container-registry' },
+  'm6-ghcr-billing': { title: 'GitHub Docs：GitHub Packages billing（公開套件免費；容器 image 儲存目前不收費）', url: 'https://docs.github.com/en/billing/concepts/product-billing/github-packages' },
+  'm6-trivy-incident': { title: 'Aqua Security：GHSA-69fq-xp46-6x23 Trivy 生態系供應鏈攻擊（2026-03）', url: 'https://github.com/aquasecurity/trivy/security/advisories/GHSA-69fq-xp46-6x23' },
+  'm6-compose-up': { title: 'Docker Docs：docker compose up（--wait、--wait-timeout、設定或 image 變了就重建）', url: 'https://docs.docker.com/reference/cli/docker/compose/up/' },
+  'm6-compose-deploy': { title: 'Docker Docs：Compose Deploy Specification（update_config、rollback_config、order）', url: 'https://docs.docker.com/reference/compose-file/deploy/' },
+  'm6-service-update': { title: 'Docker Docs：docker service update（--update-order、--rollback）', url: 'https://docs.docker.com/reference/cli/docker/service/update/' },
+  'm6-caddy-cli': { title: 'Caddy 文件：Command Line（caddy reload）', url: 'https://caddyserver.com/docs/command-line' },
+});
+
+/* 圖用的小工具：方框、箭頭 */
+function m6Box(x, y, w, h, color, title, sub) {
+  const look = color ? `style="fill:var(--${color})" class="stroke-ink"` : 'class="fill-surface stroke-ink"';
+  const ink = color ? ' class="on-color"' : '';
+  const ty = sub ? y + h / 2 - 4 : y + h / 2 + 7;
+  return `<rect x="${x}" y="${y}" width="${w}" height="${h}" ${look} stroke-width="3"/>`
+    + `<text x="${x + w / 2}" y="${ty}" text-anchor="middle" font-size="19" font-weight="900"${ink}>${title}</text>`
+    + (sub ? `<text x="${x + w / 2}" y="${y + h / 2 + 20}" text-anchor="middle" font-size="18"${ink}>${sub}</text>` : '');
+}
+function m6Marker(id) {
+  return `<defs><marker id="${id}" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" class="fill-ink"/></marker></defs>`;
+}
+function m6Line(d, id, dashed) { return `<path d="${d}" class="stroke-ink" stroke-width="3" fill="none"${dashed ? ' stroke-dasharray="8 6"' : ''} marker-end="url(#${id})"/>`; }
+
+const M6_WORKFLOW = `name: docker
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*.*.*']
+  pull_request:
+
+env:
+  REGISTRY: ghcr.io
+  IMAGE_NAME: \${{ github.repository }}
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v4
+
+      - name: Log in to GHCR
+        if: github.event_name != 'pull_request'
+        uses: docker/login-action@v4
+        with:
+          registry: \${{ env.REGISTRY }}
+          username: \${{ github.actor }}
+          password: \${{ secrets.GITHUB_TOKEN }}
+
+      - name: Docker metadata
+        id: meta
+        uses: docker/metadata-action@v6
+        with:
+          images: \${{ env.REGISTRY }}/\${{ env.IMAGE_NAME }}
+          tags: |
+            type=ref,event=branch
+            type=ref,event=pr
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+            type=sha
+
+      - name: Build and push
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          push: \${{ github.event_name != 'pull_request' }}
+          tags: \${{ steps.meta.outputs.tags }}
+          labels: \${{ steps.meta.outputs.labels }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+`;
+
+const M6_DEPLOY_JOB = `  deploy:
+    needs: build
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    environment: production
+    concurrency: production
+    steps:
+      - name: Deploy over SSH
+        env:
+          SSH_KEY: \${{ secrets.DEPLOY_SSH_KEY }}
+          KNOWN_HOSTS: \${{ secrets.DEPLOY_KNOWN_HOSTS }}
+          DEPLOY_HOST: \${{ vars.DEPLOY_HOST }}
+        run: |
+          install -m 700 -d ~/.ssh
+          printf '%s\\n' "$SSH_KEY" > ~/.ssh/deploy_key
+          chmod 600 ~/.ssh/deploy_key
+          printf '%s\\n' "$KNOWN_HOSTS" > ~/.ssh/known_hosts
+          ssh -i ~/.ssh/deploy_key "deploy@$DEPLOY_HOST" "/srv/shop/deploy.sh sha-\${GITHUB_SHA::7}"
+`;
+
+const M6_COMPOSE = `# /srv/shop/compose.yaml：一個 Caddy、兩套 app（藍、綠）
+x-app: &app
+  env_file: app.env
+  restart: unless-stopped
+  healthcheck:
+    test: ["CMD", "node", "-e", "fetch('http://localhost:3000/healthz').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"]
+    interval: 10s
+    timeout: 3s
+    retries: 3
+    start_period: 20s
+
+services:
+  caddy:
+    image: caddy:2
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./caddy:/etc/caddy
+      - caddy_data:/data
+    restart: unless-stopped
+
+  app_blue:
+    <<: *app
+    image: ghcr.io/you/shop-api:\${BLUE_TAG:-none}
+
+  app_green:
+    <<: *app
+    image: ghcr.io/you/shop-api:\${GREEN_TAG:-none}
+
+volumes:
+  caddy_data:
+`;
+
+const M6_DEPLOY_SH = `#!/usr/bin/env bash
+# 用法：./deploy.sh sha-3f9c2a1
+# 新版部署到「沒在接流量」的那一色，健康檢查通過才切換
+set -euo pipefail
+cd "$(dirname "$0")"
+TAG="$1"
+LIVE=$(cat live-color 2>/dev/null || echo blue)
+if [ "$LIVE" = blue ]; then NEXT=green; else NEXT=blue; fi
+NEXT_VAR="$(echo "$NEXT" | tr a-z A-Z)_TAG"
+
+# 1. 記下新 tag（compose 會自動讀同資料夾的 .env）
+touch .env
+grep -v "^$NEXT_VAR=" .env > .env.tmp || true
+echo "$NEXT_VAR=$TAG" >> .env.tmp
+mv .env.tmp .env
+
+# 2. 啟動新的一色，等健康檢查通過；失敗就停在這裡，流量完全沒動
+docker compose pull "app_$NEXT"
+if ! docker compose up -d --wait --wait-timeout 120 "app_$NEXT"; then
+  echo "app_$NEXT 健康檢查沒通過，流量維持在 $LIVE" >&2
+  docker compose logs --tail 50 "app_$NEXT" >&2
+  docker compose stop "app_$NEXT"
+  exit 1
+fi
+
+# 3. 切換代理，留下紀錄
+./switch.sh "$NEXT"
+echo "$(date -u +%FT%TZ) $NEXT $TAG" >> deploy-history.log
+`;
+
+const M6_SWITCH_SH = `#!/usr/bin/env bash
+# 用法：./switch.sh blue 或 ./switch.sh green；回滾也用它
+set -euo pipefail
+cd "$(dirname "$0")"
+COLOR="$1"
+case "$COLOR" in blue|green) ;; *) echo "只能是 blue 或 green" >&2; exit 2 ;; esac
+docker compose ps --status running --services | grep -qx "app_$COLOR" \\
+  || { echo "app_$COLOR 沒有在跑，不能切過去" >&2; exit 1; }
+printf 'shop.example.com {\\n\\treverse_proxy app_%s:3000\\n}\\n' "$COLOR" > caddy/Caddyfile
+docker compose exec caddy caddy reload --config /etc/caddy/Caddyfile
+echo "$COLOR" > live-color
+echo "流量已切到 $COLOR"
+`;
+
+defineLessons({
+  '6-1': {
+    goals: [
+      '說出 CI 與 CD 各管哪一段，以及 image 為什麼要在 CI 建、不在伺服器上建',
+      '看懂並寫出用 GitHub Actions 建 image、推到 GHCR 的 workflow',
+      '用 commit SHA 與版本號替 image 標 tag，說出只用 `latest` 的問題',
+    ],
+    analogy: {
+      text: ['連鎖餐廳不會讓每家分店各自熬湯底。中央廚房照同一份食譜熬好、封袋、貼上批號，送進冷凍倉庫，分店要用時領出來加熱。', '[[CI]] 就是中央廚房：每次你推送程式碼，它照 [[Dockerfile]] 建出 [[image]]，貼上 [[tag]]（批號），送進 [[registry]]（冷凍倉庫）。伺服器像分店，只負責把成品拉下來跑。'],
+      limit: ['批號一旦印上去就不會改；image 的 tag 卻可以被移到另一份 image 上，`main`、`latest` 每次推送都會換內容。真正不會變的「批號」是 image 的 digest（`sha256:…`），這課後面會講。'],
+    },
+    model: {
+      svg: `<svg viewBox="0 0 560 300" role="img" aria-label="CI/CD 的流程：開發者 git push，CI 建出 image，推到 GHCR 存放，伺服器拉下來執行。前三段屬於 CI，後兩段屬於 CD">
+        ${m6Marker('m6a1')}
+        ${m6Box(10, 40, 118, 90, 'm1', 'git push', '推上 main')}
+        ${m6Box(150, 40, 118, 90, 'm2', 'CI', '建 image')}
+        ${m6Box(290, 40, 118, 90, 'm4', 'GHCR', '存 image')}
+        ${m6Box(430, 40, 118, 90, 'm3', '伺服器', '拉下來跑')}
+        ${m6Line('M128 85 H148', 'm6a1')}${m6Line('M268 85 H288', 'm6a1')}${m6Line('M408 85 H428', 'm6a1')}
+        <rect x="10" y="160" width="398" height="50" style="fill:var(--m2)" class="stroke-ink" stroke-width="3"/>
+        <text x="209" y="192" text-anchor="middle" font-size="19" font-weight="900" class="on-color">CI：建置、測試、推送 image</text>
+        <rect x="290" y="226" width="258" height="50" style="fill:var(--m3)" class="stroke-ink" stroke-width="3"/>
+        <text x="419" y="258" text-anchor="middle" font-size="19" font-weight="900" class="on-color">CD：拉新 image 上線</text>
+      </svg>`,
+      caption: 'CI 的終點是 registry 裡一份貼好 tag 的 image；CD 從 registry 接手（6-2）。',
+    },
+    define: [
+      { term: 'CI', en: 'Continuous Integration，持續整合', def: '每次推送都自動建置、測試，並產出可部署的成品。', example: '推到 main 就自動建 image。' },
+      { term: 'CD', en: 'Continuous Delivery／Deployment', def: '把 CI 的成品自動或一鍵送上線。', example: '部署 job 叫伺服器換 tag。' },
+      { term: 'CI/CD', en: 'CI/CD pipeline', def: 'CI 與 CD 串起來的整條自動化流程。', example: '`git push` 五分鐘後上線。' },
+    ],
+    examples: {
+      blocks: [
+        'GitHub Actions 的基本結構（事件、job、step、secrets）在《Git 與 GitHub》6-1～6-3 已經教過，這課直接用。這裡只多一件事：CI 的產出從「測試通過」變成「一份可以部署的 image」。',
+        { type: 'table', head: ['做法', '在伺服器上 `docker build`', '在 CI 建好推到 registry'], rows: [
+          ['伺服器要裝什麼', '原始碼、建置工具、網路下載套件', '只要 Docker'],
+          ['每台跑的是不是同一份', '不一定：每台各建一次，套件版本可能不同', '是：大家拉同一個 digest'],
+          ['建置失敗時', '線上機器建到一半，服務可能受影響', '在 CI 失敗，線上不受影響'],
+          ['回滾', '要重新 checkout 舊版再建', '改回上一個 tag，幾秒拉完（6-2）'],
+          ['伺服器的負擔', '建置吃 CPU、記憶體、磁碟', '只負責執行'],
+        ], caption: '「建一次，到處跑」：image 只在 CI 建一次，之後每個環境都拉同一份。' },
+        { type: 'heading', id: 'worked', text: '完整範例：推到 main 就建 image、推上 GHCR' },
+        '情境：《後端 API 實作》做的 `shop-api` 已經有 [[Dockerfile]]（第 2 模組的寫法）。目標是推到 `main` 時自動建 image 推到 GitHub 的 container registry（GHCR），開 PR 時只建不推，打 `v1.4.2` 這種版本標籤時多出版本號 tag。',
+        { type: 'code', lang: 'yaml', title: '.github/workflows/docker.yml', code: M6_WORKFLOW },
+        { type: 'unverified', body: ['本機沒有 Docker，這個 workflow 依 Docker 與 GitHub 官方文件撰寫（action 版本查證於 2026-12-05），YAML 語法用 parser 檢查過，**未實際在 GitHub 上執行**。第一次用時，看 Actions 頁面的紀錄確認每個 step 都綠燈。'] },
+        '逐段讀：',
+        { type: 'list', items: [
+          '`permissions` 只開兩個：`contents: read` 讓 checkout 讀程式碼，`packages: write` 讓內建的 `GITHUB_TOKEN` 能推 image 到 GHCR。不用自己建 token，也不用把密碼放進 secrets。',
+          '`setup-buildx-action` 準備 BuildKit 建置器；後面的快取（`type=gha`）要靠它。',
+          '`login-action` 加了 `if`：PR 只檢查建不建得起來，不登入也不推送。',
+          '`metadata-action` 依觸發事件算出 tag 與標籤（label），交給下一步。`images` 用 `github.repository`，它會自動轉成小寫，因為 image 名稱不能有大寫。',
+          '`build-push-action` 真正建置；`push` 在 PR 時是 `false`。`cache-from`／`cache-to: type=gha` 把[[建置快取]]存在 GitHub Actions 的快取裡，下次只重建有變的層（2-2）。',
+        ] },
+        '下面模擬三種觸發事件。逐步播放，看哪幾步被略過、最後產生哪些 tag、GHCR 上多了什麼。',
+        { type: 'widget', name: 'm6ci', props: {
+          image: 'ghcr.io/you/shop-api',
+          steps: [
+            { id: 'checkout', name: 'Checkout', note: '把這次 commit 的程式碼抓到 runner 上。runner 是 GitHub 開給你的一台乾淨虛擬機，跑完就丟。' },
+            { id: 'buildx', name: 'Set up Buildx', note: '準備 BuildKit 建置器，才能用 GitHub Actions 的快取與多平台建置。' },
+            { id: 'login', name: 'Log in to GHCR', note: '用內建的 `GITHUB_TOKEN` 登入 `ghcr.io`。token 只在這次執行有效，跑完就失效。' },
+            { id: 'meta', name: 'Docker metadata', note: '依事件算出 tag。每個 tag 都會指向同一份 image。' },
+            { id: 'build', name: 'Build and push', note: '照 Dockerfile 建置。沒變的層直接從快取拿，有變的才重建；建好後推到 GHCR。' },
+          ],
+          events: [
+            { label: '推到 main', trigger: 'push 到 main（commit 3f9c2a1…）', skip: [], tags: ['main', 'sha-3f9c2a1'], notes: { meta: '分支推送產生兩個 tag：`main`（會跟著分支移動）與 `sha-3f9c2a1`（commit 的前 7 碼，不會再變）。分支推送預設**不會**產生 `latest`。' }, done: 'GHCR 上多了兩個 tag，都指向這次建出的 image。部署時用 `sha-3f9c2a1`：它只代表這一個 commit，出事時也知道要回到哪一個。' },
+            { label: '開 PR #12', trigger: 'pull_request #12', skip: ['login', 'push'], tags: ['pr-12', 'sha-9d04be7'], notes: { login: 'PR 不登入：`if: github.event_name != \'pull_request\'` 讓這一步直接略過。', meta: 'PR 產生 `pr-12` 這類 tag（示意；sha 值取自 PR 的合併 commit）。', build: '照樣完整建置一次，確認 Dockerfile 和程式在乾淨環境建得起來；`push: false`，建完不推送。' }, done: 'PR 檢查只回答一個問題：這個改動建得出 image 嗎？審查通過、合併進 main 後，main 那次推送才會產出要部署的 image。' },
+            { label: '打標籤 v1.4.2', trigger: 'push 標籤 v1.4.2', skip: [], tags: ['1.4.2', '1.4', 'latest', 'sha-3f9c2a1'], notes: { meta: '`type=semver` 產生 `1.4.2` 與 `1.4`；版本標籤事件在預設的 `latest=auto` 規則下也會加上 `latest`。`v` 前綴被拿掉了。' } , done: '同一個 commit 打標籤，`sha-3f9c2a1` 和 main 那次是同一個名字；內容相同時，建置大多直接用快取。想釘死某個版本的人用 `1.4.2`，想自動跟上修補版的人用 `1.4`。' },
+          ],
+        } },
+        { type: 'heading', id: 'tags', text: 'tag 是標籤，digest 才是身分證' },
+        { type: 'svg', svg: `<svg viewBox="0 0 560 330" role="img" aria-label="tag 與 digest 的關係：sha-3f9c2a1、main、1.4.2、1.4、latest 五個 tag 都指向同一份 digest 為 sha256:9b1e 的 image；上一版的 sha-77d0e4b 指向另一份 image。下次推送時 main 和 latest 會移走，sha 開頭的 tag 不會">
+          ${m6Marker('m6a2')}
+          ${['sha-3f9c2a1', 'main', '1.4.2', '1.4', 'latest'].map((t, i) => `<rect x="10" y="${16 + i * 52}" width="170" height="40" style="fill:var(--${i === 1 || i === 4 ? 'm4' : 'm0'})" class="stroke-ink" stroke-width="3"/><text x="95" y="${42 + i * 52}" text-anchor="middle" font-size="18" font-weight="900" class="on-color">${t}</text>`).join('')}
+          ${[0, 1, 2, 3, 4].map((i) => m6Line(`M180 ${36 + i * 52} L328 ${110 + (i - 2) * 14}`, 'm6a2')).join('')}
+          ${m6Box(330, 60, 220, 100, 'm2', 'image', 'sha256:9b1e…')}
+          <rect x="10" y="276" width="170" height="40" style="fill:var(--m0)" class="stroke-ink" stroke-width="3"/>
+          <text x="95" y="302" text-anchor="middle" font-size="18" font-weight="900" class="on-color">sha-77d0e4b</text>
+          ${m6Line('M180 296 H328', 'm6a2')}
+          ${m6Box(330, 266, 220, 60, '', '上一版 image', '')}
+          <text x="440" y="200" text-anchor="middle" font-size="18">橘色 tag 下次推送會移走</text>
+        </svg>`, caption: '五個 tag、一份 image。部署與回滾用不會移動的 `sha-…` tag；要絕對釘死時用 digest：`ghcr.io/you/shop-api@sha256:9b1e…`。' },
+        { type: 'table', head: ['tag', '會不會移動', '適合'], rows: [
+          ['`sha-3f9c2a1`', '不會（一個 commit 一個）', '部署、回滾、查「線上跑的是哪個 commit」'],
+          ['`1.4.2`', '慣例上不會', '給別人用的版本、發佈說明'],
+          ['`1.4`、`1`', '會，跟著最新的修補版', '想自動拿到修補版的使用者'],
+          ['`main`', '會，每次推送', '測試環境「永遠跑最新」'],
+          ['`latest`', '會；沒寫 tag 時 Docker 預設拉它', '本機試用；不要拿來部署'],
+        ] },
+        { type: 'heading', id: 'pull', text: '伺服器怎麼拉私有 image' },
+        'GHCR 的 image 第一次推送時預設是**私有**的。從 workflow 用 `GITHUB_TOKEN` 推送，image 會自動連結到那個 repo，權限跟著 repo 走。',
+        '伺服器上拉私有 image 要先登入。GitHub 文件寫明 GHCR 只接受 personal access token（classic）登入，伺服器只需要 `read:packages` 權限。token 放在環境變數，用 `--password-stdin` 傳，不要寫在指令參數裡（參數會留在 shell 歷史）。',
+        { type: 'code', lang: 'bash', title: '伺服器上：登入 GHCR 並拉 image（依官方文件，未實跑）', code: '# CR_PAT 先用 read -s 輸入或從秘密管理工具載入，不要寫進腳本\necho "$CR_PAT" | docker login ghcr.io -u your-github-name --password-stdin\ndocker pull ghcr.io/you/shop-api:sha-3f9c2a1' },
+        { type: 'heading', id: 'deep', text: '深入：workflow 本身也是攻擊面' },
+        '`uses: docker/login-action@v4` 的 `v4` 是 tag，而 tag 可以被改指到別的 commit。GitHub 官方文件建議把 action 釘在完整的 commit SHA 上，例如 `uses: docker/login-action@<40 碼 SHA> # v4`，註解留版本號給人看。這不是理論風險：2026 年 3 月，Trivy 的 `trivy-action` 有 76 個版本 tag 被攻擊者強制改指到惡意 commit，用 tag 引用的 workflow 在執行時把 runner 上的秘密送了出去；當時用 SHA 釘選（且是事件前建立的）的使用者不受影響。',
+        '釘 SHA 之後版本不會自己更新，所以要搭配 Dependabot 的 `github-actions` 更新（7-2），讓它開 PR 幫你換新的 SHA。另外兩個習慣同樣重要：`permissions` 只開需要的（這個 workflow 只有 `contents: read` 與 `packages: write`），以及不要讓來自 fork 的 PR 碰到秘密。',
+        { type: 'timely', body: ['GHCR 費用（查證於 2026-12-05）：公開套件免費，容器 image 的儲存與流量目前不收費；GitHub 表示改變前至少提前一個月通知。'] },
+      ],
+    },
+    mistakes: [
+      { wrong: '部署時寫 `image: ghcr.io/you/shop-api:latest`。', why: '`latest` 會移動：今天和明天拉到的可能不同，出事時也說不出線上跑的是哪個 commit，回滾不知道要回到哪裡。', right: '部署用 `sha-<commit>` 這種不會移動的 tag，或直接用 digest。' },
+      { wrong: '建一個有全部權限的 personal access token 放進 secrets，給 workflow 推 image。', why: '權限過大又長期有效，外洩時整個帳號的套件都能被改。', right: '用內建 `GITHUB_TOKEN`，在 job 寫 `permissions: packages: write`；伺服器拉取另外用只有 `read:packages` 的 token。' },
+      { wrong: 'CI 只跑測試，image 在伺服器上用 `git pull && docker build` 建。', why: '每台機器各建一次，套件版本、建置環境都可能不同；建置失敗或吃光資源時影響的是線上服務。', right: 'image 只在 CI 建一次推到 registry，伺服器只拉同一份來跑。' },
+    ],
+    practice: [
+      { level: '深入思考', type: 'reveal', q: ['你的 repo 同時有 `api/` 和 `web/` 兩個服務，各有自己的 Dockerfile。現在不管改哪個資料夾，兩個 image 都會重建、重推。你會怎麼改這個 workflow？改完之後，「線上跑的是哪個 commit」要怎麼回答？'], answer: ['第一步：拆成兩個 job（或用 matrix），每個 job 的 `context` 指向自己的資料夾、`images` 用不同名字，例如 `ghcr.io/you/shop-api` 與 `ghcr.io/you/shop-web`。', '第二步：只在相關檔案變動時才跑。可以拆成兩個 workflow，各自用 `on.push.paths` 限定 `api/**`、`web/**`；或在同一個 workflow 裡先判斷哪些路徑有變。共用的檔案（例如根目錄的 lockfile）要記得兩邊都列。', '副作用：兩個 image 的 `sha-` tag 不再永遠相同。只改 web 時，api 線上仍是舊 commit 的 tag。所以「線上跑哪個 commit」要分服務回答，部署紀錄（6-2 的 deploy-history.log）要記下每個服務各自的 tag。'] },
+    ],
+    keypoints: [
+      'image 只在 CI 建一次、推到 registry，每個環境都拉同一份。',
+      '用內建 `GITHUB_TOKEN` 加最小 `permissions` 推 GHCR；PR 只建不推。',
+      '部署用 `sha-` tag 或 digest，不用 `latest`；action 釘 commit SHA 並讓 Dependabot 更新。',
+    ],
+    sources: ['m6-docker-ghcr', 'm6-docker-tags', 'm6-docker-cache', 'm6-metadata', 'm6-gh-publish', 'm6-ghcr', 'm6-ghcr-billing', 'm6-trivy-incident'],
+  },
+
+  '6-2': {
+    goals: [
+      '比較重建、滾動、藍綠三種部署方式的停機時間與代價',
+      '在單台 VPS 用 Compose 與 Caddy 做藍綠部署，並用一個指令回滾',
+      '讓 CI 在 image 推好之後自動觸發部署，健康檢查沒過就不切流量',
+    ],
+    analogy: {
+      text: ['高速公路要換新路面有三種做法。全線封路施工最簡單，但封路期間沒人能過（重建）。一次封一條車道，其他車道照常通行，只是比較擠（[[滾動部署]]）。', '第三種是在旁邊蓋一條新路，驗收完把路標改過去；舊路先不拆，新路出問題就把路標改回來（[[藍綠部署]]）。改回路標就是[[回滾]]。'],
+      limit: ['兩條路可以同時通車，但你的服務通常只有一個資料庫。新舊版本同時在線、或切回舊版時，資料庫的結構必須兩個版本都看得懂，這是比喻裡沒有的限制（見本課「深入」）。'],
+    },
+    model: {
+      svg: `<svg viewBox="0 0 560 310" role="img" aria-label="藍綠部署：使用者連到反向代理，代理把流量送到綠色環境的 v2；藍色環境的 v1 仍在執行、處於待命，回滾時把代理切回藍色">
+        ${m6Marker('m6b1')}
+        ${m6Box(10, 110, 110, 80, '', '使用者', '')}
+        ${m6Box(160, 110, 150, 80, 'm5', '反向代理', 'Caddy')}
+        ${m6Box(370, 20, 180, 90, 'm2', '藍：v1', '待命')}
+        ${m6Box(370, 190, 180, 90, 'm3', '綠：v2', '接流量')}
+        ${m6Line('M120 150 H158', 'm6b1')}
+        ${m6Line('M310 170 L368 220', 'm6b1')}
+        ${m6Line('M310 130 L368 80', 'm6b1', true)}
+        <text x="270" y="72" text-anchor="middle" font-size="18">回滾時</text>
+        <text x="270" y="96" text-anchor="middle" font-size="18">切回這條</text>
+        <text x="280" y="302" text-anchor="middle" font-size="18">兩套都在跑，切換只改代理設定</text>
+      </svg>`,
+      caption: '藍綠的關鍵是「切換」與「部署」分開：新版先在旁邊跑起來、驗過，再花幾秒切流量。',
+    },
+    define: [
+      { term: '回滾', en: 'rollback', def: '退回上一個能用的版本。', example: '改回上一個 image tag。' },
+      { term: '藍綠部署', en: 'blue-green deployment', def: '兩套環境輪流上線，新版驗過才切流量，舊版留著待命。', example: 'Caddy 從藍改指綠。' },
+      { term: '滾動部署', en: 'rolling deployment', def: '多個容器一次換一個，全程有容器在服務。', example: '3 個容器依序換新。' },
+    ],
+    examples: {
+      blocks: [
+        { type: 'table', head: ['方式', '停機', '同時需要的資源', '新版壞掉時', '適合'], rows: [
+          ['重建（先停再啟）', '有：停舊到新的通過健康檢查', '一份', '服務整個掛掉，直到回滾完成', '個人專案、內部工具、可接受幾十秒中斷'],
+          ['[[滾動部署]]', '沒有，但容量暫時變少', '一份多一個', '停在第一個壞掉的容器，其他舊版照常', '有多個副本的服務、Swarm 或 Kubernetes'],
+          ['[[藍綠部署]]', '沒有', '兩份', '新版沒接過流量，使用者零影響', '單台 VPS 也做得到；要能快速回滾的服務'],
+        ], caption: '`docker compose up -d` 換 image 時，做的是第一種：先停舊容器、再建新容器（保留 volume）。' },
+        '下面的模擬用同一組選項比較三種做法。先選「v2 有 bug」，分別播放三種方式，看使用者在哪一種會遇到停機。',
+        { type: 'widget', name: 'm6deploy', props: {} },
+        { type: 'svg', svg: `<svg viewBox="0 0 560 250" role="img" aria-label="三種部署方式在時間軸上的可用性：重建在中間有一段停機；滾動全程可用但中間一段容量變少；藍綠全程可用，只在切換點改變版本">
+          <text x="10" y="58" font-size="18" font-weight="900">重建</text>
+          <rect x="90" y="34" width="170" height="40" style="fill:var(--m3)" class="stroke-ink" stroke-width="3"/>
+          <rect x="260" y="34" width="90" height="40" style="fill:var(--danger)" class="stroke-ink" stroke-width="3"/>
+          <text x="305" y="60" text-anchor="middle" font-size="18" font-weight="900" class="on-color">停機</text>
+          <rect x="350" y="34" width="200" height="40" style="fill:var(--m3)" class="stroke-ink" stroke-width="3"/>
+          <text x="10" y="128" font-size="18" font-weight="900">滾動</text>
+          <rect x="90" y="104" width="170" height="40" style="fill:var(--m3)" class="stroke-ink" stroke-width="3"/>
+          <rect x="260" y="104" width="160" height="40" style="fill:var(--m4)" class="stroke-ink" stroke-width="3"/>
+          <text x="340" y="130" text-anchor="middle" font-size="18" font-weight="900" class="on-color">容量變少</text>
+          <rect x="420" y="104" width="130" height="40" style="fill:var(--m3)" class="stroke-ink" stroke-width="3"/>
+          <text x="10" y="198" font-size="18" font-weight="900">藍綠</text>
+          <rect x="90" y="174" width="240" height="40" style="fill:var(--m3)" class="stroke-ink" stroke-width="3"/>
+          <rect x="330" y="174" width="220" height="40" style="fill:var(--m3)" class="stroke-ink" stroke-width="3"/>
+          <text x="210" y="200" text-anchor="middle" font-size="18" font-weight="900" class="on-color">藍接流量</text>
+          <text x="440" y="200" text-anchor="middle" font-size="18" font-weight="900" class="on-color">綠接流量</text>
+          <text x="320" y="242" text-anchor="middle" font-size="18">時間 →（綠色＝可正常服務）</text>
+        </svg>`, caption: '三條的長度相同，代表同一次部署；差別在中間那一段使用者看到什麼。' },
+        { type: 'heading', id: 'worked', text: '完整範例：單台 VPS 的藍綠部署' },
+        '情境延續 6-1：`shop-api` 每次推到 main 都會產出 `sha-…` tag 的 image。伺服器是 5-2 那台有 Caddy 做[[反向代理]]的 VPS。做法是 [[Compose]] 裡放兩個一樣的 app 服務（藍、綠），Caddy 只指向其中一個；部署永遠部署到「沒在接流量」的那一個。',
+        { type: 'code', lang: 'yaml', title: '/srv/shop/compose.yaml', code: M6_COMPOSE },
+        '`x-app` 加上 YAML 的錨點 `&app` 與合併 `<<: *app`，讓藍綠兩個服務共用設定。兩個 app 都不對外開埠，只有 Caddy 透過 Compose 的內部網路用服務名稱連它們（3-2）。[[健康檢查]]用 Node 內建的 `fetch` 打 `/healthz`，不用另外裝 curl。',
+        { type: 'code', lang: 'bash', title: '/srv/shop/deploy.sh', code: M6_DEPLOY_SH },
+        { type: 'code', lang: 'bash', title: '/srv/shop/switch.sh', code: M6_SWITCH_SH },
+        { type: 'unverified', body: ['本機沒有 Docker，`compose.yaml` 與兩支腳本依 Docker、Caddy 官方文件撰寫，YAML 與腳本語法檢查過，**未在真的伺服器上執行**。`docker compose ps --status running --services` 的輸出請先在自己的機器上確認。'] },
+        '部署與回滾的日常操作：',
+        { type: 'table', head: ['要做的事', '指令', '花多久'], rows: [
+          ['部署新版', '`./deploy.sh sha-3f9c2a1`', '拉 image ＋ 啟動 ＋ 健康檢查'],
+          ['剛上線就發現問題', '`./switch.sh blue`（切回還在跑的舊色）', '幾秒：只重新載入 Caddy'],
+          ['舊色已經停了，要回到某一版', '`./deploy.sh sha-77d0e4b`', '和部署新版一樣'],
+          ['觀察一段時間沒問題', '`docker compose stop app_blue`', '釋放記憶體；下次部署會用到它'],
+        ] },
+        { type: 'heading', id: 'cd', text: '把部署接到 CI 後面' },
+        '在 6-1 的 workflow 加一個 `deploy` job。`needs: build` 讓它等 image 推好；`environment: production` 可以在 GitHub 設定成需要人按核准才繼續（《Git 與 GitHub》6-3）；`concurrency` 讓兩次部署不會同時跑。',
+        { type: 'code', lang: 'yaml', title: '.github/workflows/docker.yml（接在 build job 後面）', code: M6_DEPLOY_JOB },
+        'SSH 私鑰與主機指紋放 secrets，主機位址放 variables。`known_hosts` 事先取得、比對過指紋再存；在 workflow 裡即時 `ssh-keyscan` 等於相信第一個回應的人。',
+        { type: 'heading', id: 'deep', text: '深入：回滾的前提是資料庫也回得去' },
+        '切回舊版只換程式，不會換資料。如果 v2 上線時把資料表的 `name` 欄位改名成 `full_name`，切回 v1 後 v1 找不到 `name`，回滾反而造成第二次事故。藍綠與滾動部署期間新舊版本同時在線，同樣有這個問題。',
+        '常見的解法是「先擴充、後收斂」（expand and contract）：第一次部署只新增 `full_name` 欄位並兩邊都寫；確定不會再回到舊版後，第二次部署才拿掉 `name`。每一次部署之後，前一版程式都還能在新的資料庫上正常跑，回滾才真的安全。',
+        { type: 'table', head: ['工具', '滾動或藍綠怎麼做', '備註'], rows: [
+          ['單機 `docker compose up`', '不做，直接重建容器', '規格有 `deploy.update_config`，但文件沒說單機 Compose 會照做；零停機用本課的藍綠腳本'],
+          ['Docker Swarm', '`docker service update --update-order start-first`；失敗可 `--update-failure-action rollback`', '內建滾動與回滾'],
+        ] },
+      ],
+    },
+    mistakes: [
+      { wrong: '部署腳本一開始就 `docker compose down`，再 `up` 新版。', why: '`down` 到新版通過健康檢查之間服務完全中斷；新版壞掉時舊容器已經刪了，回滾要再等一輪。', right: '新版在旁邊啟動、健康了再切流量（藍綠）；舊版留著待命，回滾只要切回去。' },
+      { wrong: '用 `sed -i` 改 Caddyfile，而 Caddyfile 是單一檔案的 bind mount。', why: '`sed -i` 是寫一個新檔再改名換掉，容器裡掛載的還是舊檔，reload 之後設定沒變，以為切了其實沒切。', right: '掛載整個資料夾（`./caddy:/etc/caddy`），或用 `>` 覆寫同一個檔案；切換後用 `curl` 確認回應來自新版。' },
+      { wrong: '新版加了資料庫 migration、刪掉舊欄位，出事時直接切回舊版。', why: '程式回去了，資料庫結構沒回去，舊版一啟動就錯。', right: '先擴充、後收斂：刪欄位留到確定不會回滾的下一次部署。' },
+    ],
+    practice: [
+      { level: '深入思考', type: 'reveal', q: ['你的 VPS 只有 1 GB 記憶體，`shop-api` 平常吃 600 MB。藍綠需要兩份同時跑，記憶體不夠。你還有哪些選擇？各自付出什麼代價？'], answer: ['選擇一：接受短暫停機，用重建。腳本先 `pull`（不影響線上），再 `up -d --wait`；停機只有「停舊到新的健康」那幾秒。代價是新版壞掉時服務會中斷到回滾完成，所以 `deploy-history.log` 要能讓你立刻知道上一個 tag。', '選擇二：只在部署那幾分鐘加 swap 撐過兩份並存。代價是部署期間兩個容器都變慢，且 swap 太小時可能觸發 OOM 把線上那份殺掉，要先在測試環境量過。', '選擇三：升級主機或改用 PaaS（5-3）。多花錢，換到平台內建的零停機部署與一鍵回滾。', '判斷標準：先算停機的代價（幾秒中斷有沒有人在意）、再算記憶體的錢。個人專案多半選一；有付費使用者的服務多半選三。'] },
+    ],
+    keypoints: [
+      '`docker compose up` 換 image 是先停再啟；要零停機就讓新版先在旁邊跑起來、健康了再切。',
+      '藍綠：部署到沒接流量的那一色，健康檢查通過才切代理；舊色待命，回滾就是切回去。',
+      '回滾只換程式不換資料：資料庫變更用先擴充、後收斂，讓前一版永遠能跑。',
+    ],
+    sources: ['m6-compose-up', 'm6-compose-deploy', 'm6-service-update', 'm6-caddy-cli', 'm6-gh-publish'],
+  },
+});
+</script>

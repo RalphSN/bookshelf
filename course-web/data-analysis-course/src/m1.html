@@ -1,0 +1,445 @@
+<script>
+/* ==========================================================================
+   模組 1：pandas 基本功
+   ========================================================================== */
+defineTerms({
+  'pandas': { en: 'pandas', def: 'Python 最常用的表格資料套件：讀寫 CSV、Excel、資料庫，篩選、分組、合併、計算。核心物件是 DataFrame 與 Series。', example: '`import pandas as pd`', lesson: '1-1' },
+  'DataFrame': { en: 'DataFrame', def: 'pandas 的二維表格：每一欄有欄名、每一列有索引標籤；同一欄的資料型別相同，不同欄可以不同。', example: '`pd.read_csv("sales.csv")` 讀出來的就是 DataFrame。', lesson: '1-1' },
+  'Series': { en: 'Series', def: '一維、有標籤的資料：一串值加上一組索引。DataFrame 的一欄就是一個 Series。', example: '`df["amount"]`', lesson: '1-1' },
+  '索引': { en: 'index', def: '每一列的標籤，用來找資料、對齊資料。沒有指定時是 0、1、2…；也可以用門市代號、日期等有意義的值。', example: '`df.set_index("id")`', lesson: '1-1' },
+  'loc': { en: 'loc', def: '用標籤（索引名稱、欄名）選取資料。切片會包含結尾。', example: '`df.loc["S02":"S04", "amount"]`', lesson: '1-2' },
+  'iloc': { en: 'iloc', def: '用位置（第幾列、第幾欄，從 0 開始）選取資料。切片不含結尾，和 Python 的 list 一樣。', example: '`df.iloc[1:4, 0]`', lesson: '1-2' },
+  '布林遮罩': { en: 'boolean mask', def: '每一列一個 True 或 False 的 Series，通常由條件算出來；拿去選取時只留下 True 的列。', example: '`df[df["amount"] > 150]`', lesson: '1-2' },
+  'CSV': { en: 'comma-separated values', def: '用逗號分隔欄位、一行一筆資料的純文字表格檔。任何程式都讀得懂，但不記錄型別與編碼。', example: '`month,store,amount`', lesson: '1-3' },
+  '字元編碼': { en: 'character encoding', def: '把文字存成位元組的規則。同一個「台」字，UTF-8 存成 3 個位元組，Big5 存成 2 個；用錯規則讀，就會亂碼或報錯。', example: '`encoding="utf-8-sig"`、`encoding="cp950"`', lesson: '1-3' },
+});
+
+defineSources({
+  'm1-pandas-dsintro': { title: 'pandas 文件：Intro to data structures', url: 'https://pandas.pydata.org/docs/user_guide/dsintro.html' },
+  'm1-pandas-v3': { title: 'pandas 文件：What’s new in 3.0.0（預設字串型別、Copy-on-Write）', url: 'https://pandas.pydata.org/docs/whatsnew/v3.0.0.html' },
+  'm1-pandas-indexing': { title: 'pandas 文件：Indexing and selecting data', url: 'https://pandas.pydata.org/docs/user_guide/indexing.html' },
+  'm1-pandas-cow': { title: 'pandas 文件：Copy-on-Write (CoW)', url: 'https://pandas.pydata.org/docs/user_guide/copy_on_write.html' },
+  'm1-pandas-io': { title: 'pandas 文件：IO tools（read_csv 參數）', url: 'https://pandas.pydata.org/docs/user_guide/io.html' },
+  'm1-pandas-readsql': { title: 'pandas 文件：read_sql（con 與 params）', url: 'https://pandas.pydata.org/docs/reference/api/pandas.read_sql.html' },
+  'm1-pandas-readexcel': { title: 'pandas 文件：read_excel（engine、sheet_name）', url: 'https://pandas.pydata.org/docs/reference/api/pandas.read_excel.html' },
+  'm1-py-codecs': { title: 'Python 文件：codecs 標準編碼（cp950、utf-8-sig）', url: 'https://docs.python.org/3/library/codecs.html#standard-encodings' },
+});
+
+/* 圖用的小工具 */
+function m1Box(x, y, w, h, color, title, sub) {
+  const look = color ? `style="fill:var(--${color})" class="stroke-ink"` : 'class="fill-surface stroke-ink"';
+  const ink = color ? ' class="on-color"' : '';
+  const ty = sub ? y + h / 2 - 4 : y + h / 2 + 7;
+  return `<rect x="${x}" y="${y}" width="${w}" height="${h}" ${look} stroke-width="3"/>`
+    + `<text x="${x + w / 2}" y="${ty}" text-anchor="middle" font-size="19" font-weight="900"${ink}>${title}</text>`
+    + (sub ? `<text x="${x + w / 2}" y="${y + h / 2 + 20}" text-anchor="middle" font-size="18"${ink}>${sub}</text>` : '');
+}
+function m1Marker(id) {
+  return `<defs><marker id="${id}" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" class="fill-ink"/></marker></defs>`;
+}
+function m1Line(d, id) { return `<path d="${d}" class="stroke-ink" stroke-width="3" fill="none" marker-end="url(#${id})"/>`; }
+
+/* 1-1 心智模型：標出欄名、索引、值與一欄 Series 的表格 */
+function m1AnatomySvg() {
+  const cols = ['city', 'staff', 'amount'];
+  const rows = [['S01', 'Taipei', 9, 268], ['S02', 'Taipei', 6, 201], ['S03', 'Taichung', 8, 171], ['S04', 'Taichung', 5, 133]];
+  const colX = [190, 300, 410];
+  const head = cols.map((c, j) => `<rect x="${colX[j]}" y="70" width="110" height="40" ${j === 2 ? 'style="fill:var(--m3)" class="stroke-ink"' : 'class="fill-bg stroke-ink"'} stroke-width="2"/><text x="${colX[j] + 55}" y="97" text-anchor="middle" font-size="18" font-weight="900"${j === 2 ? ' class="on-color"' : ''}>${c}</text>`).join('');
+  const body = rows.map((r, i) => {
+    const y = 110 + i * 40;
+    return `<rect x="100" y="${y}" width="90" height="40" class="fill-bg stroke-ink" stroke-width="2"/><text x="145" y="${y + 27}" text-anchor="middle" font-size="18" font-weight="900">${r[0]}</text>`
+      + r.slice(1).map((v, j) => `<rect x="${colX[j]}" y="${y}" width="110" height="40" ${j === 2 ? 'style="fill:var(--m3)" class="stroke-ink"' : 'class="fill-surface stroke-ink"'} stroke-width="2"/><text x="${colX[j] + 55}" y="${y + 27}" text-anchor="middle" font-size="18"${j === 2 ? ' class="on-color"' : ''}>${v}</text>`).join('');
+  }).join('');
+  return `<svg viewBox="0 0 560 340" role="img" aria-label="DataFrame 的結構：上方一排是欄名 city、staff、amount；左邊一欄是索引 S01 到 S04；中間是值。amount 這一整欄被標成綠色，代表取出一欄就是一個 Series">
+    ${m1Marker('m1a1')}
+    <text x="355" y="40" text-anchor="middle" font-size="18" font-weight="900">欄名 columns</text>
+    ${m1Line('M355 48 V66', 'm1a1')}
+    <text x="48" y="185" text-anchor="middle" font-size="18" font-weight="900">索引</text>
+    <text x="48" y="208" text-anchor="middle" font-size="18">index</text>
+    ${m1Line('M78 195 H97', 'm1a1')}
+    ${head}${body}
+    <text x="245" y="318" text-anchor="middle" font-size="18">值 values</text>
+    ${m1Line('M245 300 V274', 'm1a1')}
+    <text x="465" y="318" text-anchor="middle" font-size="18" font-weight="900">一欄 → Series</text>
+  </svg>`;
+}
+
+/* 1-1 索引對齊：兩個 Series 相加依標籤配對 */
+function m1AlignSvg() {
+  const color = { 'Taipei Main': 'm2', Ximen: 'm4', Zhongshan: 'm5', 'Taipei 101': 'm6' };
+  const panel = (x, title, items) => `<rect x="${x}" y="30" width="160" height="36" class="fill-bg stroke-ink" stroke-width="2"/><text x="${x + 80}" y="55" text-anchor="middle" font-size="18" font-weight="900">${title}</text>`
+    + items.map(([label, v], i) => {
+      const y = 66 + i * 36;
+      return `<rect x="${x}" y="${y}" width="160" height="36" style="fill:var(--${color[label]})" class="stroke-ink" stroke-width="2"/><text x="${x + 8}" y="${y + 24}" font-size="18" class="on-color">${label}</text><text x="${x + 152}" y="${y + 24}" text-anchor="end" font-size="18" font-weight="900" class="on-color">${v}</text>`;
+    }).join('');
+  return `<svg viewBox="0 0 560 270" role="img" aria-label="兩個 Series 相加時依索引標籤配對：平日 Taipei Main 312、Ximen 158、Zhongshan 147；週末 Ximen 201、Taipei Main 268、Taipei 101 133。相加結果 Taipei 101 是 NaN、Taipei Main 580、Ximen 359、Zhongshan 是 NaN，因為只有一邊有的標籤配不到">
+    ${panel(10, '平日', [['Taipei Main', 312], ['Ximen', 158], ['Zhongshan', 147]])}
+    <text x="185" y="140" text-anchor="middle" font-size="24" font-weight="900">+</text>
+    ${panel(200, '週末', [['Ximen', 201], ['Taipei Main', 268], ['Taipei 101', 133]])}
+    <text x="375" y="140" text-anchor="middle" font-size="24" font-weight="900">=</text>
+    ${panel(390, '相加', [['Taipei 101', 'NaN'], ['Taipei Main', 580], ['Ximen', 359], ['Zhongshan', 'NaN']])}
+    <text x="280" y="250" text-anchor="middle" font-size="18">同色＝同一個標籤；依標籤配對，不看位置</text>
+  </svg>`;
+}
+
+/* 1-2 心智模型：三種選法的迷你表格 */
+function m1ThreeWaysSvg() {
+  const panels = [
+    { x: 10, title: 'loc：用標籤', left: ['S01', 'S02', 'S03', 'S04', 'S05'], on: [1, 2, 3], code: "['S02':'S04']" },
+    { x: 197, title: 'iloc：用位置', left: ['0', '1', '2', '3', '4'], on: [1, 2, 3], code: '[1:4]' },
+    { x: 384, title: '遮罩：用條件', left: ['True', 'False', 'True', 'False', 'True'], on: [0, 2, 4], code: '[amount > 150]' },
+  ];
+  const draw = (p) => {
+    const head = `<text x="${p.x + 82}" y="30" text-anchor="middle" font-size="19" font-weight="900">${p.title}</text>`
+      + `<rect x="${p.x}" y="44" width="164" height="30" class="fill-bg stroke-ink" stroke-width="2"/>`;
+    const rows = p.left.map((lab, i) => {
+      const y = 74 + i * 30;
+      const isOn = p.on.includes(i);
+      const look = isOn ? 'style="fill:var(--m3)" class="stroke-ink"' : 'class="fill-surface stroke-ink"';
+      return `<rect x="${p.x}" y="${y}" width="64" height="30" class="fill-bg stroke-ink" stroke-width="2"/><text x="${p.x + 32}" y="${y + 21}" text-anchor="middle" font-size="18" font-weight="900">${lab}</text>`
+        + `<rect x="${p.x + 64}" y="${y}" width="100" height="30" ${look} stroke-width="2"/>`;
+    }).join('');
+    return head + rows + `<text x="${p.x + 82}" y="256" text-anchor="middle" font-size="18" font-weight="900">${p.code}</text>`;
+  };
+  return `<svg viewBox="0 0 560 275" role="img" aria-label="三種選列的方法：loc 用索引標籤 S02 到 S04，包含 S04；iloc 用位置 1 到 4，不含 4；兩者選到同樣三列。布林遮罩用條件 amount 大於 150，每列算出 True 或 False，只留下 True 的第 0、2、4 列">${panels.map(draw).join('')}</svg>`;
+}
+
+const M1_STATIONS = {
+  columns: ['line', 'riders', 'transfer'],
+  index: ['Taipei Main', 'Ximen', 'Zhongshan', 'Taipei 101', 'Zhongxiao Fuxing'],
+  rows: [['BL', 312, 'True'], ['BL', 158, 'True'], ['R', 147, 'True'], ['R', 96, 'False'], ['BR', 71, 'True']],
+};
+
+const M1_STORES_CSV = `id,city,area,staff,amount
+S01,Taipei,120,9,268
+S02,Taipei,85,6,201
+S03,Taichung,140,8,171
+S04,Taichung,95,5,133
+S05,Kaohsiung,110,7,140
+S06,Tainan,70,4,110
+S07,Taipei,60,4,96
+S08,Hsinchu,90,6,152
+`;
+const M1_STORES = {
+  indexName: 'id',
+  columns: ['city', 'area', 'staff', 'amount'],
+  index: ['S01', 'S02', 'S03', 'S04', 'S05', 'S06', 'S07', 'S08'],
+  rows: [['Taipei', 120, 9, 268], ['Taipei', 85, 6, 201], ['Taichung', 140, 8, 171], ['Taichung', 95, 5, 133], ['Kaohsiung', 110, 7, 140], ['Tainan', 70, 4, 110], ['Taipei', 60, 4, 96], ['Hsinchu', 90, 6, 152]],
+};
+
+const M1_ORDERS_CSV = `order_date,store,amount
+2026/11/01,台北信義,"12,800"
+2026/11/01,台中公益,"8,450"
+2026/11/02,台北信義,"15,200"
+2026/11/02,高雄巨蛋,"9,900"
+2026/11/03,台中公益,"7,300"
+`;
+
+defineLessons({
+  '1-1': {
+    goals: [
+      '指出 DataFrame 的欄名、索引、值，以及哪些東西是 Series',
+      '說出「一欄一種型別」對計算與效能的意義',
+      '預期兩個 Series 相加時會依索引標籤對齊',
+    ],
+    analogy: {
+      text: ['[[DataFrame]] 像一個有標籤的置物櫃牆：上方每一行貼著欄名（line、riders），左邊每一層貼著名牌（[[索引]]），每一格放一個值。拿東西時說「Ximen 那層、riders 那行」，不用數第幾格。', '把一整行（一欄）拆下來，就是一條附名牌的抽屜：[[Series]]。'],
+      limit: ['真的置物櫃每格都能放任何東西；DataFrame 的同一欄只能放同一種型別。一欄混了數字和文字，整欄就會變成文字，沒辦法直接加總。'],
+    },
+    model: {
+      svg: m1AnatomySvg(),
+      caption: '三個部分：欄名（columns）、索引（index）、值（values）。取出一欄，帶著索引一起出來，就是 Series。',
+    },
+    define: [
+      { term: 'DataFrame', en: 'DataFrame', def: '有欄名與索引標籤的二維表格；同一欄同一種型別。', example: '`pd.read_csv("sales.csv")`' },
+      { term: 'Series', en: 'Series', def: '一串值加上一組索引；DataFrame 的一欄就是一個 Series。', example: '`df["riders"]`' },
+      { term: '索引', en: 'index', def: '每一列的標籤，用來找資料與對齊資料。', example: '`df.index`' },
+    ],
+    examples: {
+      blocks: [
+        '[[pandas]] 是 Python 處理表格的標準套件，慣例寫成 `import pandas as pd`。這一課只看它的核心物件長什麼樣；Python 的 list、dict 語法見《Python 完整入門》模組 2。',
+        { type: 'heading', id: 'build', text: '完整範例：從 dict 建一張捷運站表' },
+        '下面用五個捷運站做一張小表，數字是示意用的「每日進站千人次」，不是官方統計。dict 的每個鍵變成一欄，`index=` 給每一列一個名字。',
+        { type: 'widget', name: 'pyrun', props: {
+          title: '建立 DataFrame，看它的零件',
+          packages: ['pandas'],
+          code: "import pandas as pd\n\ndf = pd.DataFrame({\n    'line':  ['BL', 'BL', 'R', 'R', 'BR'],\n    'riders': [312, 158, 147, 96, 71],      # 每日進站，千人次（示意）\n    'transfer': [True, True, True, False, True],\n}, index=['Taipei Main', 'Ximen', 'Zhongshan', 'Taipei 101', 'Zhongxiao Fuxing'])\n\nprint(df)\nprint('shape:', df.shape)\nprint(df.dtypes)\n\ncol = df['riders']          # 取一欄：Series\nprint(type(col).__name__, col.name, col.dtype)\nrow = df.loc['Ximen']       # 取一列：也是 Series\nprint(type(row).__name__, row.name, row.dtype)",
+          note: '輸出重點：shape 是 `(5, 3)`；dtypes 是 line `str`、riders `int64`、transfer `bool`；取一欄得到 `Series riders int64`，取一列得到 `Series Ximen object`。',
+        } },
+        '注意最後兩行的差別。取一欄時型別還是 `int64`，因為同一欄本來就是同一種型別；取一列時，這一列橫跨文字、整數、布林三種型別，只好用最寬鬆的 `object` 裝。這是 pandas 以「欄」為主的設計，第一個深入段落會解釋原因。',
+        { type: 'heading', id: 'parts', text: '互動：點一個部位，看它在表格的哪裡' },
+        { type: 'widget', name: 'm1frame', props: {
+          ...M1_STATIONS,
+          parts: [
+            { label: '整個 DataFrame', cells: 'all', header: true, index: true, code: 'df.shape', out: '(5, 3)', note: '5 列 × 3 欄。欄名與索引不算在 shape 裡，它們是標籤，不是資料。' },
+            { label: '欄名 columns', header: true, code: 'df.columns', out: "Index(['line', 'riders', 'transfer'], dtype='str')", note: '欄名本身也是一個 Index 物件；pandas 3 起顯示 `dtype=\'str\'`。' },
+            { label: '索引 index', index: true, code: 'df.index', out: "Index(['Taipei Main', 'Ximen', 'Zhongshan', 'Taipei 101',\n       'Zhongxiao Fuxing'],\n      dtype='str')", note: '每一列的名牌。沒給 `index=` 時會是 `RangeIndex`：0、1、2…' },
+            { label: '一欄 → Series', cells: { cols: [1] }, code: "df['riders']", out: 'Taipei Main         312\nXimen               158\nZhongshan           147\nTaipei 101           96\nZhongxiao Fuxing     71\nName: riders, dtype: int64', note: '帶著索引一起出來。`Name: riders` 記得它原本是哪一欄。' },
+            { label: '一列 → Series', cells: { rows: [1] }, code: "df.loc['Ximen']", out: 'line          BL\nriders       158\ntransfer    True\nName: Ximen, dtype: object', note: '一列也是 Series，但這時欄名變成它的索引。型別混在一起，只好用 `object`。' },
+            { label: '一格', cells: { rows: [1], cols: [1] }, code: "df.loc['Ximen', 'riders']", out: 'np.int64(158)', note: '列標籤加欄名，拿到單一個值（numpy 的整數）。1-2 會把各種選法講完整。' },
+            { label: '只取值', cells: 'all', code: 'df.to_numpy()', out: "[['BL' 312 True]\n ['BL' 158 True]\n ['R' 147 True]\n ['R' 96 False]\n ['BR' 71 True]]", note: '拿掉所有標籤，只剩一個 numpy 陣列。混了型別，所以每格都變成 object。' },
+          ],
+        } },
+        { type: 'heading', id: 'align', text: '索引不只是名牌：它會對齊資料' },
+        '兩個 Series 做運算時，pandas 先依索引標籤配對，再計算；不看誰排在第幾個。配不到的標籤，結果是 NaN（Not a Number，代表缺值，2-1 會細講）。',
+        { type: 'svg', svg: m1AlignSvg(), caption: '平日表沒有 Taipei 101、週末表沒有 Zhongshan，相加後這兩站變 NaN。結果也依標籤排序。' },
+        { type: 'widget', name: 'pyrun', props: {
+          title: '依標籤對齊',
+          packages: ['pandas'],
+          code: "import pandas as pd\n\nweekday = pd.Series({'Taipei Main': 312, 'Ximen': 158, 'Zhongshan': 147})\nweekend = pd.Series({'Ximen': 201, 'Taipei Main': 268, 'Taipei 101': 133})\n\nprint(weekday + weekend)          # 依索引標籤對齊，不是依位置\nprint()\nprint(weekday.add(weekend, fill_value=0))   # 缺的一邊當 0",
+          note: '第一次輸出 Taipei 101、Zhongshan 是 NaN，Taipei Main 580、Ximen 359；第二次用 `fill_value=0`，Taipei 101 變 133、Zhongshan 變 147。整欄因為有 NaN 變成 float64。',
+        } },
+        { type: 'table', head: ['你想做的', '寫法', '得到'], rows: [
+          ['看幾列幾欄', '`df.shape`', 'tuple，例如 `(5, 3)`'],
+          ['看每欄型別', '`df.dtypes`', 'Series：欄名 → 型別'],
+          ['取一欄', '`df["riders"]`', 'Series'],
+          ['取多欄', '`df[["line", "riders"]]`', 'DataFrame（注意兩層中括號）'],
+          ['把某欄變成索引', '`df.set_index("id")`', '新的 DataFrame'],
+          ['把索引變回一欄', '`df.reset_index()`', '新的 DataFrame，索引回到 0、1、2…'],
+        ] },
+        { type: 'heading', id: 'sources', text: 'DataFrame 從哪裡來' },
+        '實務上很少手寫 dict 建表，多半是讀檔產生（1-3）。但認得幾種建立方式，看別人的程式時就知道資料長什麼形狀。',
+        { type: 'table', head: ['來源', '寫法', '每一個元素變成'], rows: [
+          ['欄為主的 dict', "`pd.DataFrame({'a': [1, 2], 'b': [3, 4]})`", '一欄'],
+          ['列為主的 list of dict（API 回傳的 JSON 常見）', "`pd.DataFrame([{'a': 1, 'b': 3}, {'a': 2, 'b': 4}])`", '一列；缺的鍵變 NaN'],
+          ['CSV、Excel、資料庫', "`pd.read_csv('sales.csv')`", '一列一筆'],
+          ['幾個 Series', "`pd.concat([s1, s2], axis=1)`", '一欄，依索引對齊'],
+        ] },
+        '索引要用什麼，看你之後怎麼找資料。每列有唯一、穩定的代號（門市代號、訂單編號）時，設成索引可以直接 `df.loc["S03"]`；時間序列用日期當索引，6-1 的重取樣才用得上。沒有好的代號就留著預設的 0、1、2…，不要硬把會重複的欄位（例如城市）設成索引。',
+        { type: 'heading', id: 'deep', text: '深入：為什麼是「一欄一種型別」' },
+        'pandas 把每一欄存成一整塊連續的陣列（底層是 numpy 或 Arrow）。同一欄型別一致，`df["riders"].mean()` 就能用 C 寫的迴圈一次算完，比 Python 逐筆加快上百倍。代價是「取一列」要從每一欄各拿一個值、再湊成新的 Series，比取一欄慢，而且型別會退化成 `object`。',
+        '所以 pandas 的思考方式是整欄運算（向量化）：寫 `df["riders"] * 1000`，不要寫 for 迴圈一列一列乘。需要逐列處理的時候，通常代表有更好的整欄寫法，3-1 的 groupby 就是一例。',
+        'NaN 還會改變型別。整數欄只要出現一個 NaN，就會變成 float64，所以 riders 相加的結果顯示成 580.0 而不是 580。這不是算錯，是 numpy 的整數陣列裝不下「缺值」；2-1 會介紹可以放缺值的整數型別 `Int64`。',
+        '索引對齊也是一種取捨。好處是不怕順序：兩張表的門市順序不同，相加還是對的；壞處是標籤有一點點不同（`"Taipei "` 多一個空白、大小寫不同），就默默變成 NaN 而不報錯。所以運算後看到意外的 NaN，第一個懷疑對象是索引標籤不一致，2-2 會教怎麼清理文字。',
+        'pandas 3.0（2026 年 1 月）有兩個影響初學者的改變：文字欄預設是專用的 `str` 型別，不再是什麼都能裝的 `object`；Copy-on-Write 永遠開啟，從 DataFrame 取出的東西在行為上都像副本，改它不會影響原表（1-2 會看到這對指定值的影響）。網路上 2025 年以前的教學常常顯示 `object`，看到時知道是舊版就好。',
+      ],
+    },
+    mistakes: [
+      { wrong: "`df['line', 'riders']` 想取兩欄。", why: '一層中括號裡放逗號，pandas 會把它當成一個叫 `(\'line\', \'riders\')` 的欄名，結果是 KeyError。', right: "`df[['line', 'riders']]`：外層是選取，內層是欄名的 list。" },
+      { wrong: '以為兩個 Series 相加是照位置一對一相加。', why: '運算依索引標籤對齊，順序不同或標籤不一致時，結果會出現 NaN 或錯位。', right: '相加前確認兩邊索引一致；只有一邊有的標籤用 `add(..., fill_value=0)` 明確處理。' },
+      { wrong: '用 for 迴圈一列一列算新欄位。', why: '慢上百倍，而且取出的列是 `object` 型別，容易算錯。', right: "整欄運算：`df['riders_k'] = df['riders'] * 1000`。" },
+    ],
+    practice: [
+      { level: '深入思考', type: 'reveal', q: ['你有兩張月報：十月的 `oct` 和十一月的 `nov`，都是以門市代號為索引的 Series。十一月新開了 S09，十月關了 S06。主管要「各門市十一月比十月成長多少」。直接寫 `nov - oct` 會得到什麼？你會怎麼處理這兩家店，報告裡要怎麼寫？'], answer: ['`nov - oct` 依標籤對齊：S06 只有十月、S09 只有十一月，兩者結果都是 NaN；其他門市正常相減。整個結果會變成 float64。', '不要用 `fill_value=0` 一次蓋掉：S09 會變成「成長 = 十一月全部營業額」、S06 會變成「衰退 = 十月全部」，這兩個數字都不是成長，會誤導。', '比較好的做法是把可比較的門市（兩個月都有營業的）算成長，S06、S09 另外列出「關店」「新店」並寫原因。報告的總成長也要分開寫：同店成長 vs 含開關店的總額變化，這在零售業叫同店銷售（same-store sales）。'] },
+    ],
+    keypoints: [
+      'DataFrame＝欄名＋索引＋值；取一欄或一列都是 Series。',
+      '同一欄同一種型別，所以整欄運算快；取一列會退化成 object。',
+      'Series 運算依索引標籤對齊，配不到的變 NaN。',
+    ],
+    sources: ['m1-pandas-dsintro', 'm1-pandas-v3'],
+  },
+
+  '1-2': {
+    goals: [
+      '分辨 loc（標籤）與 iloc（位置），以及兩者切片結尾的差別',
+      '用布林遮罩篩出符合條件的列，多個條件用 & | 組合',
+      '用 loc 一步完成「篩選＋指定」，避開連鎖指定',
+    ],
+    analogy: {
+      text: ['電影院找座位有兩種說法：「G 排 12 號」是看座位上貼的標籤，這是 [[loc]]；「從前面數第 7 排、從左邊數第 12 個」是數位置，這是 [[iloc]]。座位標籤跳過 I 排、或中間有走道時，兩種說法就會指到不同的座位。', '[[布林遮罩]]像帶位員拿著名單：每個座位對一下「有沒有買票」，只留下有的。'],
+      limit: ['電影院的「G 排到 J 排」大家都知道包含 J 排；pandas 只有 loc 的標籤切片包含結尾，iloc 的位置切片不包含。這一點電影院比喻幫不上忙，要特別記。'],
+    },
+    model: {
+      svg: m1ThreeWaysSvg(),
+      caption: 'loc 和 iloc 寫法不同卻選到同樣三列：標籤切片含結尾，位置切片不含。遮罩則是逐列算 True／False。',
+    },
+    define: [
+      { term: 'loc', en: 'loc', def: '用標籤選取；切片包含結尾。', example: '`df.loc["S02":"S04", "amount"]`' },
+      { term: 'iloc', en: 'iloc', def: '用位置選取，從 0 開始；切片不含結尾。', example: '`df.iloc[1:4, 3]`' },
+      { term: '布林遮罩', en: 'boolean mask', def: '每列一個 True／False，選取時只留下 True。', example: '`df[df["amount"] > 150]`' },
+    ],
+    examples: {
+      blocks: [
+        '情境：八家門市的基本資料，索引是門市代號 S01–S08，欄位有城市、坪數（area）、員工數（staff）、十月營業額（amount，萬元）。',
+        { type: 'heading', id: 'explore', text: '互動：每種寫法選到哪些格' },
+        '點上排的程式碼，表格會標出選到的格子；標成黃色的列名與欄名就是被選到的標籤。下排可以自己組一個切片，切換 loc 與 iloc，比較「到 S04」和「到位置 3」差在哪。',
+        { type: 'widget', name: 'm1select', props: {
+          ...M1_STORES,
+          presets: [
+            { code: "df.loc['S03', 'amount']", rows: [2], cols: [3], shape: '一個值 171', note: '列標籤＋欄名。' },
+            { code: 'df.iloc[2, 3]', rows: [2], cols: [3], shape: '一個值 171', note: '第 2 列、第 3 欄（都從 0 數），和上一個是同一格。' },
+            { code: "df.loc['S02':'S04', ['city', 'amount']]", rows: [1, 2, 3], cols: [0, 3], shape: '3 列 × 2 欄', note: '標籤切片**包含** S04；欄用 list 挑不相鄰的兩欄。' },
+            { code: 'df.iloc[1:4, [0, 3]]', rows: [1, 2, 3], cols: [0, 3], shape: '3 列 × 2 欄', note: '位置 1、2、3，**不含** 4，結果和上一個一樣。' },
+            { code: "df.loc[:, 'area':'staff']", rows: [0, 1, 2, 3, 4, 5, 6, 7], cols: [1, 2], shape: '8 列 × 2 欄', note: '`:` 代表全部的列；欄也可以用標籤切片。' },
+            { code: "df[df['amount'] > 150]", rows: [0, 1, 2, 7], cols: [0, 1, 2, 3], mask: [true, true, true, false, false, false, false, true], shape: '4 列 × 4 欄', note: '右邊的 mask 欄是條件算出來的 True／False，只留下 True 的列。' },
+            { code: "df.loc[(df['city'] == 'Taipei') & (df['area'] >= 80), ['area', 'amount']]", rows: [0, 1], cols: [1, 3], mask: [true, true, false, false, false, false, false, false], shape: '2 列 × 2 欄', note: '兩個條件都要成立用 `&`，每個條件都要加括號。S07 在台北但只有 60 坪，被排除。' },
+            { code: 'df.iloc[-2:]', rows: [6, 7], cols: [0, 1, 2, 3], shape: '2 列 × 4 欄', note: '負數位置從尾巴數：最後兩列。' },
+          ],
+        } },
+        { type: 'heading', id: 'worked', text: '完整範例：選取與篩選' },
+        { type: 'widget', name: 'pyrun', props: {
+          title: 'loc 與 iloc',
+          packages: ['pandas'],
+          files: { 'stores.csv': M1_STORES_CSV },
+          code: "import pandas as pd\n\ndf = pd.read_csv('stores.csv', index_col='id')\n\nprint(df.loc['S03', 'amount'])            # 標籤：一格\nprint(df.iloc[2, 3])                      # 位置：同一格\nprint(df.loc['S02':'S04', ['city', 'amount']])   # 標籤切片：包含 S04\nprint(df.iloc[1:4, [0, 3]])               # 位置切片：不含第 4 列",
+          note: '輸出：兩次 171，接著兩張一模一樣的 3 列表（S02 Taipei 201、S03 Taichung 171、S04 Taichung 133）。',
+        } },
+        { type: 'widget', name: 'pyrun', props: {
+          title: '布林遮罩與一步指定',
+          packages: ['pandas'],
+          files: { 'stores.csv': M1_STORES_CSV },
+          code: "import pandas as pd\n\ndf = pd.read_csv('stores.csv', index_col='id')\n\nmask = df['amount'] > 150\nprint(mask)\nprint(df[mask])\n\nbig_taipei = (df['city'] == 'Taipei') & (df['area'] >= 80)\nprint(df.loc[big_taipei, ['area', 'amount']])\n\ndf.loc[df['staff'] <= 4, 'note'] = 'small'   # 用 loc 一步完成：篩選＋指定\nprint(df)",
+          note: '輸出：mask 是 S01、S02、S03、S08 為 True；篩出 4 列；台北大店是 S01、S02；最後 S06、S07 的 note 是 small，其他列是 NaN。',
+        } },
+        { type: 'table', head: ['條件寫法', '意思', '注意'], rows: [
+          ["`(a) & (b)`", '而且', '每個條件都要括號：`&` 的優先順序比 `==`、`>` 高'],
+          ["`(a) | (b)`", '或者', '不能寫 Python 的 `and`、`or`'],
+          ["`~(a)`", '不是', '例如 `~df["city"].isin(["Taipei"])`'],
+          ["`df['city'].isin(['Taipei', 'Hsinchu'])`", '在清單裡', '比一串 `|` 好讀'],
+          ["`df['amount'].between(100, 200)`", '介於（含兩端）', '等於 `(x >= 100) & (x <= 200)`'],
+          ["`df.query('city == \"Taipei\" and area >= 80')`", '用字串寫條件', '`query` 裡可以寫 and／or；欄名有空格要用反引號'],
+        ] },
+        { type: 'table', head: ['想要', '寫法'], rows: [
+          ['營業額前 3 名', "`df.nlargest(3, 'amount')`"],
+          ['台北或新竹的門市', "`df[df['city'].isin(['Taipei', 'Hsinchu'])]`"],
+          ['城市名稱含 ai', "`df[df['city'].str.contains('ai')]`"],
+          ['營業額有缺值的列', "`df[df['amount'].isna()]`"],
+          ['只要某幾欄、全部列', "`df[['city', 'amount']]` 或 `df.loc[:, ['city', 'amount']]`"],
+          ['讀或改單一格（最快）', "`df.at['S03', 'amount']`、`df.iat[2, 3]`"],
+        ], caption: '常用篩選速查：結果都在本機用 pandas 3.1.2 跑過。' },
+        '布林遮罩本身也是一個 Series，索引和 df 一樣，所以篩選其實是「依索引對齊、留下 True 的標籤」。這有兩個推論：遮罩可以先算好、取個名字（`big_taipei`）重複使用，讓程式好讀；遮罩必須來自同一張表或索引相同的表，拿別張表算出來的遮罩去篩，pandas 會先警告 `Boolean Series key will be reindexed`，遮罩缺了 df 有的標籤時，直接丟出 `IndexingError: Unalignable boolean Series`（本機 pandas 3.1.2 實測）。',
+        { type: 'heading', id: 'chained', text: '為什麼要「一步」指定' },
+        '想把營業額超過 150 的門市標成 top，很自然會寫 `df[df["amount"] > 150]["note"] = "top"`。這行先篩出一個新的表，再對新表的 note 欄指定值；原本的 df 完全沒變。pandas 3 會跳出 `ChainedAssignmentError` 警告，說這種連鎖指定「never works」。',
+        { type: 'svg', svg: `<svg viewBox="0 0 560 300" role="img" aria-label="兩種指定值的寫法：連鎖指定先用 df[mask] 產生暫時的副本，再改副本的 note 欄，原本的 df 沒變；用 loc 一步指定，直接改到原本的 df">
+          ${m1Marker('m1a2')}
+          <text x="10" y="28" font-size="19" font-weight="900">連鎖指定：改到副本</text>
+          ${m1Box(10, 44, 140, 76, '', 'df', '原本的表')}
+          ${m1Box(190, 44, 160, 76, 'm4', 'df[mask]', '暫時的副本')}
+          ${m1Box(390, 44, 160, 76, 'm7', "['note'] = 'x'", '只改到副本')}
+          ${m1Line('M150 82 H188', 'm1a2')}${m1Line('M350 82 H388', 'm1a2')}
+          <text x="10" y="148" font-size="18">df 沒變，還會出現 ChainedAssignmentError 警告</text>
+          <text x="10" y="190" font-size="19" font-weight="900">一步完成：用 loc</text>
+          ${m1Box(10, 206, 140, 76, '', 'df', '原本的表')}
+          ${m1Box(190, 206, 200, 76, 'm3', 'loc[遮罩, 欄]', "= 'x'")}
+          ${m1Box(430, 206, 120, 76, 'm3', 'df 被改', '原表更新')}
+          ${m1Line('M150 244 H188', 'm1a2')}${m1Line('M390 244 H428', 'm1a2')}
+        </svg>`, caption: '規則：要改原表，列和欄寫在同一個 `.loc[列, 欄]` 裡，一次指定完。' },
+        { type: 'heading', id: 'deep', text: '深入：Copy-on-Write 與「到底改到哪裡」' },
+        'pandas 3.0 起 Copy-on-Write 永遠開啟：任何選取的結果在行為上都是新物件，改它不會回頭影響原表。底層其實會先共用記憶體，等到真的要寫入時才複製，所以選取本身不會變慢。舊版那個時好時壞的 `SettingWithCopyWarning` 因此消失，換成明確的規則：只有 `df.loc[...] = ...`、`df[欄] = ...` 這種直接對 df 的指定才會改到 df。',
+        '反過來，想要一個獨立的子表繼續加工，就放心選出來用：`taipei = df[df["city"] == "Taipei"]` 之後對 `taipei` 加欄位，不會動到 df，也不再需要舊教學常見的 `.copy()`。',
+        '最後是單層中括號 `df[...]` 的雙重身分：放欄名（`df["city"]`）是選欄，放切片（`df[0:2]`）卻是選列，放布林 Series 又是篩列。這是為了方便而留下的歷史設計，讀程式時容易誤會。寫給別人看的程式，選列一律用 `loc` 或 `iloc` 明說，`df[...]` 只用在選欄和布林遮罩。',
+        '另一個邊界：loc 的標籤切片依「索引目前的順序」取一段，不是依大小。索引沒排序時，`df.loc["S02":"S04"]` 拿到的是 S02 出現的位置到 S04 出現的位置之間的所有列；索引有重複標籤時，切片甚至可能報錯。用標籤切片前先 `df.sort_index()` 比較保險。',
+      ],
+    },
+    mistakes: [
+      { wrong: "`df[df['city'] == 'Taipei' & df['area'] >= 80]`", why: '`&` 先算，變成 `\'Taipei\' & df[\'area\']`，出現 TypeError。', right: "每個條件加括號：`df[(df['city'] == 'Taipei') & (df['area'] >= 80)]`。" },
+      { wrong: "用 `and`、`or` 連接兩個條件。", why: 'Python 的 and 要整個 Series 變成單一 True／False，pandas 不知道要看哪一列，丟出「truth value of a Series is ambiguous」。', right: '逐列比較用 `&`、`|`、`~`；或改用 `df.query("... and ...")`。' },
+      { wrong: "`df[df['amount'] > 150]['note'] = 'top'`", why: '連鎖指定改到的是篩選出來的副本，原表不變；pandas 3 會警告 ChainedAssignmentError。', right: "`df.loc[df['amount'] > 150, 'note'] = 'top'`：列和欄寫在同一個 loc。" },
+    ],
+    practice: [
+      { level: '深入思考', type: 'reveal', q: ['門市表的索引原本是 S01–S08。同事為了排名寫了 `df = df.sort_values("amount", ascending=False)`，接著用 `df.iloc[0:3]` 和 `df.loc["S01":"S03"]` 想取「前三名」。兩個結果各是什麼？哪一個才是前三名？如果之後又 `reset_index()`，`df.loc[0:3]` 會拿到幾列？'], answer: ['排序後列的順序變成 S01(268)、S02(201)、S03(171)、S08(152)、S05(140)、S04(133)、S06(110)、S07(96)。`iloc[0:3]` 取位置 0、1、2：S01、S02、S03，正好是前三名。', '`loc["S01":"S03"]` 依索引目前的順序，從 S01 取到 S03，也是這三列；這裡碰巧一樣，是因為前三名的代號剛好連號。換一份資料（例如第三名是 S08），loc 版本就錯了：它取的是「S01 到 S03 之間」，不是「前三名」。排名要用位置，用 iloc 或 `head(3)`、`nlargest(3, "amount")`。', '`reset_index()` 後索引變成 0–7 的整數標籤。`df.loc[0:3]` 是標籤切片、包含結尾，拿到 0、1、2、3 共 4 列，比 `iloc[0:3]` 多一列。整數索引最容易讓人把 loc 當成 iloc，這時更要分清楚。'] },
+    ],
+    keypoints: [
+      'loc 用標籤、切片含結尾；iloc 用位置、切片不含結尾。',
+      '布林遮罩逐列算 True／False；多條件用 & | ~，每個條件加括號。',
+      '要改原表就寫 `df.loc[列, 欄] = 值` 一步完成；連鎖指定只會改到副本。',
+    ],
+    sources: ['m1-pandas-indexing', 'm1-pandas-cow', 'm1-pandas-v3'],
+  },
+
+  '1-3': {
+    goals: [
+      '用 read_csv 的參數處理千分位、日期、編碼',
+      '讀寫 Excel 的多個工作表，並知道需要額外套件',
+      '用 read_sql 加參數化查詢從資料庫讀資料',
+    ],
+    analogy: {
+      text: ['出國旅行帶一組萬用轉接頭：不管牆上是哪國插座，接上去都變成你的電器吃得下的插頭。pandas 的 `read_csv`、`read_excel`、`read_sql` 就是轉接頭，把各種來源都變成同一種 DataFrame。', '回程時再用 `to_csv`、`to_excel` 轉回別人看得懂的格式。'],
+      limit: ['轉接頭只換插頭形狀，不會換電壓。read_* 也一樣：千分位逗號、日期文字、[[字元編碼]]這些「電壓」問題，要你用參數告訴它，不然讀進來是錯的型別或亂碼。'],
+    },
+    model: {
+      svg: `<svg viewBox="0 0 560 300" role="img" aria-label="讀寫的中心是 DataFrame：左邊 CSV、Excel、資料庫透過 read 系列函式讀進來；右邊透過 to 系列函式寫成 CSV、Excel、Parquet">
+        ${m1Marker('m1a3')}
+        ${m1Box(10, 20, 130, 70, '', 'CSV', '.csv')}
+        ${m1Box(10, 110, 130, 70, '', 'Excel', '.xlsx')}
+        ${m1Box(10, 200, 130, 70, '', '資料庫', 'SQL 查詢')}
+        ${m1Box(215, 100, 130, 90, 'm2', 'DataFrame', '分析在這裡')}
+        ${m1Box(420, 20, 130, 70, '', 'CSV', '給任何人')}
+        ${m1Box(420, 110, 130, 70, '', 'Excel', '給同事')}
+        ${m1Box(420, 200, 130, 70, '', 'Parquet', '保留型別')}
+        ${m1Line('M140 55 L213 125', 'm1a3')}${m1Line('M140 145 H213', 'm1a3')}${m1Line('M140 235 L213 165', 'm1a3')}
+        ${m1Line('M345 125 L418 55', 'm1a3')}${m1Line('M345 145 H418', 'm1a3')}${m1Line('M345 165 L418 235', 'm1a3')}
+        <text x="177" y="292" text-anchor="middle" font-size="18" font-weight="900">read_*()</text>
+        <text x="382" y="292" text-anchor="middle" font-size="18" font-weight="900">to_*()</text>
+      </svg>`,
+      caption: '來源和去處各有一對函式：`read_csv`／`to_csv`、`read_excel`／`to_excel`、`read_sql`／`to_sql`。中間一律是 DataFrame。',
+    },
+    define: [
+      { term: 'CSV', en: 'comma-separated values', def: '逗號分隔欄位、一行一筆的純文字表格；不記錄型別與編碼。', example: '`month,store,amount`' },
+      { term: '字元編碼', en: 'character encoding', def: '把文字存成位元組的規則；讀錯規則就亂碼。', example: '`encoding="cp950"`' },
+    ],
+    examples: {
+      blocks: [
+        '這課只談分析用得到的讀寫；CSV 與 JSON 的格式細節見《自動化》3-2，用程式產出 Excel 報表見同書 3-3。',
+        { type: 'heading', id: 'csv', text: '完整範例：讀一份「長得很台灣」的 CSV' },
+        '情境：從 POS 後台匯出十一月的訂單，金額有千分位逗號，日期寫成 `2026/11/01`，門市名稱是中文。不加參數讀，金額會是文字、日期也是文字，加總只會把字串黏在一起。',
+        { type: 'widget', name: 'pyrun', props: {
+          title: 'read_csv 的三個常用參數',
+          packages: ['pandas'],
+          files: { 'orders.csv': M1_ORDERS_CSV },
+          code: "import pandas as pd\n\ndf = pd.read_csv(\n    'orders.csv',\n    thousands=',',                 # \"12,800\" → 12800\n    parse_dates=['order_date'],    # 文字 → 日期\n)\nprint(df.dtypes)\nprint(df)\nprint('total:', df['amount'].sum())\n\ndf.to_csv('orders_clean.csv', index=False, encoding='utf-8-sig')  # Excel 開啟不亂碼\nprint(open('orders_clean.csv', 'rb').read()[:12])",
+          note: '輸出：order_date 是 `datetime64[us]`、store 是 `str`、amount 是 `int64`；total 53650；最後一行開頭是 `b\'\\xef\\xbb\\xbforder_dat\'`，前三個位元組就是 BOM。',
+        } },
+        '最後兩行把整理好的表寫回 CSV。`index=False` 不把 0、1、2 的索引寫成一欄；`encoding="utf-8-sig"` 會在檔案開頭加 3 個位元組的 BOM（位元組順序記號），Excel 看到它才知道是 UTF-8，中文不會變亂碼。',
+        { type: 'table', head: ['參數', '用途', '例子'], rows: [
+          ['`encoding`', '檔案的字元編碼', '`"utf-8"`（預設）、`"utf-8-sig"`、`"cp950"`（Big5）'],
+          ['`thousands`', '千分位符號', '`","`'],
+          ['`parse_dates`', '要轉成日期的欄', '`["order_date"]`'],
+          ['`dtype`', '指定型別，避免被猜錯', '`{"zip": "str"}`：郵遞區號開頭的 0 不會不見'],
+          ['`usecols`', '只讀需要的欄', '`["store", "amount"]`'],
+          ['`na_values`', '哪些字串當成缺值', '`["-", "N/A", "無"]`'],
+          ['`sep`', '分隔符號', '`"\\t"`（TSV）、`";"`'],
+          ['`nrows`', '只讀前幾列，先看樣子', '`1000`'],
+        ], caption: '大檔案先用 `nrows=1000` 看一眼，參數調對了再讀全部。' },
+        { type: 'heading', id: 'encoding', text: '亂碼從哪裡來' },
+        { type: 'svg', svg: `<svg viewBox="0 0 560 260" role="img" aria-label="同一個「台」字在兩種編碼下的位元組不同：UTF-8 存成 E5 8F B0 三個位元組，是現在的標準；Big5（cp950）存成 A5 78 兩個位元組，是繁體中文版 Windows 舊程式常用的編碼。用錯的編碼讀，就會亂碼或出現 UnicodeDecodeError">
+          ${m1Marker('m1a4')}
+          <rect x="10" y="90" width="110" height="80" class="fill-surface stroke-ink" stroke-width="3"/>
+          <text x="65" y="145" text-anchor="middle" font-size="40" font-weight="900">台</text>
+          ${m1Box(200, 20, 350, 80, 'm3', 'UTF-8：E5 8F B0', '3 個位元組，現在的標準')}
+          ${m1Box(200, 160, 350, 80, 'm4', 'Big5（cp950）：A5 78', '2 個位元組，舊版 Windows 程式常用')}
+          ${m1Line('M120 115 L198 65', 'm1a4')}${m1Line('M120 145 L198 195', 'm1a4')}
+        </svg>`, caption: '用 UTF-8 去讀 Big5 檔，會在第一個中文字就出現 `UnicodeDecodeError: \'utf-8\' codec can\'t decode byte 0xa4`；這時改成 `encoding="cp950"`。' },
+        { type: 'table', head: ['症狀', '原因', '做法'], rows: [
+          ['`UnicodeDecodeError: \'utf-8\' codec can\'t decode byte 0xa4`', '檔案是 Big5（繁中 Windows 的 Excel「CSV」存法、政府舊系統）', '`read_csv(..., encoding="cp950")`'],
+          ['Excel 打開 pandas 寫的 CSV，中文變亂碼', 'UTF-8 檔沒有 BOM，Excel 猜錯', '`to_csv(..., encoding="utf-8-sig")`'],
+          ['第一個欄名前面多了奇怪字元 `\\ufeff`', '檔案有 BOM，卻用 `utf-8` 讀', '`encoding="utf-8-sig"` 讀'],
+        ] },
+        { type: 'heading', id: 'excel', text: 'Excel：需要多裝一個套件' },
+        '讀寫 `.xlsx` 要 openpyxl。在 0-2 建好的專案裡 `uv add openpyxl`。頁面裡的瀏覽器版 Python 沒有這個套件，下面這段請在本機執行。',
+        { type: 'code', lang: 'python', title: 'excel_summary.py（本機執行）', code: "import pandas as pd\n\nsheets = pd.read_excel('report.xlsx', sheet_name=None, engine='openpyxl')   # 全部工作表 → dict\nfor name, frame in sheets.items():\n    print(name, frame.shape)\n\nwith pd.ExcelWriter('summary.xlsx') as writer:\n    for name, frame in sheets.items():\n        frame.describe().to_excel(writer, sheet_name=name)" },
+        '`sheet_name=None` 一次讀進所有工作表，得到「工作表名稱 → DataFrame」的 dict；只要某一張就寫名稱或位置（`sheet_name="Nov"`、`sheet_name=0`）。寫入多張工作表要用 `ExcelWriter` 包起來，否則每次 `to_excel` 都會覆寫整個檔案。',
+        { type: 'heading', id: 'sql', text: '資料庫：read_sql 加參數' },
+        'SQL 本身在《資料庫與 SQL》教，GROUP BY 見 1-2、參數化查詢見 6-1。這裡示範把 SQL 查詢結果直接變成 DataFrame；為了能在頁面裡跑，先把 CSV 寫進記憶體中的 SQLite。',
+        { type: 'widget', name: 'pyrun', props: {
+          title: 'SQLite → DataFrame',
+          packages: ['pandas'],
+          files: { 'orders.csv': M1_ORDERS_CSV },
+          code: "import sqlite3\nimport pandas as pd\n\ncon = sqlite3.connect(':memory:')       # 練習用：記憶體裡的資料庫\npd.read_csv('orders.csv', thousands=',').to_sql('orders', con, index=False)\n\nsql = '''\nSELECT store, COUNT(*) AS orders, SUM(amount) AS total\nFROM orders\nWHERE amount >= ?\nGROUP BY store\nORDER BY total DESC\n'''\nprint(pd.read_sql(sql, con, params=(8000,)))\ncon.close()",
+          note: '輸出：台北信義 2 筆 28000、高雄巨蛋 1 筆 9900、台中公益 1 筆 8450（7300 那筆被 `>= 8000` 排除）。把 8000 改成 10000 再執行一次。',
+        } },
+        '門檻用 `?` 佔位、值放在 `params`，不要用 f-string 把值拼進 SQL：值來自使用者輸入時，拼字串會讓人塞進惡意的 SQL（SQL 注入）。連 SQLite 以外的資料庫，pandas 文件建議用 SQLAlchemy 建連線，帳號密碼從環境變數讀，不寫在程式裡。',
+        { type: 'heading', id: 'deep', text: '深入：CSV 的代價與更好的中繼格式' },
+        'CSV 不記錄型別：寫出去時日期變文字、郵遞區號 `0800` 變數字 800、缺值變空字串，下次讀回來又要重新指定一次參數。分析流程中間要存檔（例如清理完的資料給下一步用），可以改存 Parquet：`df.to_parquet("clean.parquet")`，型別、日期、缺值都原樣保留，檔案也小很多。它需要 pyarrow 套件（`uv add pyarrow`）。',
+        'CSV 仍然是交給別人的最好格式，因為任何工具都打得開。實務上的分工是：原始資料保留原檔、中間產物存 Parquet、最後給人看的輸出存 CSV（utf-8-sig）或 Excel。',
+        'Excel 的現況：pandas 3.1 的文件標示，未來 `.xlsx` 的預設讀取引擎會從 openpyxl 改成 calamine（速度較快）。本機實測 3.1.2 還沒出現警告；想固定行為就像上面的範例明確寫 `engine="openpyxl"`。',
+      ],
+    },
+    mistakes: [
+      { wrong: '讀 CSV 不看型別，直接 `df["amount"].sum()`。', why: '金額有千分位逗號時整欄是文字，`sum()` 會把字串接起來或報錯。', right: '讀完先看 `df.dtypes`；有逗號加 `thousands=","`，日期加 `parse_dates`。' },
+      { wrong: '`to_csv("out.csv")` 直接寄給用 Excel 的同事。', why: '沒有 BOM，Excel 會用錯的編碼打開，中文全變亂碼；而且多了一欄沒用的索引。', right: '`to_csv("out.csv", index=False, encoding="utf-8-sig")`，或直接 `to_excel`。' },
+      { wrong: '用 f-string 把篩選值拼進 SQL：`f"... WHERE store = \'{name}\'"`。', why: '值裡有單引號就會壞掉，值來自外部輸入時還會被 SQL 注入。', right: 'SQL 裡寫佔位符 `?`（SQLite），值放 `params=(name,)`。' },
+    ],
+    practice: [
+      { level: '深入思考', type: 'reveal', q: ['同事每個月寄一份 `門市月報.csv` 給你，你的程式一直正常。某個月突然出現 `UnicodeDecodeError`，同一個月的檔案用 Excel 打開卻很正常。可能發生了什麼？你要怎麼讓程式以後兩種情況都能讀？'], answer: ['Excel 開得正常，表示檔案本身沒壞，只是編碼和你的程式假設的不同。最常見的情況：同事換了電腦或另存的選項，從「CSV UTF-8」變成繁中 Windows 預設的「CSV（逗號分隔）」，也就是 cp950；或者反過來。', '查法：用 `open(path, "rb").read()[:20]` 看開頭位元組。開頭是 `EF BB BF` 是 UTF-8 加 BOM；出現 `A5`、`A4` 開頭的雙位元組多半是 Big5。', '程式改法：依序嘗試 `utf-8-sig`、`cp950`，第一個成功的就用，並把實際用到的編碼寫進日誌；兩個都失敗才報錯並附上檔名。不要用 `errors="ignore"` 硬讀，那會默默丟掉中文字，門市名稱錯了也不會發現。長期做法是和同事約好固定格式。'] },
+    ],
+    keypoints: [
+      'read_csv 讀完先看 dtypes；千分位用 thousands、日期用 parse_dates、編碼用 encoding。',
+      '給 Excel 的 CSV 用 `index=False, encoding="utf-8-sig"`；讀 Excel 要 openpyxl。',
+      'read_sql 用佔位符加 params，不要把值拼進 SQL。',
+    ],
+    sources: ['m1-pandas-io', 'm1-pandas-readexcel', 'm1-pandas-readsql', 'm1-py-codecs'],
+  },
+});
+</script>

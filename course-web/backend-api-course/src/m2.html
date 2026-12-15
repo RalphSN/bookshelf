@@ -1,0 +1,366 @@
+<script>
+/* ==========================================================================
+   模組 2：設計 REST API
+   ========================================================================== */
+defineTerms({
+  'REST': { en: 'Representational State Transfer', def: '一種設計網路服務的架構風格：把資料看成一個個有網址的資源，用統一的 HTTP 方法操作，伺服器不記住客戶端的狀態。日常說的「REST API」，多半指「名詞網址＋HTTP 方法＋JSON」這組慣例。', example: '`GET /api/v1/orders/42` 讀第 42 筆訂單。', lesson: '2-1' },
+  '資源': { en: 'resource', def: 'API 對外提供的一種東西，有自己的網址，例如訂單、顧客、商品。集合（所有訂單）和單筆（第 42 筆訂單）都是資源。', example: '`/orders`、`/orders/42`、`/orders/42/items`。', lesson: '2-1' },
+  '分頁': { en: 'pagination', def: '清單很長時，一次只回傳一部分，並告訴客戶端怎麼拿下一部分。', example: '`?limit=20`，回應帶 `nextCursor`。', lesson: '2-2' },
+  'cursor 分頁': { en: 'cursor-based pagination／keyset pagination', def: '用「上一頁最後一筆的位置」當書籤拿下一頁，而不是「跳過幾筆」。翻頁之間資料新增或刪除，也不會重複或漏掉。', example: '`?cursor=eyJpZCI6N30` 代表「從 id 7 之後」。', lesson: '2-2' },
+  '向後相容': { en: 'backward compatible', def: 'API 改版之後，還沒更新的舊客戶端照樣能用。新增選填欄位通常相容；刪欄位、改名、改型別不相容。', example: '回應多一個 `currency` 欄位，舊 App 忽略它，照常運作。', lesson: '2-3' },
+});
+
+defineSources({
+  'm2-fielding': { title: 'Roy Fielding（2000）博士論文第 5 章：Representational State Transfer', url: 'https://ics.uci.edu/~fielding/pubs/dissertation/rest_arch_style.htm' },
+  'm2-rfc9110': { title: 'RFC 9110：HTTP Semantics（安全與冪等方法、201 與 Location、405 與 Allow）', url: 'https://www.rfc-editor.org/rfc/rfc9110.html' },
+  'm2-hono-routing': { title: 'Hono 文件：Routing（app.route 分組）', url: 'https://hono.dev/docs/api/routing' },
+  'm2-sqlite-rowvalue': { title: 'SQLite：Row Values，3.1 Scrolling Window Queries（OFFSET 的代價）', url: 'https://www.sqlite.org/rowvalue.html' },
+  'm2-stripe-pagination': { title: 'Stripe API：Pagination（limit、starting_after、has_more）', url: 'https://docs.stripe.com/api/pagination' },
+  'm2-github-pagination': { title: 'GitHub Docs：Using pagination in the REST API（link 標頭、per_page）', url: 'https://docs.github.com/en/rest/using-the-rest-api/using-pagination-in-the-rest-api' },
+  'm2-github-versions': { title: 'GitHub Docs：API Versions（X-GitHub-Api-Version、破壞性與相容的改動）', url: 'https://docs.github.com/en/rest/about-the-rest-api/api-versions' },
+  'm2-stripe-versioning': { title: 'Stripe API：Versioning（日期版本、Stripe-Version 標頭）', url: 'https://docs.stripe.com/api/versioning' },
+  'm2-rfc9745': { title: 'RFC 9745：The Deprecation HTTP Response Header Field（2025-03）', url: 'https://www.rfc-editor.org/rfc/rfc9745.html' },
+  'm2-rfc8594': { title: 'RFC 8594：The Sunset HTTP Header Field', url: 'https://www.rfc-editor.org/rfc/rfc8594.html' },
+  'm2-hyrum': { title: 'Hyrum’s Law', url: 'https://www.hyrumslaw.com/' },
+});
+
+/* 圖用的小工具：方框、箭頭 */
+function m2Box(x, y, w, h, color, title, sub) {
+  const look = color ? `style="fill:var(--${color})" class="stroke-ink"` : 'class="fill-surface stroke-ink"';
+  const ink = color ? ' class="on-color"' : '';
+  const ty = sub ? y + h / 2 - 4 : y + h / 2 + 7;
+  return `<rect x="${x}" y="${y}" width="${w}" height="${h}" ${look} stroke-width="3"/>`
+    + `<text x="${x + w / 2}" y="${ty}" text-anchor="middle" font-size="19" font-weight="900"${ink}>${title}</text>`
+    + (sub ? `<text x="${x + w / 2}" y="${y + h / 2 + 20}" text-anchor="middle" font-size="18"${ink}>${sub}</text>` : '');
+}
+function m2Marker(id) {
+  return `<defs><marker id="${id}" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" class="fill-ink"/></marker></defs>`;
+}
+function m2Line(d, id) { return `<path d="${d}" class="stroke-ink" stroke-width="3" fill="none" marker-end="url(#${id})"/>`; }
+
+/* 2-2 長條圖：100 萬列、每頁 20 筆，查一頁的平均時間（ms，better-sqlite3 實測） */
+const M2_BENCH = [
+  { page: '第 1 頁', offset: 0.013, cursor: 0.005 },
+  { page: '第 500 頁', offset: 0.078, cursor: 0.003 },
+  { page: '第 2.5 萬頁', offset: 4.262, cursor: 0.007 },
+  { page: '第 5 萬頁', offset: 9.163, cursor: 0.004 },
+];
+function m2BenchBars() {
+  const base = 250;
+  const scale = 160 / 9.163;
+  return M2_BENCH.map((d, i) => {
+    const gx = 50 + i * 125;
+    const ho = Math.max(2, d.offset * scale);
+    const hc = Math.max(2, d.cursor * scale);
+    return `<rect x="${gx}" y="${base - ho}" width="36" height="${ho}" style="fill:var(--m7)" class="stroke-ink" stroke-width="2"/>`
+      + `<text x="${gx + 18}" y="${base - ho - 8}" text-anchor="middle" font-size="16" font-weight="900">${d.offset}</text>`
+      + `<rect x="${gx + 56}" y="${base - hc}" width="36" height="${hc}" style="fill:var(--m3)" class="stroke-ink" stroke-width="2"/>`
+      + `<text x="${gx + 74}" y="${base - hc - 8}" text-anchor="middle" font-size="16" font-weight="900">${d.cursor}</text>`
+      + `<text x="${gx + 46}" y="${base + 26}" text-anchor="middle" font-size="18">${d.page}</text>`;
+  }).join('');
+}
+
+const M2_ORDERS_TS = "import { Hono } from 'hono';\nimport { serve } from '@hono/node-server';\n\ntype Order = { id: number; customerId: number; status: 'pending' | 'paid' | 'cancelled'; total: number };\n\nconst orders = new Map<number, Order>([\n  [41, { id: 41, customerId: 7, status: 'paid', total: 1200 }],\n  [42, { id: 42, customerId: 7, status: 'pending', total: 860 }],\n]);\nlet nextId = 43;\n\nconst notFound = (id: number) => ({ error: { code: 'NOT_FOUND', message: `找不到訂單 ${id}`, details: [] } });\n\nconst api = new Hono();\n\napi.get('/orders', (c) => c.json({ data: [...orders.values()] }));\n\napi.post('/orders', async (c) => {\n  const body = await c.req.json<{ customerId: number; total: number }>();\n  const order: Order = { id: nextId++, customerId: body.customerId, status: 'pending', total: body.total };\n  orders.set(order.id, order);\n  c.header('Location', `/api/v1/orders/${order.id}`);\n  return c.json(order, 201);\n});\n\napi.get('/orders/:id', (c) => {\n  const id = Number(c.req.param('id'));\n  const order = orders.get(id);\n  return order ? c.json(order) : c.json(notFound(id), 404);\n});\n\napi.patch('/orders/:id', async (c) => {\n  const id = Number(c.req.param('id'));\n  const order = orders.get(id);\n  if (!order) return c.json(notFound(id), 404);\n  const changes = await c.req.json<{ status?: Order['status'] }>();\n  if (changes.status) order.status = changes.status; // 只改允許改的欄位；3-1 會換成 zod 驗證\n  return c.json(order);\n});\n\napi.delete('/orders/:id', (c) => {\n  const id = Number(c.req.param('id'));\n  return orders.delete(id) ? c.body(null, 204) : c.json(notFound(id), 404);\n});\n\n// 子資源：某位顧客的訂單\napi.get('/customers/:customerId/orders', (c) => {\n  const customerId = Number(c.req.param('customerId'));\n  return c.json({ data: [...orders.values()].filter((o) => o.customerId === customerId) });\n});\n\nconst app = new Hono();\napp.route('/api/v1', api);\n\nserve({ fetch: app.fetch, port: Number(process.env.PORT ?? 3000) }, (info) => console.log(`http://localhost:${info.port}`));\n";
+const M2_ORDERS_RUN = "$ node server.ts\nhttp://localhost:3000\n\n$ curl -i -X POST localhost:3000/api/v1/orders -H 'Content-Type: application/json' -d '{\"customerId\":7,\"total\":2450}'\nHTTP/1.1 201 Created\ncontent-type: application/json\nlocation: /api/v1/orders/43\n\n{\"id\":43,\"customerId\":7,\"status\":\"pending\",\"total\":2450}\n\n$ curl -X PATCH localhost:3000/api/v1/orders/43 -H 'Content-Type: application/json' -d '{\"status\":\"cancelled\"}'\n{\"id\":43,\"customerId\":7,\"status\":\"cancelled\",\"total\":2450}\n\n$ curl -i -X DELETE localhost:3000/api/v1/orders/41\nHTTP/1.1 204 No Content\n\n$ curl localhost:3000/api/v1/orders/41\n{\"error\":{\"code\":\"NOT_FOUND\",\"message\":\"找不到訂單 41\",\"details\":[]}}\n";
+const M2_PAGE_TS = "import { Hono } from 'hono';\nimport { serve } from '@hono/node-server';\nimport Database from 'better-sqlite3';\n\nconst db = new Database(':memory:');\ndb.exec(`CREATE TABLE orders (\n  id INTEGER PRIMARY KEY,\n  status TEXT NOT NULL,\n  total INTEGER NOT NULL,\n  created_at TEXT NOT NULL\n) STRICT;\nCREATE INDEX orders_created ON orders (created_at DESC, id DESC);`);\nconst insert = db.prepare('INSERT INTO orders (status, total, created_at) VALUES (?, ?, ?)');\nfor (let i = 1; i <= 12; i++) {\n  insert.run(i % 3 === 0 ? 'pending' : 'paid', i * 100, `2026-12-0${1 + (i % 3)}T0${i % 10}:00:00Z`);\n}\n\nconst DEFAULT_LIMIT = 20;\nconst MAX_LIMIT = 100;\nconst STATUSES = ['pending', 'paid', 'cancelled'];\n\ntype Cursor = { createdAt: string; id: number };\nconst encode = (c: Cursor) => Buffer.from(JSON.stringify(c)).toString('base64url');\nconst decode = (s: string): Cursor => JSON.parse(Buffer.from(s, 'base64url').toString());\n\nconst badRequest = (message: string) => ({ error: { code: 'INVALID_QUERY', message, details: [] } });\n\nconst app = new Hono();\n\napp.get('/api/v1/orders', (c) => {\n  const raw = Number(c.req.query('limit') ?? DEFAULT_LIMIT);\n  const limit = Number.isInteger(raw) && raw > 0 ? Math.min(raw, MAX_LIMIT) : DEFAULT_LIMIT;\n  const status = c.req.query('status');\n  if (status && !STATUSES.includes(status)) return c.json(badRequest(`status 只能是 ${STATUSES.join('、')}`), 400);\n\n  const where: string[] = [];\n  const params: (string | number)[] = [];\n  if (status) { where.push('status = ?'); params.push(status); }\n\n  const after = c.req.query('cursor');\n  if (after) {\n    let cur: Cursor;\n    try { cur = decode(after); } catch { return c.json(badRequest('cursor 格式不正確'), 400); }\n    // 排序是 created_at DESC, id DESC：下一頁要「比上一頁最後一筆更舊」\n    where.push('(created_at < ? OR (created_at = ? AND id < ?))');\n    params.push(cur.createdAt, cur.createdAt, cur.id);\n  }\n\n  const sql = `SELECT id, status, total, created_at AS createdAt FROM orders\n    ${where.length ? `WHERE ${where.join(' AND ')}` : ''}\n    ORDER BY created_at DESC, id DESC LIMIT ?`;\n  const rows = db.prepare(sql).all(...params, limit + 1) as { id: number; createdAt: string }[];\n\n  const hasMore = rows.length > limit;\n  const data = rows.slice(0, limit);\n  const last = data.at(-1);\n  return c.json({ data, nextCursor: hasMore && last ? encode({ createdAt: last.createdAt, id: last.id }) : null });\n});\n\nserve({ fetch: app.fetch, port: Number(process.env.PORT ?? 3000) }, (info) => console.log(`http://localhost:${info.port}`));\n";
+const M2_PAGE_RUN = "$ curl \"localhost:3000/api/v1/orders?limit=3\"\n{\"data\":[{\"id\":8,\"status\":\"paid\",\"total\":800,\"createdAt\":\"2026-12-03T08:00:00Z\"},{\"id\":5,\"status\":\"paid\",\"total\":500,\"createdAt\":\"2026-12-03T05:00:00Z\"},{\"id\":2,\"status\":\"paid\",\"total\":200,\"createdAt\":\"2026-12-03T02:00:00Z\"}],\"nextCursor\":\"eyJjcmVhdGVkQXQiOiIyMDI2LTEyLTAzVDAyOjAwOjAwWiIsImlkIjoyfQ\"}\n$ curl \"localhost:3000/api/v1/orders?limit=3&cursor=eyJjcmVhdGVkQXQiOiIyMDI2LTEyLTAzVDAyOjAwOjAwWiIsImlkIjoyfQ\"\n{\"data\":[{\"id\":11,\"status\":\"paid\",\"total\":1100,\"createdAt\":\"2026-12-03T01:00:00Z\"},{\"id\":7,\"status\":\"paid\",\"total\":700,\"createdAt\":\"2026-12-02T07:00:00Z\"},{\"id\":4,\"status\":\"paid\",\"total\":400,\"createdAt\":\"2026-12-02T04:00:00Z\"}],\"nextCursor\":\"eyJjcmVhdGVkQXQiOiIyMDI2LTEyLTAyVDA0OjAwOjAwWiIsImlkIjo0fQ\"}\n$ curl \"localhost:3000/api/v1/orders?status=shipped\"\n{\"error\":{\"code\":\"INVALID_QUERY\",\"message\":\"status 只能是 pending、paid、cancelled\",\"details\":[]}}\n";
+const M2_SORT_TS = "// 使用者給的 sort 值 → 寫死的 SQL 片段；表上沒有的一律拒絕\nconst SORTS = {\n  createdAt: 'created_at ASC, id ASC',\n  '-createdAt': 'created_at DESC, id DESC',\n  '-total': 'total DESC, id DESC',\n} as const;\ntype SortKey = keyof typeof SORTS;\n\nfunction isSortKey(value: string): value is SortKey {\n  return Object.hasOwn(SORTS, value);\n}\n\nexport function orderByFor(sort: string | undefined): string | null {\n  if (sort === undefined) return SORTS['-createdAt'];\n  return isSortKey(sort) ? SORTS[sort] : null; // null → 回 400\n}\n\nfor (const input of [undefined, '-total', 'total; DROP TABLE orders', 'constructor']) {\n  console.log(JSON.stringify(input), '→', orderByFor(input));\n}\n";
+const M2_SORT_RUN = "undefined → created_at DESC, id DESC\n\"-total\" → total DESC, id DESC\n\"total; DROP TABLE orders\" → null\n\"constructor\" → null\n";
+const M2_VER_TS = "import { Hono } from 'hono';\nimport { serve } from '@hono/node-server';\n\ntype OrderRow = { id: number; status: string; totalCents: number; currency: string };\nconst rows: OrderRow[] = [{ id: 42, status: 'paid', totalCents: 86000, currency: 'TWD' }];\n\n// v1：total 是整數（元）。舊的 App 還在用，不能改它的形狀\nconst v1 = new Hono();\nv1.use('*', async (c, next) => {\n  await next();\n  c.header('Deprecation', '@1798761600'); // 2027-01-01 00:00:00 UTC 起不建議使用\n  c.header('Sunset', 'Thu, 01 Jul 2027 00:00:00 GMT'); // 這天之後停止服務\n  c.header('Link', '<https://example.com/docs/migrate-v2>; rel=\"deprecation\"; type=\"text/html\"');\n});\nv1.get('/orders/:id', (c) => {\n  const o = rows.find((r) => r.id === Number(c.req.param('id')));\n  if (!o) return c.json({ error: { code: 'NOT_FOUND', message: '找不到訂單', details: [] } }, 404);\n  return c.json({ id: o.id, status: o.status, total: o.totalCents / 100 });\n});\n\n// v2：金額改成物件，帶幣別（破壞性變更，所以開新版本）\nconst v2 = new Hono();\nv2.get('/orders/:id', (c) => {\n  const o = rows.find((r) => r.id === Number(c.req.param('id')));\n  if (!o) return c.json({ error: { code: 'NOT_FOUND', message: '找不到訂單', details: [] } }, 404);\n  return c.json({ id: o.id, status: o.status, amount: { value: o.totalCents, currency: o.currency } });\n});\n\nconst app = new Hono();\napp.route('/api/v1', v1);\napp.route('/api/v2', v2);\n\nserve({ fetch: app.fetch, port: Number(process.env.PORT ?? 3000) }, (info) => console.log(`http://localhost:${info.port}`));\n";
+const M2_VER_RUN = "$ curl -i localhost:3000/api/v1/orders/42\nHTTP/1.1 200 OK\ncontent-type: application/json\ndeprecation: @1798761600\nlink: <https://example.com/docs/migrate-v2>; rel=\"deprecation\"; type=\"text/html\"\nsunset: Thu, 01 Jul 2027 00:00:00 GMT\n\n{\"id\":42,\"status\":\"paid\",\"total\":860}\n\n$ curl localhost:3000/api/v2/orders/42\n{\"id\":42,\"status\":\"paid\",\"amount\":{\"value\":86000,\"currency\":\"TWD\"}}\n";
+
+defineLessons({
+  '2-1': {
+    goals: [
+      '用名詞與複數設計網址，把動作交給 HTTP 方法',
+      '為集合、單筆、子資源寫出路由與正確的狀態碼',
+      '處理不屬於增刪查改的動作，例如「取消訂單」',
+    ],
+    analogy: {
+      text: ['圖書館的書架貼的是名詞：「小說」「旅遊」「程式設計」。借書、還書、續借是在櫃台說出的動作，不會有一個書架叫「借書架」。', '[[REST]] 風格的網址也是這樣：網址只寫[[資源]]的名字，例如 `/orders`；要做什麼交給 [[HTTP 方法]]：GET 讀、POST 新增、PATCH 修改、DELETE 刪除。'],
+      limit: ['圖書館的動作很少；真實系統會有「取消訂單」「重寄驗證信」這種不像增刪查改的動作。硬塞進四個方法有時反而難懂，本課後半段會講怎麼處理。'],
+    },
+    model: {
+      svg: `<svg viewBox="0 0 560 300" role="img" aria-label="資源的三層網址：集合 /orders 可以 GET 列出、POST 新增；單筆 /orders/42 可以 GET、PATCH、PUT、DELETE；子集合 /orders/42/items 可以 GET 這筆訂單的品項">
+        ${m2Marker('m2a1')}
+        ${m2Box(20, 20, 220, 60, 'm2', '/orders', '集合')}
+        ${m2Box(60, 110, 220, 60, 'm6', '/orders/42', '單筆')}
+        ${m2Box(100, 200, 220, 60, 'm5', '/orders/42/items', '子集合')}
+        ${m2Line('M40 80 V140 H58', 'm2a1')}${m2Line('M80 170 V230 H98', 'm2a1')}
+        <text x="340" y="46" font-size="18">GET 列出</text>
+        <text x="340" y="70" font-size="18">POST 新增</text>
+        <text x="340" y="136" font-size="18">GET　PATCH</text>
+        <text x="340" y="160" font-size="18">PUT　DELETE</text>
+        <text x="340" y="236" font-size="18">GET 品項清單</text>
+        <text x="20" y="292" font-size="18" font-weight="900">網址是名詞；動作交給 HTTP 方法</text>
+      </svg>`,
+      caption: '同一個名詞往下長：集合 → 單筆 → 子集合。方法決定對它做什麼。',
+    },
+    define: [
+      { term: 'REST', en: 'Representational State Transfer', def: '把資料看成有網址的資源，用統一的 HTTP 方法操作的架構風格。', example: '`DELETE /orders/42`。' },
+      { term: '資源', en: 'resource', def: 'API 對外提供、有自己網址的東西。', example: '`/orders/42`。' },
+    ],
+    examples: {
+      blocks: [
+        { type: 'heading', id: 'bad-good', text: '先看動詞式網址和 REST 風格的差別' },
+        { type: 'table', head: ['想做的事', '動詞式網址（不建議）', 'REST 風格'], rows: [
+          ['列出訂單', '`GET /getOrders`', '`GET /api/v1/orders`'],
+          ['新增訂單', '`POST /createOrder`', '`POST /api/v1/orders`'],
+          ['讀第 42 筆', '`GET /getOrder?id=42`', '`GET /api/v1/orders/42`'],
+          ['改狀態', '`POST /updateOrderStatus`', '`PATCH /api/v1/orders/42`'],
+          ['刪除', '`GET /deleteOrder?id=42`', '`DELETE /api/v1/orders/42`'],
+          ['某位顧客的訂單', '`GET /getOrdersByCustomer?cid=7`', '`GET /api/v1/customers/7/orders`'],
+        ], caption: '規則：名詞複數、全小寫、兩個字用連字號（`/order-items`）；版本放最前面（見 2-3）。' },
+        '最危險的是 `GET /deleteOrder`。GET 在 HTTP 規範裡是「安全」的方法，瀏覽器預先載入、搜尋引擎爬蟲、快取都可能自己發出 GET。用 GET 做刪除，資料可能在沒人按按鈕的情況下就消失了。',
+        { type: 'table', head: ['方法', '對象', '做什麼', '成功時', '安全', '冪等'], rows: [
+          ['GET', '集合或單筆', '讀取', '200', '✓', '✓'],
+          ['POST', '集合', '新增一筆，id 由伺服器給', '201＋`Location`', '✗', '✗'],
+          ['PUT', '單筆', '整筆取代', '200 或 204', '✗', '✓'],
+          ['PATCH', '單筆', '只改送來的欄位', '200', '✗', '不保證'],
+          ['DELETE', '單筆', '刪除', '204', '✗', '✓'],
+        ], caption: '「安全」：不改變伺服器上的資料。「冪等」：送一次和送很多次，伺服器上的結果一樣（RFC 9110）。' },
+        { type: 'svg', svg: `<svg viewBox="0 0 560 260" role="img" aria-label="POST 與 PUT 送兩次的差別：POST /orders 送兩次，建立了訂單 43 與 44 兩筆重複資料；PUT /orders/42 送兩次，訂單 42 的內容和送一次相同">
+          ${m2Marker('m2a2')}
+          <text x="10" y="30" font-size="18" font-weight="900">POST 送兩次：不冪等</text>
+          ${m2Box(10, 44, 170, 70, '', 'POST /orders', '送了兩次')}
+          ${m2Box(220, 44, 330, 70, 'm7', '訂單 43、訂單 44', '重複建立兩筆')}
+          ${m2Line('M180 79 H218', 'm2a2')}
+          <text x="10" y="156" font-size="18" font-weight="900">PUT 送兩次：冪等</text>
+          ${m2Box(10, 170, 170, 70, '', 'PUT /orders/42', '送了兩次')}
+          ${m2Box(220, 170, 330, 70, 'm3', '訂單 42 ＝ 送來的內容', '和送一次的結果相同')}
+          ${m2Line('M180 205 H218', 'm2a2')}
+        </svg>`, caption: '網路斷線時客戶端常會重送。PUT、DELETE 重送沒事；POST 重送要靠冪等鍵處理（見 5-1）。' },
+        { type: 'heading', id: 'worked', text: '完整範例：訂單的五個端點' },
+        'Node.js 26 可以直接執行 TypeScript（型別剝除，type stripping），不用先編譯；專案建立方式見 0-3。下面的程式把訂單放在記憶體裡的 `Map`，3-2 再換成資料庫。',
+        { type: 'code', lang: 'ts', title: 'server.ts', code: M2_ORDERS_TS },
+        { type: 'code', lang: 'bash', title: '啟動後用 curl 打一輪（實際輸出）', code: M2_ORDERS_RUN },
+        '讀法：`api` 是一組只寫相對路徑的路由，`app.route(\'/api/v1\', api)` 把整組掛在 `/api/v1` 底下，之後開 v2 只要再掛一組。新增成功回 201，並用 `Location` 標頭告訴客戶端新資源的網址；刪除成功回 204，body 是空的。',
+        '下面逐步看四種請求怎麼經過這組路由。動詞式網址在第一站就被擋下，因為根本沒有路由長那樣。',
+        { type: 'widget', name: 'reqflow', props: {
+          title: '同一組路由，四種請求',
+          stations: ['路由：比對方法＋網址', '讀路徑參數 `:id`', '商業邏輯：找或改訂單', '組回應：狀態碼＋JSON'],
+          requests: [
+            { label: 'POST 新增', req: 'POST /api/v1/orders  {"customerId":7,"total":2450}', stopAt: null, status: '201 Created  Location: /api/v1/orders/43', body: '{"id":43,"customerId":7,"status":"pending","total":2450}', notes: ['方法 POST＋集合 `/orders`，對到「新增」。', '集合沒有 `:id`，這站直接通過。', '建立訂單，伺服器給它 id 43。', '新增成功回 201，`Location` 指向新資源。'] },
+            { label: 'DELETE 刪除', req: 'DELETE /api/v1/orders/41', stopAt: null, status: '204 No Content', body: '', notes: ['方法 DELETE＋單筆網址，對到「刪除」。', '`:id` 是字串 `"41"`，轉成數字 41。', '從 `Map` 刪掉訂單 41。', '刪除成功沒有內容可回，所以是 204、body 空白。'] },
+            { label: '找不到', req: 'GET /api/v1/orders/41（剛剛刪掉了）', stopAt: 2, status: '404 Not Found', body: '{"error":{"code":"NOT_FOUND","message":"找不到訂單 41","details":[]}}', notes: ['對到「讀單筆」。', '`id` 是 41。', '`Map` 裡沒有 41，用統一的錯誤格式回 404（格式見 1-3）。'] },
+            { label: '動詞式網址', req: 'GET /api/v1/getOrder?id=42', stopAt: 0, status: '404 Not Found', body: '404 Not Found', notes: ['沒有任何路由叫 `/getOrder`，Hono 直接回預設的 404 純文字。'] },
+          ],
+        } },
+        '一個細節：上面的程式對 `PUT /orders/42` 也回 404，因為 Hono 預設不區分「網址不存在」和「網址存在但不支援這個方法」。RFC 9110 對後者規定的是 405 Method Not Allowed，並用 `Allow` 標頭列出可用的方法；公開 API 可以自己補上這個處理。',
+        { type: 'heading', id: 'actions', text: '不是增刪查改的動作' },
+        '「取消訂單」有兩種常見寫法。如果取消只是改狀態、沒有其他副作用，`PATCH /orders/42` 送 `{"status":"cancelled"}` 就好。如果取消還會退款、寄信、回補庫存，寫成 `POST /orders/42/cancel` 比較誠實，讀的人一眼看出這是有副作用的動作。',
+        { type: 'table', head: ['動作', '寫法', '理由'], rows: [
+          ['改狀態、改備註', '`PATCH /orders/42`', '只是欄位變更'],
+          ['取消並退款', '`POST /orders/42/cancel`', '有副作用，重送不安全'],
+          ['重寄驗證信', '`POST /users/7/verification-emails`', '把「寄出的一封信」當成可以新增的資源'],
+          ['條件很長的搜尋', '`POST /orders/search`', '網址有長度限制，條件改放 body'],
+        ] },
+        { type: 'heading', id: 'deep', text: '深入：論文裡的 REST 和大家說的 REST' },
+        'REST 是 Roy Fielding 在 2000 年的博士論文提出的架構風格，限制包括主從分離、無狀態、可快取、統一介面等。論文的統一介面還要求回應附上「下一步可以去哪」的連結（HATEOAS），大部分自稱 REST 的 API 都沒有做到。',
+        '所以實務上的「REST API」是一組慣例：名詞網址、方法表達動作、狀態碼表達結果、JSON 當格式。它的價值在可預測：看過 `/orders` 的人，不用讀文件也猜得到 `DELETE /orders/42` 在做什麼。',
+        '什麼時候不適用：前端一個畫面要拼很多種資源、欄位又常變時，有人改用 GraphQL；伺服器之間大量呼叫、重視效能時，有人用 gRPC 這類 RPC。這本書只寫 REST 風格，因為它最普遍，也最容易用 curl 除錯。',
+      ],
+    },
+    mistakes: [
+      { wrong: '用 GET 做會改資料的事，例如 `GET /orders/42/delete`。', why: '瀏覽器預先載入、爬蟲、快取都會自動發 GET，資料會在沒人操作時被改掉。', right: '讀用 GET；新增、修改、刪除用 POST、PATCH、DELETE。' },
+      { wrong: '新增成功回 200，body 只有 `{ "ok": true }`。', why: '客戶端拿不到新資料的 id 和網址，只好再查一次。', right: '回 201，body 放新建立的資源，`Location` 標頭放它的網址。' },
+      { wrong: '網址混用單複數與大小寫：`/Order/42`、`/orders`、`/orderItems`。', why: '使用者每次都要查文件；路由分大小寫，`/Order/42` 會 404。', right: '統一小寫、名詞複數、連字號：`/orders/42`、`/order-items`。' },
+    ],
+    practice: [
+      { level: '深入思考', type: 'reveal', q: ['你要為「預約看診」設計 API：病人可以查醫生的空檔、預約、改時間、取消；取消會通知醫生並把空檔放回去。請設計資源與網址，並判斷「改時間」該用 PATCH 還是另開端點。'], answer: ['資源：醫生的空檔 `GET /api/v1/doctors/12/slots?date=2026-12-10`；預約本身是一種資源，`POST /api/v1/appointments` 新增、`GET /api/v1/appointments/88` 讀取。', '改時間：表面上只是改 `slotId`，可以 `PATCH /appointments/88`。但它其實是「放掉舊空檔＋搶新空檔」兩件事，新空檔可能剛好被別人搶走（3-3 的競爭條件），伺服器要把兩步包成一個交易，搶不到回 409。做到這點，用 PATCH 沒問題。', '取消：有副作用（通知醫生、放回空檔），寫成 `POST /appointments/88/cancel`，或用 `DELETE` 但保留紀錄。兩種都說得通，重點是整個 API 用同一種寫法。'] },
+    ],
+    keypoints: [
+      '網址寫名詞複數，動作交給 HTTP 方法：GET 讀、POST 新增、PATCH 改、DELETE 刪。',
+      '新增回 201＋`Location`，刪除回 204；GET 絕對不改資料。',
+      '不像增刪查改的動作寫成子路徑（`POST /orders/42/cancel`），整個 API 保持同一種寫法。',
+    ],
+    sources: ['m2-fielding', 'm2-rfc9110', 'm2-hono-routing'],
+  },
+
+  '2-2': {
+    goals: [
+      '說出 offset 分頁在翻頁之間資料變動時，為什麼會重複或漏掉',
+      '寫出 cursor 分頁：用排序欄位當書籤，回傳 `nextCursor`',
+      '用白名單處理篩選與排序參數，並替 `limit` 設上限',
+    ],
+    analogy: {
+      text: ['排隊領便當，你請朋友「幫我拿第 21 到第 40 個」。前面有人插隊，第 21 個已經換人，你會拿到重複的；有人離開，你會漏掉一個。這是 offset [[分頁]]。', '另一種說法是「從穿紅衣服那位之後，再數 20 個」。前面有人插隊或離開都不影響，因為你記住的是一個人，不是一個號碼。這是 [[cursor 分頁]]。'],
+      limit: ['排隊的人不會改變站的位置；資料卻可能被修改排序用的欄位（例如「最後更新時間」），這時 cursor 也會跳動。所以 cursor 要選不會變、而且唯一的欄位組合。'],
+    },
+    model: {
+      svg: `<svg viewBox="0 0 560 290" role="img" aria-label="offset 與 cursor 的差別：offset=4 是跳過前 4 格再拿 4 格，跳過的格子資料庫還是要讀；cursor=#7 是在 #7 後面放書籤，從書籤之後直接拿 4 格">
+        <text x="10" y="26" font-size="18" font-weight="900">offset=4：跳過前 4 格，再拿 4 格</text>
+        ${[10, 9, 8, 7, 6, 5, 4, 3].map((n, i) => `<rect x="${10 + i * 68}" y="40" width="60" height="50" ${i < 4 ? 'class="fill-surface stroke-ink"' : 'style="fill:var(--m2)" class="stroke-ink"'} stroke-width="3"/><text x="${40 + i * 68}" y="72" text-anchor="middle" font-size="18" font-weight="900"${i < 4 ? '' : ' class="on-color"'}>#${n}</text>`).join('')}
+        <text x="142" y="116" text-anchor="middle" font-size="18">跳過（還是要讀）</text>
+        <text x="414" y="116" text-anchor="middle" font-size="18">拿這 4 格</text>
+        <text x="10" y="160" font-size="18" font-weight="900">cursor=#7：從 #7 之後拿 4 格</text>
+        ${[10, 9, 8, 7, 6, 5, 4, 3].map((n, i) => `<rect x="${10 + i * 68}" y="174" width="60" height="50" ${i < 4 ? 'class="fill-surface stroke-ink"' : 'style="fill:var(--m6)" class="stroke-ink"'} stroke-width="3"/><text x="${40 + i * 68}" y="206" text-anchor="middle" font-size="18" font-weight="900"${i < 4 ? '' : ' class="on-color"'}>#${n}</text>`).join('')}
+        <path d="M282 166 V232" class="stroke-ink" stroke-width="5" data-free-ends="書籤標記線"/>
+        <text x="282" y="256" text-anchor="middle" font-size="18" font-weight="900">書籤</text>
+        <text x="414" y="256" text-anchor="middle" font-size="18">用索引直接定位</text>
+      </svg>`,
+      caption: 'offset 記的是「第幾格」，cursor 記的是「哪一筆」。資料一動，第幾格就不準了。',
+    },
+    define: [
+      { term: '分頁', en: 'pagination', def: '清單一次只回一部分，並告訴客戶端怎麼拿下一部分。', example: '`?limit=20`。' },
+      { term: 'cursor 分頁', en: 'cursor-based pagination', def: '用上一頁最後一筆的位置當書籤拿下一頁。', example: '`?cursor=eyJpZCI6N30`。' },
+    ],
+    examples: {
+      blocks: [
+        '訂單表有一百萬筆時，`GET /orders` 一次回全部，回應會有上百 MB，伺服器和客戶端都撐不住。所以清單端點一律分頁：預設 `limit=20`，上限 100，超過就截到 100。',
+        { type: 'table', head: ['', 'offset 分頁', 'cursor 分頁'], rows: [
+          ['請求長相', '`?limit=20&offset=40`', '`?limit=20&cursor=eyJ…`'],
+          ['跳到第 37 頁', '✓ 可以', '✗ 只能一頁一頁往下'],
+          ['翻頁之間有新增', '✗ 會重複', '✓ 不受影響'],
+          ['翻頁之間有刪除', '✗ 會漏掉', '✓ 不受影響'],
+          ['翻到很後面', '越後面越慢', '和第 1 頁一樣快（有索引時）'],
+          ['適合', '後台表格、資料很少變動', '動態牆、訂單列表、無限捲動、給程式抓全部'],
+        ] },
+        { type: 'heading', id: 'anim', text: '動畫：翻頁之間資料變了' },
+        '兩條清單是同一份訂單，新到舊排序，每頁 4 筆。先播「中途新增」，再切到「中途刪除」，看 offset 分頁哪裡出錯。',
+        { type: 'widget', name: 'm2page', props: { total: 10, limit: 4, change: 2 } },
+        '重點在第 4 步：offset 分頁的伺服器沒有做錯任何事，它忠實地「跳過 4 筆」。錯在 offset 這個書籤本身，它指向的是位置，而位置會因為別人的寫入而移動。',
+        { type: 'heading', id: 'worked', text: '完整範例：cursor 分頁＋狀態篩選' },
+        '資料庫用 `better-sqlite3`（3-2 會細講，先 `npm install better-sqlite3`），這裡用記憶體資料庫塞 12 筆假訂單。排序是 `created_at DESC, id DESC`，cursor 存的就是這兩個欄位。',
+        { type: 'code', lang: 'ts', title: 'server.ts', code: M2_PAGE_TS },
+        { type: 'code', lang: 'bash', title: '實際輸出', code: M2_PAGE_RUN },
+        '三個技巧。第一，查 `limit + 1` 筆：多拿到一筆就代表還有下一頁，不用另外算總數。第二，cursor 用 base64url 包起來，客戶端只要原樣帶回，不需要也不應該解析它，之後換排序欄位也不會影響客戶端。',
+        '第三，`id` 是第二排序鍵。三筆訂單的 `created_at` 可能剛好相同，只用時間當書籤，`created_at < ?` 會把同一秒的其他筆一起跳過。',
+        { type: 'svg', svg: `<svg viewBox="0 0 560 300" role="img" aria-label="長條圖：100 萬列、每頁 20 筆時查一頁的平均時間。offset 在第 1 頁 0.013 毫秒、第 500 頁 0.078、第 2.5 萬頁 4.262、第 5 萬頁 9.163；cursor 四種情況都在 0.003 到 0.007 毫秒之間">
+          <text x="10" y="26" font-size="18" font-weight="900">100 萬列、每頁 20 筆，查一頁的時間（ms）</text>
+          <rect x="300" y="40" width="18" height="18" style="fill:var(--m7)" class="stroke-ink" stroke-width="2"/><text x="324" y="55" font-size="18">offset</text>
+          <rect x="420" y="40" width="18" height="18" style="fill:var(--m3)" class="stroke-ink" stroke-width="2"/><text x="444" y="55" font-size="18">cursor</text>
+          ${m2BenchBars()}
+          <path d="M30 250 H540" class="stroke-ink" stroke-width="3" data-free-ends="基準線"/>
+        </svg>`, caption: '在一台 Windows 筆電上用 Node.js 26.14 與 better-sqlite3 13.2.0 實測，每種查 50 次取平均；絕對數字依機器而定，趨勢不變。' },
+        { type: 'heading', id: 'filter', text: '篩選與排序：只收白名單' },
+        '`status=paid` 這種篩選值用 `?` 參數綁定就安全。排序不一樣：`ORDER BY` 後面的欄位名不能用 `?` 綁定，把 `?sort=` 的值直接拼進 SQL，就是 SQL 注入的入口（見《資料庫與 SQL》6-1）。做法是建一張對照表，只接受表上有的值。',
+        { type: 'code', lang: 'ts', title: 'sort.ts：排序白名單', code: M2_SORT_TS },
+        { type: 'code', lang: 'text', title: '實際輸出', code: M2_SORT_RUN },
+        { type: 'table', head: ['參數', '例子', '說明'], rows: [
+          ['`limit`', '`?limit=20`', '預設 20、上限 100；不是正整數就用預設值'],
+          ['`cursor`', '`?cursor=eyJ…`', '上一頁回應裡的 `nextCursor`，原樣帶回'],
+          ['篩選', '`?status=paid&customerId=7`', '名稱和回應 JSON 的欄位一致（camelCase）'],
+          ['排序', '`?sort=-createdAt`', '前面加 `-` 代表由大到小；只接受白名單'],
+          ['回應', '`{ "data": [...], "nextCursor": null }`', '`null` 代表沒有下一頁'],
+        ], caption: '換排序方式時，cursor 也要改存那個排序欄位，舊的 cursor 不能沿用。' },
+        { type: 'heading', id: 'deep', text: '深入：offset 為什麼越後面越慢，總筆數又有多貴' },
+        'SQLite 官方文件說明，`LIMIT x OFFSET y` 實際上是算出 x＋y 列，再丟掉前 y 列。上面實測的第 5 萬頁要先走過 999,980 列；cursor 版本的 `id < ?` 直接在主鍵索引上定位，`EXPLAIN QUERY PLAN` 顯示 `SEARCH orders USING INTEGER PRIMARY KEY (rowid<?)`，永遠只讀 20 列。',
+        '回傳「總共幾筆」看起來很貼心，但 `count(*)` 在大表上也要掃過所有符合條件的列，而且每翻一頁算一次。常見取捨是只回 `nextCursor` 是否為 `null`，真的需要總數時另開端點，或給近似值。',
+        '大型 API 的做法：Stripe 的清單用 `starting_after`（上一頁最後一筆的 id）當 cursor，`limit` 預設 10、範圍 1 到 100，回應帶 `has_more`。GitHub 多數端點的 `per_page` 上限 100，下一頁的完整網址放在 `link` 標頭，客戶端照著走就好。',
+      ],
+    },
+    mistakes: [
+      { wrong: '不設上限：`?limit=100000` 照單全收。', why: '一個請求就能讓伺服器讀出整張表，記憶體和頻寬被吃光，也成了攻擊手段。', right: '預設 20、上限 100；不是正整數就用預設值。負數更要擋，SQLite 的 `LIMIT -1` 代表不限筆數。' },
+      { wrong: 'cursor 只用 `created_at`。', why: '同一秒建立的訂單時間相同，翻頁時會漏掉或重複其中幾筆。', right: '排序與 cursor 都加上唯一的 id 當第二鍵：`ORDER BY created_at DESC, id DESC`。' },
+      { wrong: '把 `?sort=` 的值直接拼進 `ORDER BY`。', why: '欄位名不能參數化，攻擊者可以塞進任意 SQL。', right: '用白名單對照表，把使用者的值換成程式裡寫死的 SQL 片段。' },
+    ],
+    practice: [
+      { level: '深入思考', type: 'reveal', q: ['App 的通知列表用 cursor 分頁、新到舊。產品經理希望：使用者往下捲了很久，如果最上面有新通知，要顯示「有 3 則新通知」。用本課的觀念設計需要的 API 參數。'], answer: ['往下翻用 `nextCursor`（比最後一筆更舊）。要知道「上面有沒有新的」，需要另一個方向的書籤：記住第一頁的第一筆。', 'API 加一個參數，例如 `?newerThan=<第一筆的 cursor>`，回傳比它新的資料，或只回 `{ "count": 3 }`。Stripe 的 `ending_before` 就是這種「往前拿」的參數。', '這個計數只算「比第一筆新」的部分，資料量很小，可以放心用 `count(*)`；不需要為了這個功能去算整張表的總數。'] },
+    ],
+    keypoints: [
+      '清單端點一律分頁：預設 20、上限 100，回 `data` 與 `nextCursor`。',
+      'offset 在翻頁之間有新增會重複、有刪除會漏掉，而且越後面越慢；cursor 沒有這兩個問題。',
+      'cursor 用「排序欄位＋唯一 id」；排序與篩選只接受白名單。',
+    ],
+    sources: ['m2-sqlite-rowvalue', 'm2-stripe-pagination', 'm2-github-pagination'],
+  },
+
+  '2-3': {
+    goals: [
+      '分辨哪些改動向後相容、哪些是破壞性變更',
+      '用 `/api/v2` 推出破壞性變更，同時讓 v1 繼續運作',
+      '用 `Deprecation`、`Sunset` 標頭預告舊版何時停用',
+    ],
+    analogy: {
+      text: ['家裡的插座十幾年沒換形狀，新買的電器照樣插得上。插座多一個 USB 孔，舊電器不受影響；哪天插孔改成三角形，家裡所有電器都要換插頭。', 'API 也一樣：回應多給一個欄位，是加 USB 孔，舊客戶端照常運作，這叫[[向後相容]]；刪欄位、改名、改型別，是換插孔形狀，要開新版本。'],
+      limit: ['插座的使用者看得到插孔；API 的客戶端是別人寫的程式，你看不到它怎麼讀你的回應。所以「看起來無害」的改動，也可能弄壞某個寫得很死的客戶端（見深入段落）。'],
+    },
+    model: {
+      svg: `<svg viewBox="0 0 560 260" role="img" aria-label="版本的時間軸：v1 上線；v2 上線後兩版並存；v1 送出 Deprecation 標頭請客戶端搬家；到了 Sunset 日期 v1 停用。下方長條顯示 v1 從上線到停用都可用，v2 從上線起一直可用">
+        <text x="60" y="80" text-anchor="middle" font-size="18" font-weight="900">v1 上線</text>
+        <text x="200" y="80" text-anchor="middle" font-size="18" font-weight="900">v2 上線</text>
+        <text x="340" y="80" text-anchor="middle" font-size="18" font-weight="900">v1 預告</text>
+        <text x="480" y="80" text-anchor="middle" font-size="18" font-weight="900">v1 停用</text>
+        <path d="M60 110 H480" class="stroke-ink" stroke-width="4"/>
+        <circle cx="60" cy="110" r="14" style="fill:var(--m2)" class="stroke-ink" stroke-width="3"/>
+        <circle cx="200" cy="110" r="14" style="fill:var(--m3)" class="stroke-ink" stroke-width="3"/>
+        <circle cx="340" cy="110" r="14" style="fill:var(--m0)" class="stroke-ink" stroke-width="3"/>
+        <circle cx="480" cy="110" r="14" style="fill:var(--m7)" class="stroke-ink" stroke-width="3"/>
+        <text x="60" y="148" text-anchor="middle" font-size="18">2025</text>
+        <text x="60" y="172" text-anchor="middle" font-size="18">只有 v1</text>
+        <text x="200" y="148" text-anchor="middle" font-size="18">2026-12</text>
+        <text x="200" y="172" text-anchor="middle" font-size="18">兩版並存</text>
+        <text x="340" y="148" text-anchor="middle" font-size="18">Deprecation</text>
+        <text x="340" y="172" text-anchor="middle" font-size="18">2027-01</text>
+        <text x="480" y="148" text-anchor="middle" font-size="18">Sunset</text>
+        <text x="480" y="172" text-anchor="middle" font-size="18">2027-07</text>
+        <rect x="60" y="192" width="420" height="26" style="fill:var(--m2)" class="stroke-ink" stroke-width="2"/>
+        <text x="270" y="211" text-anchor="middle" font-size="17" font-weight="900" class="on-color">v1 可用</text>
+        <rect x="200" y="226" width="350" height="26" style="fill:var(--m3)" class="stroke-ink" stroke-width="2"/>
+        <text x="375" y="245" text-anchor="middle" font-size="17" font-weight="900" class="on-color">v2 可用</text>
+      </svg>`,
+      caption: '新版上線不等於舊版關掉：中間要有一段並存期，讓客戶端有時間搬家。',
+    },
+    define: [
+      { term: '向後相容', en: 'backward compatible', def: '改版後，沒更新的舊客戶端照樣能用。', example: '回應新增一個選填欄位。' },
+    ],
+    examples: {
+      blocks: [
+        { type: 'heading', id: 'kinds', text: '哪些改動相容：拿舊版 App 試試看' },
+        '下面的舊版 App 已經上架，使用者不一定會更新。選一種改法，看它讀到新的回應會怎樣。',
+        { type: 'widget', name: 'm2compat', props: {
+          client: "const order = await res.json();\nprice.textContent = `NT$ ${order.total.toFixed(0)}`;\nif (order.status === 'paid') showBadge('已付款');",
+          changes: [
+            { label: '新增欄位', kind: 'safe', before: '{ "id": 42, "status": "paid", "total": 860 }', after: '{ "id": 42, "status": "paid", "total": 860,\n  "currency": "TWD" }', result: '舊 App 不讀 `currency`，照常顯示 NT$ 860。新增欄位是最常見、也最安全的改法。' },
+            { label: '欄位改名', kind: 'break', before: '{ "id": 42, "status": "paid", "total": 860 }', after: '{ "id": 42, "status": "paid", "amount": 860 }', result: '`order.total` 變成 `undefined`，呼叫 `toFixed` 丟出 TypeError，整個畫面壞掉。' },
+            { label: '改型別', kind: 'break', before: '{ "id": 42, "status": "paid", "total": 860 }', after: '{ "id": 42, "status": "paid", "total": "860.00" }', result: '`total` 從數字變成字串，字串沒有 `toFixed`，一樣丟出 TypeError。' },
+            { label: '刪除欄位', kind: 'break', before: '{ "id": 42, "status": "paid", "total": 860 }', after: '{ "id": 42, "status": "paid" }', result: '和改名一樣，`order.total` 是 `undefined`。就算你覺得「這欄沒人用」，也無法確定。' },
+            { label: '列舉多一個值', kind: 'risky', before: '{ "id": 42, "status": "paid", "total": 860 }', after: '{ "id": 42, "status": "refunded", "total": 860 }', result: '這個 App 只認得 `paid`，看到 `refunded` 就不顯示徽章，畫面沒壞。但如果客戶端用 `switch` 而且 default 會丟錯誤，或用嚴格的 schema 驗證回應，就會壞。GitHub 把新增列舉值算成相容的改動，責任在客戶端。' },
+            { label: '新增必填輸入', kind: 'break', before: 'POST /orders\n{ "productId": 5, "quantity": 2 }', after: '同樣的請求，伺服器現在要求 "email"\n→ 400 VALIDATION_FAILED', result: '舊 App 不會送 `email`，每次下單都收到 400。新增的輸入欄位要選填、有預設值，才算相容。' },
+          ],
+        } },
+        { type: 'svg', svg: `<svg viewBox="0 0 560 290" role="img" aria-label="改動分兩類。相容、可以直接加在現有版本：新增回應欄位、新增選填參數、新增端點、新增選填標頭、新增列舉值（客戶端要能處理）。破壞性、要開新版本：刪除或改名欄位、改欄位型別、新增必填參數、加更嚴格的驗證、改認證方式">
+          <rect x="10" y="10" width="260" height="50" style="fill:var(--m3)" class="stroke-ink" stroke-width="3"/>
+          <text x="140" y="42" text-anchor="middle" font-size="19" font-weight="900" class="on-color">相容：直接加</text>
+          <rect x="10" y="60" width="260" height="220" class="fill-surface stroke-ink" stroke-width="3"/>
+          ${['新增回應欄位', '新增選填參數', '新增端點', '新增選填標頭', '新增列舉值 ⚠'].map((t, i) => `<text x="26" y="${98 + i * 40}" font-size="18">${t}</text>`).join('')}
+          <rect x="290" y="10" width="260" height="50" style="fill:var(--m7)" class="stroke-ink" stroke-width="3"/>
+          <text x="420" y="42" text-anchor="middle" font-size="19" font-weight="900" class="on-color">破壞性：開新版</text>
+          <rect x="290" y="60" width="260" height="220" class="fill-surface stroke-ink" stroke-width="3"/>
+          ${['刪除或改名欄位', '改欄位型別', '新增必填參數', '加更嚴格的驗證', '改認證方式'].map((t, i) => `<text x="306" y="${98 + i * 40}" font-size="18">${t}</text>`).join('')}
+        </svg>`, caption: '分類取自 GitHub 的 API 版本說明。⚠：新增列舉值算相容，但客戶端要能處理不認得的值。' },
+        { type: 'heading', id: 'worked', text: '完整範例：v1 和 v2 並存' },
+        '情境：v1 的 `total` 是整數（元），現在要支援多幣別，改成 `amount: { value, currency }`，而且金額改用「分」存，避免小數誤差。這是改型別、又刪欄位，屬於破壞性變更，所以開 v2。',
+        { type: 'code', lang: 'ts', title: 'server.ts', code: M2_VER_TS },
+        { type: 'code', lang: 'bash', title: '實際輸出', code: M2_VER_RUN },
+        '讀法：兩個版本共用同一份資料（`rows`），只是「轉成 JSON 的方式」不同，所以修資料的 bug 只要修一次。v1 的 middleware（見 1-1）在每個回應加三個標頭：`Deprecation` 說從什麼時候起不建議使用，`Sunset` 說哪天停止服務，`Link` 指向遷移文件。',
+        '`Deprecation` 的值是 `@` 加 Unix 秒數（RFC 9745，2025 年 3 月發布）；`Sunset` 沿用舊的 HTTP 日期格式（RFC 8594），兩者格式不同是歷史因素。`Sunset` 的日期不能早於 `Deprecation`。',
+        { type: 'table', head: ['做法', '長相', '例子', '取捨'], rows: [
+          ['網址路徑', '`/api/v2/orders`', '很多公開 API；這本書用這個', '最直觀，curl 和日誌一眼看出版本；客戶端要換整組網址'],
+          ['標頭', '`X-GitHub-Api-Version: 2026-03-10`', 'GitHub', '網址不變；沒帶標頭時用預設版本（GitHub 是 `2022-11-28`）'],
+          ['日期版本＋帳號預設', '帳號固定在某個日期版本，可用 `Stripe-Version` 標頭覆寫', 'Stripe', '可以小步改版；伺服器要維護很多版本之間的轉換'],
+        ] },
+        { type: 'heading', id: 'deep', text: '深入：海勒姆定律與寬容的讀者' },
+        '海勒姆定律（Hyrum’s Law）說：API 的使用者夠多時，你行為裡任何看得到的細節，都會有人依賴。陣列的順序、錯誤訊息的文字，就算文件沒承諾，也可能有客戶端靠它運作。',
+        '所以客戶端那一邊要當「寬容的讀者」：只讀自己需要的欄位、忽略不認得的欄位、遇到不認得的列舉值走預設分支。3-1 會用 zod 驗證輸入；如果拿 zod 驗證「別人的回應」，用預設的 `z.object`（多的欄位會被丟掉），不要用 `z.strictObject`，否則對方加一個欄位你就壞了。',
+        '舊版要撐多久是商業決定。GitHub 承諾新版推出後，舊版至少再支援 24 個月；目前支援 `2022-11-28` 和 `2026-03-10` 兩版。自己的小專案，可以在日誌裡追蹤還有誰在打 v1（7-2），流量歸零或到了 Sunset 日期再關，關掉後回 410 Gone 比 404 更清楚。',
+      ],
+    },
+    mistakes: [
+      { wrong: '在 v1 直接把 `total` 改名成 `amount`，因為新名字比較好懂。', why: '已上架的 App 不會自動更新，改名當天就壞，使用者要等新版審核通過才能用。', right: '新增 `amount`、保留 `total`；真的要移除舊欄位，就開 v2。' },
+      { wrong: '沒有任何預告就關掉 v1。', why: '客戶端沒有時間搬家，只能看著錯誤發生。', right: '先加 `Deprecation`、`Sunset` 標頭與遷移文件連結，在日誌追蹤 v1 流量，歸零或到期才關。' },
+      { wrong: '每個小改動都開新版本：v2、v3、v4……', why: '伺服器要同時維護好幾套程式，一個 bug 要修好幾次。', right: '相容的改動直接加在現有版本；只有破壞性變更才開新版，而且把幾個一起做。' },
+    ],
+    practice: [
+      { level: '深入思考', type: 'reveal', q: ['你的 v1 訂單 API 回傳 `"createdAt": "2026-12-04 10:00:00"`（台灣時間、沒有時區）。你想改成 ISO 8601 的 `"2026-12-04T02:00:00Z"`。這算破壞性變更嗎？有沒有不用開 v2 的辦法？'], answer: ['型別還是字串，但格式和意義都變了：用固定格式解析的客戶端會失敗；照舊格式當台灣時間顯示的客戶端，會差 8 小時。這屬於改變欄位的意義，算破壞性變更。', '不開 v2 的辦法：新增一個欄位，例如 `createdAtUtc`，舊欄位維持原樣，在文件標示不建議使用。新客戶端讀新欄位，舊客戶端不受影響。', '等下一次真的要開 v2，再拿掉舊欄位，並把新欄位改回 `createdAt`。把幾個破壞性變更累積到同一個新版本，客戶端只要搬一次家。'] },
+    ],
+    keypoints: [
+      '新增選填欄位、新端點是相容的；刪除、改名、改型別、新增必填輸入是破壞性的。',
+      '破壞性變更開新版本（`/api/v2`），兩版共用資料、只換輸出形狀，舊版照常運作一段時間。',
+      '停用前用 `Deprecation`、`Sunset` 標頭和文件連結預告，看流量歸零再關。',
+    ],
+    sources: ['m2-github-versions', 'm2-stripe-versioning', 'm2-rfc9745', 'm2-rfc8594', 'm2-hyrum'],
+  },
+});
+</script>

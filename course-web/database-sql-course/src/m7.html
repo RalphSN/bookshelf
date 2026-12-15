@@ -1,0 +1,621 @@
+<script>
+/* ==========================================================================
+   模組 7：走向 PostgreSQL
+   ========================================================================== */
+defineTerms({
+  'PostgreSQL': { en: 'PostgreSQL（Postgres）', def: '開源的關聯式資料庫伺服器：資料庫以獨立的伺服器程式執行，多個程式透過網路連線進來，同時讀寫；型別檢查嚴格，並有角色權限、JSONB、全文搜尋等功能。', example: '網站後端、n8n 自架、Supabase 與 Neon 背後都是 PostgreSQL。', lesson: '7-1' },
+  'JSONB': { en: 'JSONB', def: 'PostgreSQL 的二進位 JSON 型別：寫入時先解析成內部格式，查詢時不用重新解析，可以用 GIN 索引加速「包含某個鍵值」的查詢。', example: "`WHERE extra @> '{\"channel\":\"LINE\"}'`", lesson: '7-2' },
+  '全文搜尋': { en: 'full-text search', def: '先把文字切成詞、建立「詞 → 出現在哪些文件」的索引，再用詞來查文件；會處理大小寫、詞形變化與排序相關度。和 `LIKE \'%字%\'` 逐列比對字串不同。', example: "`to_tsvector('english', body) @@ to_tsquery('tea')`", lesson: '7-2' },
+  '角色': { en: 'role', def: 'PostgreSQL 的帳號與群組是同一種東西，統稱角色。角色可以登入（LOGIN），也可以只用來收納權限，再授權給其他角色。', example: '`app_rw` 只能讀寫訂單表，`reporter` 只能讀。', lesson: '7-3' },
+  '連線池': { en: 'connection pool', def: '事先建立幾條資料庫連線放著重複使用：請求來了借一條、用完還回去，不必每次重新建立連線，也能把連線總數控制在資料庫的上限內。', example: 'PgBouncer、Supabase 的 Supavisor、程式裡的 pool 設定。', lesson: '7-3' },
+  '備份': { en: 'backup', def: '在另一個地方保存一份可以還原的資料複本。只有實際還原成功過的備份，才算真的有備份。', example: '`pg_dump -Fc` 每天匯出一份，另存到雲端硬碟，每月還原一次測試。', lesson: '7-3' },
+});
+
+defineSources({
+  'm7-pg-versioning': { title: 'PostgreSQL：Versioning Policy（支援中的版本與終止支援日期）', url: 'https://www.postgresql.org/support/versioning/' },
+  'm7-pg19-release': { title: 'PostgreSQL 19 Released!（2026-11-19）', url: 'https://www.postgresql.org/about/news/postgresql-19-released-3449/' },
+  'm7-pg18-release': { title: 'PostgreSQL 18 Released!（2025-09-25，uuidv7、非同步 I/O、md5 棄用）', url: 'https://www.postgresql.org/about/news/postgresql-18-released-3142/' },
+  'm7-pg-win': { title: 'PostgreSQL：Windows installers', url: 'https://www.postgresql.org/download/windows/' },
+  'm7-pg-mac': { title: 'PostgreSQL：macOS packages（EDB、Postgres.app、Homebrew）', url: 'https://www.postgresql.org/download/macosx/' },
+  'm7-edb': { title: 'EDB：PostgreSQL installers 下載頁（19.0、18.7 …）', url: 'https://www.enterprisedb.com/downloads/postgres-postgresql-downloads' },
+  'm7-brew-pg19': { title: 'Homebrew Formulae：postgresql@19', url: 'https://formulae.brew.sh/formula/postgresql@19' },
+  'm7-postgresapp': { title: 'Postgres.app', url: 'https://postgresapp.com/' },
+  'm7-docker-pg': { title: 'Docker Hub：postgres 官方映像（tags、POSTGRES_PASSWORD、PGDATA）', url: 'https://hub.docker.com/_/postgres' },
+  'm7-supabase-pricing': { title: 'Supabase：Pricing（免費方案 500 MB、2 個啟用中專案、閒置 1 週暫停）', url: 'https://supabase.com/pricing' },
+  'm7-neon-pricing': { title: 'Neon：Pricing（免費方案 1 GB／專案、100 CU-hours、5 分鐘縮到零）', url: 'https://neon.com/pricing' },
+  'm7-rds-preview': { title: 'AWS What’s New：PostgreSQL 19 Beta 3 in Amazon RDS Database Preview Environment', url: 'https://aws.amazon.com/about-aws/whats-new/2026/08/postgresql-19-beta-3-amazon-rds-database-preview-environment/' },
+  'm7-pg-datatypes': { title: 'PostgreSQL 文件：Data Types', url: 'https://www.postgresql.org/docs/current/datatype.html' },
+  'm7-pg-psql': { title: 'PostgreSQL 文件：psql', url: 'https://www.postgresql.org/docs/current/app-psql.html' },
+  'm7-pg-mvcc': { title: 'PostgreSQL 文件：Concurrency Control（MVCC）', url: 'https://www.postgresql.org/docs/current/mvcc-intro.html' },
+  'm7-sqlite-wal': { title: 'SQLite：Write-Ahead Logging（同時只有一個寫入者）', url: 'https://sqlite.org/wal.html' },
+  'm7-sqlite-whentouse': { title: 'SQLite：Appropriate Uses For SQLite', url: 'https://sqlite.org/whentouse.html' },
+  'm7-pg-json': { title: 'PostgreSQL 文件：JSON Types（json 與 jsonb、包含運算子、GIN 索引）', url: 'https://www.postgresql.org/docs/current/datatype-json.html' },
+  'm7-pg-json-func': { title: 'PostgreSQL 文件：JSON Functions and Operators', url: 'https://www.postgresql.org/docs/current/functions-json.html' },
+  'm7-sqlite-json': { title: 'SQLite：JSON Functions And Operators（-> 與 ->> 自 3.38.0 起）', url: 'https://sqlite.org/json1.html' },
+  'm7-pg-textsearch': { title: 'PostgreSQL 文件：Full Text Search', url: 'https://www.postgresql.org/docs/current/textsearch.html' },
+  'm7-pg-trgm': { title: 'PostgreSQL 文件：pg_trgm', url: 'https://www.postgresql.org/docs/current/pgtrgm.html' },
+  'm7-sqlite-fts': { title: 'SQLite：FTS3 and FTS4 Extensions（simple tokenizer）', url: 'https://sqlite.org/fts3.html' },
+  'm7-pg-dump': { title: 'PostgreSQL 文件：pg_dump', url: 'https://www.postgresql.org/docs/current/app-pgdump.html' },
+  'm7-pg-restore': { title: 'PostgreSQL 文件：pg_restore', url: 'https://www.postgresql.org/docs/current/app-pgrestore.html' },
+  'm7-pg-pitr': { title: 'PostgreSQL 文件：Continuous Archiving and Point-in-Time Recovery', url: 'https://www.postgresql.org/docs/current/continuous-archiving.html' },
+  'm7-sqlite-backup': { title: 'SQLite：VACUUM INTO 與 .backup', url: 'https://sqlite.org/lang_vacuum.html' },
+  'm7-pg-roles': { title: 'PostgreSQL 文件：Database Roles 與 Predefined Roles', url: 'https://www.postgresql.org/docs/current/predefined-roles.html' },
+  'm7-pg-privileges': { title: 'PostgreSQL 文件：Privileges（GRANT、ALTER DEFAULT PRIVILEGES）', url: 'https://www.postgresql.org/docs/current/ddl-priv.html' },
+  'm7-pg-schemas': { title: 'PostgreSQL 文件：Schemas（PostgreSQL 15 起 public schema 不再開放所有人建立物件）', url: 'https://www.postgresql.org/docs/current/ddl-schemas.html' },
+  'm7-pg-conn': { title: 'PostgreSQL 文件：Connections and Authentication（max_connections 預設通常 100、保留 3 條）', url: 'https://www.postgresql.org/docs/current/runtime-config-connection.html' },
+  'm7-pg-connstr': { title: 'PostgreSQL 文件：Connection Strings 與 sslmode', url: 'https://www.postgresql.org/docs/current/libpq-connect.html' },
+  'm7-neon-pooling': { title: 'Neon 文件：Connection pooling（PgBouncer、transaction 模式、-pooler 主機名）', url: 'https://neon.com/docs/connect/connection-pooling' },
+  'm7-supabase-connect': { title: 'Supabase 文件：Connect to your database（直連、Supavisor session／transaction 模式）', url: 'https://supabase.com/docs/guides/database/connecting-to-postgres' },
+  'm7-n8n-db': { title: 'n8n 文件：Supported databases and settings（預設 SQLite，可改 PostgreSQL）', url: 'https://docs.n8n.io/hosting/configuration/supported-databases-settings/' },
+  'm7-pgbouncer': { title: 'PgBouncer：Features（session、transaction、statement 模式）', url: 'https://www.pgbouncer.org/features.html' },
+});
+
+/* 圖用的小工具：方框（標題＋副標）與箭頭 */
+function m7Box(x, y, w, h, color, title, sub) {
+  const look = color ? `style="fill:var(--${color})" class="stroke-ink"` : 'class="fill-surface stroke-ink"';
+  const ink = color ? ' class="on-color"' : '';
+  const ty = sub ? y + h / 2 - 5 : y + h / 2 + 7;
+  return `<rect x="${x}" y="${y}" width="${w}" height="${h}" ${look} stroke-width="3"/>`
+    + `<text x="${x + w / 2}" y="${ty}" text-anchor="middle" font-size="18" font-weight="900"${ink}>${title}</text>`
+    + (sub ? `<text x="${x + w / 2}" y="${y + h / 2 + 19}" text-anchor="middle" font-size="16"${ink}>${sub}</text>` : '');
+}
+function m7Marker(id) {
+  return `<defs><marker id="${id}" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" class="fill-ink"/></marker></defs>`;
+}
+function m7Line(d, id) { return `<path d="${d}" class="stroke-ink" stroke-width="3" fill="none" marker-end="url(#${id})"/>`; }
+
+/* ---------- 7-1 的程式碼 ---------- */
+const M7_INSTALL_WIN = `# 1. 到 EDB 下載頁下載 Windows x86-64 的 PostgreSQL 19 安裝程式，一路「下一步」
+#    安裝程式會問超級使用者 postgres 的密碼：記在密碼管理器裡，不要寫進任何檔案
+# 2. 把 psql 加進這個視窗的 PATH（安裝路徑以實際為準）
+$env:Path += ';C:\\Program Files\\PostgreSQL\\19\\bin'
+# 3. 確認版本並連上本機伺服器（會提示輸入密碼）
+psql --version
+psql -U postgres -h localhost -d postgres`;
+
+const M7_INSTALL_MAC = `# 方法 A：Postgres.app（拖進「應用程式」，打開就啟動）
+# 方法 B：Homebrew
+brew install postgresql@19
+brew services start postgresql@19          # 開機自動啟動
+# postgresql@19 是 keg-only：不會自動放進 PATH，先加到 ~/.zshrc
+echo 'export PATH="$(brew --prefix postgresql@19)/bin:$PATH"' >> ~/.zshrc
+source ~/.zshrc
+psql --version
+psql -d postgres                            # Homebrew 版預設用你的 macOS 帳號名稱登入`;
+
+const M7_INSTALL_DOCKER = `# 密碼先放在環境變數 PG_PASSWORD（不要直接寫在指令裡）
+docker run --name shop-pg -e POSTGRES_PASSWORD="$PG_PASSWORD" -p 5432:5432 -d postgres:19`;
+
+const M7_FIRST_SQL = `-- 在 psql 裡依序執行（psql 的提示字元長得像 postgres=#）
+CREATE DATABASE shop;
+\\c shop                                  -- 切換到 shop 資料庫
+
+CREATE TABLE members (
+  id         bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  name       text        NOT NULL,
+  points     integer     NOT NULL DEFAULT 0,
+  is_vip     boolean     NOT NULL DEFAULT false,
+  joined_at  timestamptz NOT NULL DEFAULT now()
+);
+
+INSERT INTO members (name, points) VALUES ('阿明', 120), ('美玲', 80)
+RETURNING id, name, joined_at;            -- 直接拿回新增的列
+
+INSERT INTO members (name, points) VALUES ('小華', '兩百');
+-- ERROR:  invalid input syntax for type integer: "兩百"
+
+\\dt                                       -- 列出資料表（SQLite 的 .tables）
+\\d members                               -- 看欄位定義（SQLite 的 .schema members）
+\\q                                        -- 離開`;
+
+/* ---------- 7-2 的程式碼 ---------- */
+const M7_JSONB_SQL = `-- PostgreSQL：把 extra 欄位宣告成 jsonb
+CREATE TABLE orders (
+  id      bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  store   text    NOT NULL,
+  amount  integer NOT NULL CHECK (amount >= 0),
+  extra   jsonb   NOT NULL DEFAULT '{}'
+);
+
+-- 取值：-> 拿到 jsonb，->> 拿到文字
+SELECT extra ->> 'channel' AS 通路, count(*), sum(amount)
+FROM orders
+GROUP BY 1
+ORDER BY 3 DESC;
+
+-- 包含：extra 裡有 "channel": "LINE" 這一對
+SELECT id, store FROM orders WHERE extra @> '{"channel": "LINE"}';
+
+-- 讓 @> 走索引：GIN 索引（jsonb_path_ops 體積較小，只支援 @> 這類查詢）
+CREATE INDEX orders_extra_gin ON orders USING gin (extra jsonb_path_ops);
+
+-- 某個鍵常被拿來篩選或排序，就把它拉成真正的欄位
+ALTER TABLE orders
+  ADD COLUMN channel text GENERATED ALWAYS AS (extra ->> 'channel') STORED;
+CREATE INDEX orders_channel_idx ON orders (channel);`;
+
+const M7_FTS_SQL = `-- PostgreSQL 全文搜尋：英文商品描述
+CREATE TABLE products (
+  id    bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  name  text NOT NULL,
+  body  text NOT NULL,
+  doc   tsvector GENERATED ALWAYS AS (to_tsvector('english', name || ' ' || body)) STORED
+);
+CREATE INDEX products_doc_gin ON products USING gin (doc);
+
+-- 找有 tea 且有 sugar 的商品，依相關度排序
+SELECT name, ts_rank(doc, q) AS rank
+FROM products, to_tsquery('english', 'tea & sugar') AS q
+WHERE doc @@ q
+ORDER BY rank DESC
+LIMIT 10;
+
+-- 想先看看一段字被切成什麼詞
+SELECT to_tsvector('english', 'Brown sugar bubble teas');
+-- 'brown':1 'bubbl':3 'sugar':2 'tea':4`;
+
+/* ---------- 7-3 的程式碼 ---------- */
+const M7_BACKUP_SH = `# macOS／Linux（zsh、bash）：連線字串放在環境變數 DATABASE_URL
+stamp=$(date +%F)
+pg_dump -Fc -d "$DATABASE_URL" -f "shop-$stamp.dump"   # 自訂格式，已壓縮
+
+# 還原測試：還原到一個全新的測試資料庫，不碰正式資料庫
+createdb shop_restore_test
+pg_restore --no-owner -d shop_restore_test "shop-$stamp.dump"
+psql -d shop_restore_test -c "SELECT count(*) FROM orders;"   # 和正式庫的列數比對
+
+# 角色與密碼屬於整個伺服器，pg_dump 不會帶；要另外匯出
+pg_dumpall --globals-only -f "globals-$stamp.sql"`;
+
+const M7_BACKUP_PS = `# Windows PowerShell：連線字串放在環境變數 DATABASE_URL
+$stamp = Get-Date -Format 'yyyy-MM-dd'
+pg_dump -Fc -d $env:DATABASE_URL -f "shop-$stamp.dump"
+
+createdb shop_restore_test
+pg_restore --no-owner -d shop_restore_test "shop-$stamp.dump"
+psql -d shop_restore_test -c "SELECT count(*) FROM orders;"`;
+
+const M7_ROLES_SQL = `-- 以管理者身分在 shop 資料庫執行
+-- 1. 程式用的帳號：能登入，只能讀寫業務資料表
+CREATE ROLE app_rw LOGIN;
+\\password app_rw                       -- psql 會提示輸入密碼，不會留在檔案或歷史紀錄
+GRANT CONNECT ON DATABASE shop TO app_rw;
+GRANT USAGE ON SCHEMA public TO app_rw;
+GRANT SELECT, INSERT, UPDATE ON orders, members TO app_rw;   -- 沒給 DELETE、沒給 DROP
+GRANT USAGE ON ALL SEQUENCES IN SCHEMA public TO app_rw;
+
+-- 2. 報表用的帳號：只能讀
+CREATE ROLE reporter LOGIN;
+\\password reporter
+GRANT pg_read_all_data TO reporter;    -- 內建角色：所有資料表可讀、不可寫
+
+-- 3. 之後新建的表也自動套用（否則新表要重新 GRANT）
+ALTER DEFAULT PRIVILEGES IN SCHEMA public
+  GRANT SELECT, INSERT, UPDATE ON TABLES TO app_rw;
+
+-- 4. 驗證：用 app_rw 登入後試著刪表
+-- DROP TABLE orders;
+-- ERROR:  must be owner of table orders`;
+
+const M7_POOL_PY = `"""用連線池查詢 PostgreSQL。需要：pip install "psycopg[binary,pool]"
+連線字串從環境變數 DATABASE_URL 讀取。
+"""
+import os
+
+from psycopg_pool import ConnectionPool
+
+pool = ConnectionPool(os.environ["DATABASE_URL"], min_size=2, max_size=10)
+
+
+def vip_count() -> int:
+    with pool.connection() as conn:          # 借一條連線，離開 with 自動歸還
+        row = conn.execute("SELECT count(*) FROM members WHERE is_vip").fetchone()
+        return row[0]
+
+
+if __name__ == "__main__":
+    print(vip_count())
+    pool.close()`;
+
+defineLessons({
+  '7-1': {
+    goals: [
+      '判斷手上的專案該繼續用 SQLite，還是換成 PostgreSQL',
+      '說出兩者在架構、型別、語法上最常踩到的差異',
+      '在 Windows、macOS 或 Docker 跑起 PostgreSQL 19，用 psql 連上並建第一張表',
+    ],
+    analogy: {
+      text: ['[[SQLite]] 像**隨身筆記本**：放在自己口袋，打開就寫，一個人用最快。[[PostgreSQL]] 像**圖書館的櫃檯**：書放在館內，大家拿借書證排隊進出，館員確認誰能借什麼、同時有很多人借還也不會亂。'],
+      limit: ['圖書館聽起來比較慢，其實不然：單一程式讀寫時，兩者速度在同一個等級。真正的差別是「多少人、從多遠、用什麼身分」同時進來，而不是誰比較快。'],
+    },
+    model: {
+      svg: `<svg viewBox="0 0 560 330" role="img" aria-label="左邊是 SQLite：你的程式裡內建 SQLite 函式庫，直接讀寫同一台電腦上的一個檔案 shop.db。右邊是 PostgreSQL：網站、排程、psql 三個用戶端各自透過網路連到 5432 埠的 PostgreSQL 伺服器，伺服器管理資料目錄">
+        ${m7Marker('m7a1')}
+        <rect x="10" y="10" width="220" height="310" class="fill-surface stroke-ink" stroke-width="3" stroke-dasharray="8 6"/>
+        <text x="120" y="40" text-anchor="middle" font-size="18" font-weight="900">SQLite：嵌入式</text>
+        <rect x="30" y="60" width="180" height="120" style="fill:var(--m0)" class="stroke-ink" stroke-width="3"/>
+        <text x="120" y="92" text-anchor="middle" font-size="18" font-weight="900" class="on-color">你的程式</text>
+        <rect x="50" y="110" width="140" height="50" class="fill-surface stroke-ink" stroke-width="3"/>
+        <text x="120" y="141" text-anchor="middle" font-size="16">SQLite 函式庫</text>
+        ${m7Line('M120 180 V232', 'm7a1')}
+        ${m7Box(40, 240, 160, 60, '', 'shop.db', '一個檔案')}
+        <rect x="250" y="10" width="300" height="310" class="fill-surface stroke-ink" stroke-width="3" stroke-dasharray="8 6"/>
+        <text x="400" y="40" text-anchor="middle" font-size="18" font-weight="900">PostgreSQL：用戶端／伺服器</text>
+        ${m7Box(262, 56, 86, 46, 'm2', '網站', '')}
+        ${m7Box(357, 56, 86, 46, 'm2', '排程', '')}
+        ${m7Box(452, 56, 86, 46, 'm2', 'psql', '')}
+        ${m7Line('M305 102 L380 156', 'm7a1')}
+        ${m7Line('M400 102 V156', 'm7a1')}
+        ${m7Line('M495 102 L420 156', 'm7a1')}
+        <text x="545" y="140" text-anchor="end" font-size="16">網路 :5432</text>
+        ${m7Box(300, 164, 200, 60, 'm7', 'PostgreSQL 伺服器', '帳號、權限、交易')}
+        ${m7Line('M400 224 V232', 'm7a1')}
+        ${m7Box(300, 240, 200, 60, '', '資料目錄', '很多檔案')}
+      </svg>`,
+      caption: '最根本的差別在架構：SQLite 是你程式裡的一個函式庫；PostgreSQL 是另一個獨立的程式，大家都要「連線」過去。',
+    },
+    define: [
+      { term: 'PostgreSQL', en: 'PostgreSQL', def: '開源的關聯式資料庫伺服器，以獨立程式執行，多個用戶端透過網路同時連線讀寫。', example: '截至 2026-12-04 最新主版本是 19（2026-11-19 發布）。' },
+      { term: '用戶端／伺服器', en: 'client–server', def: '資料庫本身是一個常駐的伺服器程式；你的程式、psql、圖形工具都是用戶端，透過連線把 SQL 送過去、把結果拿回來。', example: '`psql -h localhost -p 5432` 就是一個用戶端。' },
+      { term: 'psql', en: 'psql', def: 'PostgreSQL 官方的命令列用戶端，地位等同 SQLite 的 `sqlite3`。反斜線開頭的是 psql 自己的指令，其餘都送給伺服器執行。', example: '`\\dt` 列出資料表、`\\q` 離開。' },
+    ],
+    examples: {
+      blocks: [
+        { type: 'heading', id: 'when', text: '什麼時候該換' },
+        '換不換只看一件事：有沒有**多個程式、從不同機器、同時要寫**同一份資料。只有一個腳本在寫、資料留在本機，SQLite 就夠用，而且備份就是複製一個檔案。',
+        { type: 'table', caption: '六個情境', head: ['情境', '選哪個', '為什麼'], rows: [
+          ['個人記帳、讀書筆記的小工具', 'SQLite', '一個人、一台電腦，免安裝、免維護'],
+          ['自動化排程記錄「處理過哪些檔案」（6-3）', 'SQLite', '同一時間只有一個排程在寫'],
+          ['手機 App 的本機資料', 'SQLite', '資料跟著 App 走，不需要網路'],
+          ['公司內部表單，10 個同事同時送出', 'PostgreSQL', '多人同時寫入，需要列層級的鎖'],
+          ['網站後端部署到雲端，有多台伺服器', 'PostgreSQL', '多台機器要連同一個資料庫，只能透過網路'],
+          ['自架 n8n，多個 worker 一起跑（見《自動化》5-2）', 'PostgreSQL', 'n8n 預設用 SQLite，也支援 PostgreSQL；多程式同時寫入時換它'],
+        ] },
+        { type: 'svg', svg: `<svg viewBox="0 0 560 300" role="img" aria-label="三個問題的判斷流程：第一，會不會有多個程式同時寫入？第二，用戶端是否在別台機器、要透過網路連線？第三，是否需要不同帳號有不同權限？三題都是否，用 SQLite；任何一題是，換 PostgreSQL">
+          ${m7Marker('m7a2')}
+          ${m7Box(10, 20, 300, 56, '', '多個程式同時寫？', '')}
+          ${m7Box(10, 120, 300, 56, '', '要從別台機器連過來？', '')}
+          ${m7Box(10, 220, 300, 56, '', '需要不同帳號、不同權限？', '')}
+          ${m7Line('M160 76 V112', 'm7a2')}
+          ${m7Line('M160 176 V212', 'm7a2')}
+          <text x="170" y="100" font-size="16">否</text>
+          <text x="170" y="200" font-size="16">否</text>
+          ${m7Box(390, 20, 160, 156, 'm7', 'PostgreSQL', '任何一題是')}
+          ${m7Line('M310 48 H382', 'm7a2')}
+          ${m7Line('M310 148 H382', 'm7a2')}
+          <text x="346" y="40" text-anchor="middle" font-size="16">是</text>
+          <text x="346" y="140" text-anchor="middle" font-size="16">是</text>
+          <path d="M310 248 H350 V166" class="stroke-ink" stroke-width="3" fill="none"/>
+          <path d="M350 166 H382" class="stroke-ink" stroke-width="3" fill="none" marker-end="url(#m7a2)"/>
+          <text x="330" y="270" text-anchor="middle" font-size="16">是</text>
+          ${m7Box(390, 220, 160, 56, 'm0', 'SQLite', '三題都否')}
+          <path d="M160 276 V290 H470 V284" class="stroke-ink" stroke-width="3" fill="none" marker-end="url(#m7a2)"/>
+        </svg>`, caption: '三題都答「否」就留在 SQLite。換資料庫是有成本的：多一台要維護、要備份、要管密碼的伺服器。' },
+        { type: 'heading', id: 'types', text: '最先撞到的差異：型別變嚴格' },
+        'SQLite 的[[型別親和性]]讓欄位「盡量」轉成宣告的型別，轉不了就照原樣存。下面這張表在 SQLite 裡全部寫得進去，你可以改資料再執行一次。',
+        { type: 'widget', name: 'sqlrun', props: {
+          title: 'SQLite 收下了什麼',
+          setup: "CREATE TABLE members(id INTEGER PRIMARY KEY, name TEXT, points INTEGER, joined DATE);\nINSERT INTO members(name, points, joined) VALUES\n ('阿明', 120, '2026-03-02'),\n ('小華', '兩百', '2026-13-45'),\n ('美玲', 80.5, '2026/05/01'),\n ('志豪', '300', '2026-07-19'),\n ('佳蓉', NULL, '昨天');",
+          query: 'SELECT name, points, typeof(points) AS 型別, joined FROM members;\nSELECT SUM(points) AS 點數合計 FROM members;',
+          note: '預期結果：`兩百` 以 text 存進 INTEGER 欄位，`80.5` 存成 real，`\'300\'` 被轉成 integer；日期欄收下了 `2026-13-45` 和 `昨天`。點數合計是 500.5，`兩百` 被當成 0 默默略過。同樣的資料寫進 PostgreSQL，第二列就會報錯。',
+        } },
+        '到了 PostgreSQL，欄位宣告是 `integer` 就只收整數，宣告 `date` 就只收真的日期。搬家時最花時間的，通常就是把這些「SQLite 默默收下的髒資料」找出來清乾淨。',
+        { type: 'widget', name: 'm7pair', props: { title: '從 SQLite 搬到 PostgreSQL 要改寫的地方', items: [
+          { label: '自動編號', left: 'id INTEGER PRIMARY KEY\n-- 或 INTEGER PRIMARY KEY AUTOINCREMENT', right: 'id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY\n-- 舊教學常見 serial，效果類似', note: 'PostgreSQL 18 起還有 `uuidv7()`，可以產生依時間排序的 UUID，適合要在多個系統間合併資料的主鍵。' },
+          { label: '布林', left: 'is_vip INTEGER  -- 存 0 或 1', right: 'is_vip boolean  -- 存 true／false', note: 'SQLite 沒有真正的布林型別，`TRUE` 只是 1 的別名。搬家時把 0／1 轉成 false／true。' },
+          { label: '日期時間', left: "joined TEXT  -- '2026-12-04 10:30:00'\nSELECT date('now');", right: 'joined_at timestamptz DEFAULT now()\nSELECT current_date;', note: '`timestamptz` 會連同時區一起處理；台灣是 UTC+8，伺服器常在 UTC，用它可以避免報表差 8 小時。' },
+          { label: '大小寫比對', left: "WHERE name LIKE 'tea%'  -- 英文字母不分大小寫", right: "WHERE name ILIKE 'tea%'  -- LIKE 會分大小寫", note: 'SQLite 的 LIKE 預設對 ASCII 字母不分大小寫；PostgreSQL 的 LIKE 分，要不分就用 `ILIKE`。' },
+          { label: '新增後拿回 id', left: "INSERT INTO members(name) VALUES ('阿明')\nRETURNING id;  -- SQLite 3.35 起", right: "INSERT INTO members(name) VALUES ('阿明')\nRETURNING id, joined_at;", note: '兩邊都支援 `RETURNING`，寫法相同。' },
+          { label: '型別不合', left: "INSERT INTO members(points) VALUES ('兩百');\n-- 成功，存成 text", right: "INSERT INTO members(points) VALUES ('兩百');\n-- ERROR: invalid input syntax for type integer", note: 'SQLite 3.37 起可以在建表時加 `STRICT`，讓型別檢查接近 PostgreSQL。' },
+        ] } },
+        { type: 'heading', id: 'install', text: '安裝：三條路選一條' },
+        { type: 'timely', body: ['截至 2026-12-04：PostgreSQL 最新主版本是 **19.0**（2026-11-19 發布），18.7、17.12、16.16、15.20 仍在支援中。每個主版本支援 5 年，19 支援到 2031-11。新專案直接用 19；公司或託管服務還停在 18，也完全可以照這本書做。'] },
+        { type: 'tabs', label: '安裝方式', tabs: [
+          { label: 'Windows', blocks: [
+            '官方推薦的是 EDB 提供的互動式安裝程式，會一起裝好伺服器、圖形管理工具 pgAdmin 和 psql。',
+            { type: 'code', lang: 'pwsh', title: 'Windows：安裝後確認', code: M7_INSTALL_WIN },
+          ] },
+          { label: 'macOS', blocks: [
+            '兩種常見做法：Postgres.app 最省事（選單列上一個圖示，打開就啟動）；已經在用 Homebrew 的話，用 `postgresql@19`。',
+            { type: 'code', lang: 'zsh', title: 'macOS：Homebrew', code: M7_INSTALL_MAC },
+          ] },
+          { label: 'Docker', blocks: [
+            '已經裝了 Docker 的話，一行就有一台乾淨的 PostgreSQL，用完可以整個丟掉。容器、資料卷、`docker compose` 這些細節，留給之後的《Docker 與部署》。',
+            { type: 'code', lang: 'bash', title: 'Docker：一行啟動', code: M7_INSTALL_DOCKER },
+          ] },
+        ] },
+        { type: 'code', lang: 'sql', title: '在 psql 裡建第一張表（PostgreSQL 19）', code: M7_FIRST_SQL },
+        '最後兩段請你自己動手試：`RETURNING` 直接把資料庫產生的 id 和時間拿回來；`兩百` 這一列在 PostgreSQL 會被擋下，資料表裡不會多出一筆髒資料。',
+        { type: 'heading', id: 'hosted', text: '不想自己裝：託管服務' },
+        '託管服務幫你跑伺服器、做自動備份，你只拿到一串連線字串。學習和小專案用免費方案就夠，但要知道它們的限制。',
+        { type: 'table', caption: '截至 2026-12-04 的免費方案（以官網為準）', head: ['服務', '免費方案', '要注意的地方'], rows: [
+          ['Supabase', '每個專案 500 MB 資料庫，同時 2 個啟用中專案', '閒置 1 週會被暫停；Pro 方案每月 25 美元起'],
+          ['Neon', '每個專案 1 GB 儲存、每月 100 CU-hours，最多 100 個專案', '閒置 5 分鐘自動縮到零，下一個查詢再喚醒，第一個查詢會慢一點'],
+          ['AWS RDS、Google Cloud SQL、Azure', '沒有長期免費方案（各家試用額度不同）', '19 版在 RDS 還只在預覽環境；新主版本上架通常晚幾個月'],
+        ] },
+        { type: 'heading', id: 'deep', text: '深入：為什麼多人同時寫，SQLite 會卡' },
+        'SQLite 同一時間只允許**一個寫入者**。即使開了 WAL 模式，讀和寫可以同時進行，但兩個程式同時要寫，後到的只能等前一個寫完，等太久就收到 `database is locked`。',
+        'PostgreSQL 用多版本並行控制（MVCC）：每一列都可能同時有新舊版本，讀的人看舊版本、寫的人寫新版本，只有**改到同一列**的兩個[[交易]]才需要互相等待。所以 10 個同事各自送出不同的表單，彼此不會擋住。',
+        '反過來說，PostgreSQL 的代價是多一個要照顧的伺服器：要開機、要升級主版本、要備份、要管帳號密碼和網路存取。SQLite 官方文件把它定位成「取代 fopen()」，而不是取代 PostgreSQL；兩個都學，依情境選，才是這個模組的重點。',
+      ],
+    },
+    mistakes: [
+      { wrong: '專案一開始就上 PostgreSQL，因為「之後可能會變大」。', why: '個人工具多一台要維護、要備份的伺服器，成本是現在就要付的，而「變大」可能永遠不會發生。', right: '先用 SQLite，等真的出現多程式同時寫入、需要從別台機器連線時再換；SQL 大部分可以沿用。' },
+      { wrong: '把 SQLite 的資料直接匯入 PostgreSQL，以為型別會自動對上。', why: 'SQLite 可能存著 `兩百`、`2026-13-45` 這種資料，匯入 `integer`、`date` 欄位時會整批失敗。', right: '搬家前先在 SQLite 用 `typeof()` 找出型別不符的列，清乾淨再匯入。' },
+      { wrong: '在 Docker 指令或設定檔裡直接寫 `POSTGRES_PASSWORD=123456`。', why: '指令會留在 shell 歷史紀錄，設定檔可能被 commit 上 GitHub。', right: '密碼放在環境變數或密碼管理器，指令裡用 `"$PG_PASSWORD"` 引用。' },
+    ],
+    practice: [
+      { level: '深入思考', type: 'reveal', q: ['你用 SQLite 寫了一個每小時跑一次的爬蟲，把結果存進 `prices.db`。現在想做一個網頁讓 5 位同事隨時查價格、也能手動修正錯誤的價格。只換掉「網頁那一側」夠不夠？要不要換資料庫？'], answer: [
+        '先列出寫入者：爬蟲每小時寫一次，同事會手動修正，等於有兩種程式會寫入；網頁伺服器和爬蟲如果在不同機器上，還需要透過網路連線。',
+        '如果網頁和爬蟲在同一台機器、修正的頻率很低，SQLite 加上 WAL 模式其實撐得住，偶爾等一下而已。但一旦網頁要部署到雲端、爬蟲留在自己電腦，就沒辦法共用一個檔案，這時換 PostgreSQL（或託管服務）才合理。',
+        '常見的錯誤想法是「同事有 5 個人，所以一定要換」：人數不是重點，**寫入者的數量與位置**才是。',
+      ] },
+    ],
+    keypoints: [
+      'SQLite 是程式裡的函式庫加一個檔案；PostgreSQL 是獨立的伺服器，大家連線進來。',
+      '多個程式同時寫、要跨機器連線、要分帳號權限，任何一個成立才換 PostgreSQL。',
+      '搬家最常卡在型別：PostgreSQL 不收 SQLite 默默收下的髒資料。',
+    ],
+    sources: ['m7-pg-versioning', 'm7-pg19-release', 'm7-pg18-release', 'm7-pg-win', 'm7-pg-mac', 'm7-edb', 'm7-brew-pg19', 'm7-postgresapp', 'm7-docker-pg', 'm7-supabase-pricing', 'm7-neon-pricing', 'm7-rds-preview', 'm7-pg-datatypes', 'm7-pg-psql', 'm7-pg-mvcc', 'm7-sqlite-wal', 'm7-sqlite-whentouse', 'm7-n8n-db'],
+  },
+
+  '7-2': {
+    goals: [
+      '判斷一筆資料該拆成欄位，還是放進 JSON 欄位',
+      '用 `->>`、`@>` 查 JSONB，並知道什麼時候要加 GIN 索引',
+      '說出全文搜尋和 `LIKE` 的差別，以及中文為什麼需要斷詞',
+    ],
+    analogy: {
+      text: ['JSON 欄位像訂單最後那格**「備註」**：固定的欄位寫不下的東西，先寫在便條上夾進去。[[全文搜尋]]像書最後面的**索引頁**：不是一頁頁翻找，而是先查「奶茶 → 第 12、48 頁」，再直接翻過去。'],
+      limit: ['紙本備註只能用眼睛讀，JSONB 卻可以被查詢、被索引，所以很容易被濫用成「什麼都往裡面塞」。書的索引頁是編輯手工挑的詞，資料庫的索引是程式自動切的詞，切錯了就查不到。'],
+    },
+    model: {
+      svg: `<svg viewBox="0 0 560 300" role="img" aria-label="一列訂單：固定欄位 id、門市、金額各占一格，最後一格 extra 是 JSONB，裡面有 channel 等於 LINE、coupon 等於 NEW100、items 陣列。查詢用 extra 箭頭箭頭 channel 取出 LINE">
+        ${m7Marker('m7b1')}
+        ${m7Box(10, 20, 80, 70, 'm2', 'id', '1')}
+        ${m7Box(90, 20, 110, 70, 'm2', '門市', '台北信義')}
+        ${m7Box(200, 20, 90, 70, 'm2', '金額', '480')}
+        <rect x="290" y="20" width="260" height="190" style="fill:var(--m7)" class="stroke-ink" stroke-width="3"/>
+        <text x="420" y="48" text-anchor="middle" font-size="18" font-weight="900" class="on-color">extra（JSONB）</text>
+        <g font-size="16" class="on-color mono">
+          <text x="306" y="84" class="on-color">"channel": "LINE",</text>
+          <text x="306" y="112" class="on-color">"coupon": "NEW100",</text>
+          <text x="306" y="140" class="on-color">"items": [</text>
+          <text x="322" y="168" class="on-color">{"sku":"T01","qty":2}</text>
+          <text x="306" y="196" class="on-color">]</text>
+        </g>
+        <text x="150" y="130" text-anchor="middle" font-size="16">固定欄位：每列都有、</text>
+        <text x="150" y="154" text-anchor="middle" font-size="16">有型別、能加約束</text>
+        ${m7Line('M420 210 V242', 'm7b1')}
+        <rect x="150" y="250" width="400" height="40" class="fill-surface stroke-ink" stroke-width="3"/>
+        <text x="350" y="276" text-anchor="middle" font-size="16" class="mono">extra -&gt;&gt; 'channel'  →  'LINE'</text>
+      </svg>`,
+      caption: '一列資料兩種部分：常用、需要約束的放在固定欄位；形狀不固定、偶爾才查的放進 JSONB。',
+    },
+    define: [
+      { term: 'JSONB', en: 'JSONB', def: 'PostgreSQL 的二進位 JSON 型別：寫入時解析，查詢快、可用 GIN 索引。另一個 `json` 型別保留原文（含空白與鍵的順序），查詢時才解析。', example: '一般選 `jsonb`；只有要原封不動保存原始文字時才用 `json`。' },
+      { term: '全文搜尋', en: 'full-text search', def: '把文字切成詞、建立倒排索引，再用詞查文件，並依相關度排序。', example: '搜尋「tea」也會找到含有「teas」的商品。' },
+      { term: '倒排索引', en: 'inverted index', def: '「詞 → 出現在哪些文件」的對照表。一般索引是從列找值，倒排索引反過來從值（詞）找列。', example: '`奶茶 → #1, #2`；PostgreSQL 用 GIN 索引實作。' },
+    ],
+    examples: {
+      blocks: [
+        { type: 'heading', id: 'json-when', text: '拆欄位還是放 JSON' },
+        { type: 'table', caption: '同一份訂單資料，三種放法', head: ['資料', '放哪裡', '為什麼'], rows: [
+          ['金額、門市、下單時間', '固定欄位', '每筆都有、要加總、要排序，也要 CHECK 約束（4-2）'],
+          ['外送平台名稱（只有外送單才有）', 'JSON', '只有部分訂單有，開一個大多是 NULL 的欄位不划算'],
+          ['第三方 API 回傳的原始內容', 'JSON', '形狀由對方決定，存起來備查（見《自動化》3-2）'],
+          ['一張訂單的多個品項', '另一張表（2-1）', '要統計各品項銷量、要連到商品表；放 JSON 會很難查'],
+        ] },
+        '下面這個例子用 SQLite 的 JSON 函式（3.38 起支援 `->>`）跑，觀念和 PostgreSQL 一樣。三段查詢：依通路分組、找有折價券的訂單、把 items 陣列展開成一列一個品項。',
+        { type: 'widget', name: 'sqlrun', props: {
+          title: '查 JSON 欄位裡的值',
+          setup: "CREATE TABLE orders(id INTEGER PRIMARY KEY, store TEXT, amount INTEGER, extra TEXT);\nINSERT INTO orders(store, amount, extra) VALUES\n ('台北信義', 480, '{\"channel\":\"LINE\",\"coupon\":\"NEW100\",\"items\":[{\"sku\":\"T01\",\"qty\":2}]}'),\n ('台中公益', 260, '{\"channel\":\"門市\",\"items\":[{\"sku\":\"T02\",\"qty\":1}]}'),\n ('高雄巨蛋', 720, '{\"channel\":\"LINE\",\"items\":[{\"sku\":\"T01\",\"qty\":3},{\"sku\":\"C05\",\"qty\":1}]}'),\n ('台北信義', 150, '{\"channel\":\"外送\",\"platform\":\"foodpanda\",\"items\":[{\"sku\":\"T03\",\"qty\":1}]}'),\n ('台中公益', 390, '{\"channel\":\"LINE\",\"coupon\":\"VIP50\",\"items\":[{\"sku\":\"T02\",\"qty\":2}]}'),\n ('高雄巨蛋', 210, '{\"channel\":\"門市\",\"items\":[{\"sku\":\"T03\",\"qty\":2}]}'),\n ('台北信義', 560, '{\"channel\":\"外送\",\"platform\":\"Uber Eats\",\"items\":[{\"sku\":\"C05\",\"qty\":4}]}'),\n ('台中公益', 330, '{\"channel\":\"門市\",\"coupon\":\"NEW100\",\"items\":[{\"sku\":\"T01\",\"qty\":1}]}');",
+          query: "SELECT extra ->> '$.channel' AS 通路,\n       COUNT(*) AS 筆數,\n       SUM(amount) AS 金額\nFROM orders\nGROUP BY 通路\nORDER BY 金額 DESC;\n\nSELECT id, store, extra ->> '$.coupon' AS 折價券\nFROM orders\nWHERE extra ->> '$.coupon' IS NOT NULL;\n\nSELECT j.value ->> '$.sku' AS sku, SUM(j.value ->> '$.qty') AS 杯數\nFROM orders, json_each(orders.extra, '$.items') AS j\nGROUP BY sku\nORDER BY 杯數 DESC, sku;",
+          note: '預期結果：LINE 3 筆 1590 元、門市 3 筆 800 元、外送 2 筆 710 元；有折價券的是 #1、#5、#8；品項杯數 T01 6、C05 5、T02 3、T03 3。',
+        } },
+        '同樣的事在 PostgreSQL 寫起來更短：鍵名不用寫 `$.`，還多了「包含」運算子 `@>`，而且可以加索引。',
+        { type: 'code', lang: 'sql', title: 'PostgreSQL：JSONB 查詢與索引', code: M7_JSONB_SQL },
+        { type: 'table', caption: 'JSONB 常用運算子', head: ['寫法', '意思', '回傳'], rows: [
+          ["`extra -> 'items'`", '取出某個鍵', 'jsonb（還能繼續往下取）'],
+          ["`extra ->> 'channel'`", '取出某個鍵的文字', 'text（可以比較、分組）'],
+          ["`extra #>> '{items,0,sku}'`", '依路徑往下取', 'text'],
+          ["`extra @> '{\"channel\":\"LINE\"}'`", '左邊是否包含右邊', 'boolean，可用 GIN 索引'],
+          ["`extra ? 'coupon'`", '有沒有這個鍵', 'boolean，可用預設的 GIN 索引'],
+        ] },
+        { type: 'heading', id: 'fts', text: '全文搜尋：先切詞，再查索引' },
+        '`WHERE body LIKE \'%tea%\'` 會逐列比對字串：資料一多就慢（前面有 `%` 時一般[[索引]]幫不上忙），也找不到 `teas`、`Tea` 這種變化。全文搜尋先把每篇文件切成詞，建立[[倒排索引]]，查詢時直接查表。',
+        '下面的模擬器一篇篇把文件放進索引。先用預設的「只用空白與標點切」，查 `奶茶`；再切換成「加上中文斷詞」查一次。',
+        { type: 'widget', name: 'm7fts', props: {
+          docs: [
+            { text: '黑糖珍珠奶茶，少冰', words: ['黑糖', '珍珠', '奶茶', '少冰'] },
+            { text: '烏龍奶茶 微糖', words: ['烏龍', '奶茶', '微糖'] },
+            { text: 'Oolong milk tea, less sugar', words: ['oolong', 'milk', 'tea', 'less', 'sugar'] },
+            { text: '芒果冰沙，去冰', words: ['芒果', '冰沙', '去冰'] },
+            { text: '珍珠鮮奶 少糖', words: ['珍珠', '鮮奶', '少糖'] },
+          ],
+          presets: ['奶茶', '珍珠', 'tea', '微糖', 'TEA'],
+        } },
+        '預設切法遇到中文會整串當成一個詞：`黑糖珍珠奶茶` 後面的全形逗號不是 ASCII 標點，連 `，少冰` 也黏在一起，所以查 `奶茶` 一篇都找不到；只有剛好用空白隔開的 `微糖` 查得到。英文沒有這個問題，`TEA` 也會先轉成小寫再查。',
+        { type: 'widget', name: 'sqlrun', props: {
+          title: 'SQLite FTS4：英文查得到，中文查不到',
+          setup: "CREATE VIRTUAL TABLE docs USING fts4(title, body);\nINSERT INTO docs VALUES\n ('Menu A', 'Classic bubble tea with brown sugar pearls'),\n ('Menu B', 'Oolong tea latte, less sugar'),\n ('Menu C', 'Fresh mango smoothie'),\n ('Menu D', 'Iced black tea and lemon'),\n ('菜單一', '黑糖珍珠奶茶，少冰'),\n ('菜單二', '烏龍拿鐵 微糖'),\n ('菜單三', '鮮芒果冰沙');",
+          query: "SELECT title, body FROM docs WHERE docs MATCH 'tea';\n\nSELECT 'tea' AS 查詢, (SELECT COUNT(*) FROM docs WHERE docs MATCH 'tea') AS 命中\nUNION ALL SELECT 'sugar', (SELECT COUNT(*) FROM docs WHERE docs MATCH 'sugar')\nUNION ALL SELECT '奶茶', (SELECT COUNT(*) FROM docs WHERE docs MATCH '奶茶')\nUNION ALL SELECT '黑糖珍珠奶茶', (SELECT COUNT(*) FROM docs WHERE docs MATCH '黑糖珍珠奶茶')\nUNION ALL SELECT '微糖', (SELECT COUNT(*) FROM docs WHERE docs MATCH '微糖');",
+          note: '預期結果：tea 命中 Menu A、B、D 共 3 篇，sugar 2 篇；奶茶 0、黑糖珍珠奶茶 0（要打完整的「黑糖珍珠奶茶，少冰」才對得上）、微糖 1。這頁的 SQLite 是 sql.js 版本，有 FTS4、沒有 FTS5，原理相同。',
+        } },
+        { type: 'code', lang: 'sql', title: 'PostgreSQL：英文全文搜尋', code: M7_FTS_SQL },
+        { type: 'svg', svg: `<svg viewBox="0 0 560 250" role="img" aria-label="全文搜尋的管線：原始文字經過切詞，再經過正規化（轉小寫、去掉字尾、丟掉 the 這類常用字），存成 tsvector 並建立 GIN 倒排索引；查詢字串走同樣的切詞與正規化，變成 tsquery，再用兩個 at 符號比對">
+          ${m7Marker('m7b2')}
+          ${m7Box(10, 20, 150, 64, '', '原始文字', 'Brown teas')}
+          ${m7Box(205, 20, 150, 64, 'm6', '切詞＋正規化', '小寫、詞幹')}
+          ${m7Box(400, 20, 150, 64, 'm7', 'tsvector', "'brown' 'tea'")}
+          ${m7Line('M160 52 H197', 'm7b2')}
+          ${m7Line('M355 52 H392', 'm7b2')}
+          ${m7Box(400, 120, 150, 56, 'm2', 'GIN 索引', '詞 → 哪些列')}
+          ${m7Line('M475 84 V112', 'm7b2')}
+          ${m7Box(10, 180, 150, 56, '', '查詢字串', 'Tea')}
+          ${m7Box(205, 180, 150, 56, 'm6', '同樣的切法', '')}
+          ${m7Line('M160 208 H197', 'm7b2')}
+          ${m7Line('M355 208 H475 V184', 'm7b2')}
+          <text x="418" y="228" font-size="16" class="mono">@@ 比對</text>
+        </svg>`, caption: '關鍵是「文件和查詢用同一套切法」：切法不一致，存進去的詞和查的詞永遠對不上。' },
+        { type: 'heading', id: 'deep', text: '深入：中文搜尋與 JSONB 的代價' },
+        'PostgreSQL 內建的文字搜尋設定（english、simple 等）都不會切中文，結果和上面的模擬器一樣整串變成一個詞。常見做法有三種：裝中文斷詞擴充套件（例如 zhparser）、用 `pg_trgm` 的相似度索引做模糊比對、或把搜尋交給專門的搜尋引擎。託管服務能裝哪些擴充套件各家不同，要先查清單。',
+        'JSONB 不是免費的：每次更新一個鍵，整個 JSONB 值都要重寫；GIN 索引也會讓寫入變慢。原則是**查詢條件常用的鍵就拉成欄位**，像上面的 `GENERATED ALWAYS AS (...) STORED` 產生欄位，既保留原始 JSON，又能用一般索引和約束。',
+        'PostgreSQL 19 在 JSON 這塊又往前走了一步：`COPY` 可以直接輸出 JSON，SQL/JSON 路徑語言多了 `lower()`、`upper()`、`replace()` 等字串方法。這些都是加分，不改變「固定欄位為主、JSON 為輔」的設計原則。',
+      ],
+    },
+    mistakes: [
+      { wrong: '所有資料都放一個 `data jsonb` 欄位，覺得「之後要加欄位比較方便」。', why: '失去型別、NOT NULL、外鍵、CHECK 約束，錯字的鍵名（`chanel`）也照收；統計時每次都要解析 JSON。', right: '每列都有、要計算或要約束的資料用固定欄位，只把形狀不固定的部分放進 JSONB。' },
+      { wrong: '用 `WHERE body LIKE \'%奶茶%\'` 做全站搜尋，資料到幾十萬列才發現很慢。', why: '開頭有 `%` 的 LIKE 用不到一般的 B-tree 索引，只能全表掃描（5-2）。', right: '英文用全文搜尋加 GIN 索引；中文用斷詞擴充套件或 `pg_trgm`，先用 `EXPLAIN` 確認有走索引。' },
+      { wrong: '建了全文搜尋索引，查詢卻寫 `to_tsvector(body) @@ to_tsquery(\'tea\')`，沒指定語言設定。', why: '沒寫設定時用伺服器預設值，和建索引時的 `english` 可能不同，切出來的詞對不上，索引也用不到。', right: '建索引和查詢都明確寫同一個設定，例如 `to_tsvector(\'english\', …)`，或像範例一樣存成產生欄位。' },
+    ],
+    practice: [
+      { level: '深入思考', type: 'reveal', q: ['飲料店的訂單表有 `extra jsonb`，行銷部門每天都要跑「各外送平台的營業額」報表，平台名稱在 `extra->>\'platform\'`。報表越來越慢，你會怎麼改？'], answer: [
+        '先確認慢在哪：用 `EXPLAIN ANALYZE` 看是不是全表掃描，並逐列解析 JSONB。',
+        '這個鍵每天都被拿來分組，已經不是「偶爾才查」的資料。把它拉成產生欄位 `platform text GENERATED ALWAYS AS (extra ->> \'platform\') STORED`，再加一般索引；報表改成用 `platform` 欄位分組。',
+        '不選 GIN 索引的原因：GIN 適合 `@>` 這種包含查詢，對「依某個鍵分組加總」幫助有限。常見的錯誤想法是「JSONB 加了 GIN 索引就什麼都快」。',
+      ] },
+    ],
+    keypoints: [
+      '固定欄位為主、JSONB 為輔：常查、要約束的資料拉成欄位。',
+      '`->>` 取文字、`@>` 判斷包含；包含查詢多時加 GIN 索引。',
+      '全文搜尋靠切詞和倒排索引；中文要另外處理斷詞，否則查不到。',
+    ],
+    sources: ['m7-pg-json', 'm7-pg-json-func', 'm7-sqlite-json', 'm7-pg-textsearch', 'm7-pg-trgm', 'm7-sqlite-fts', 'm7-pg19-release'],
+  },
+
+  '7-3': {
+    goals: [
+      '用 `pg_dump` 做備份，並把它還原到測試資料庫確認可用',
+      '替程式和報表各開一個最小權限的角色，不再用超級使用者連線',
+      '看懂連線字串，知道什麼時候需要連線池',
+    ],
+    analogy: {
+      text: ['資料庫交給程式使用之前，像一家店開門營業前要做好三件事：**保險**（[[備份]]）、**鑰匙分配**（[[角色]]：店員拿得到收銀機，拿不到保險箱）、**排隊動線**（[[連線池]]：櫃檯就那幾個，客人輪流用，不是每位客人都新開一個櫃檯）。'],
+      limit: ['保險出事後才賠錢，備份卻要你自己還原、而且要事先練習過才救得回來。店員的鑰匙是實體的，資料庫的權限是一行 `GRANT`，給錯了也不會有任何警示。'],
+    },
+    model: {
+      svg: `<svg viewBox="0 0 560 300" role="img" aria-label="中間是 PostgreSQL 資料庫。左邊備份：每天 pg_dump 匯出到異地，定期還原測試。上方角色：app_rw 可讀寫業務表，reporter 只能讀，postgres 超級使用者只給人用。右邊連線：程式透過連線池共用少數幾條連線">
+        ${m7Marker('m7c1')}
+        ${m7Box(190, 120, 180, 80, 'm7', 'PostgreSQL', 'shop 資料庫')}
+        ${m7Box(10, 110, 140, 100, 'm3', '備份', 'pg_dump＋還原')}
+        ${m7Line('M190 160 H158', 'm7c1')}
+        ${m7Box(150, 10, 260, 70, 'm5', '角色', 'app_rw・reporter')}
+        ${m7Line('M280 80 V112', 'm7c1')}
+        ${m7Box(410, 110, 140, 100, 'm2', '連線池', '借用、歸還')}
+        ${m7Line('M410 160 H378', 'm7c1')}
+        <rect x="10" y="236" width="540" height="54" class="fill-surface stroke-ink" stroke-width="3" stroke-dasharray="8 6"/>
+        <text x="280" y="270" text-anchor="middle" font-size="17">救得回來・權限剛好・連線夠用</text>
+      </svg>`,
+      caption: '三件事各自防一種災難：資料消失、資料被不該改的程式改掉、連線數爆掉讓整個服務停擺。',
+    },
+    define: [
+      { term: '備份', en: 'backup', def: '保存在另一個地方、可以還原的資料複本。PostgreSQL 最常用的是 `pg_dump` 的邏輯備份。', example: '`pg_dump -Fc` 輸出壓縮過的單一檔案，用 `pg_restore` 還原。' },
+      { term: '角色', en: 'role', def: 'PostgreSQL 裡帳號與群組的統稱，權限用 `GRANT`／`REVOKE` 管理。', example: '`CREATE ROLE reporter LOGIN;`' },
+      { term: '連線池', en: 'connection pool', def: '預先建立、重複使用的一組資料庫連線。', example: '`psycopg_pool.ConnectionPool(max_size=10)`。' },
+    ],
+    examples: {
+      blocks: [
+        { type: 'heading', id: 'backup', text: '備份：沒還原過的不算' },
+        '`pg_dump` 匯出一個資料庫，資料庫正在使用中也能做出一致的快照，而且不會擋住其他人讀寫。用 `-Fc`（自訂格式）輸出，檔案會壓縮，還原時也能只挑某幾張表。',
+        { type: 'tabs', label: '作業系統', tabs: [
+          { label: 'macOS／Linux', blocks: [{ type: 'code', lang: 'bash', title: '備份與還原測試', code: M7_BACKUP_SH }] },
+          { label: 'Windows', blocks: [{ type: 'code', lang: 'pwsh', title: '備份與還原測試', code: M7_BACKUP_PS }] },
+        ] },
+        { type: 'svg', svg: `<svg viewBox="0 0 560 230" role="img" aria-label="備份的四個步驟：一，每天 pg_dump 匯出；二，複製到另一個地方，例如雲端硬碟；三，每月還原到測試資料庫；四，比對列數與最新日期，確認可用。第三步失敗就回頭修第一步">
+          ${m7Marker('m7c2')}
+          ${m7Box(10, 20, 120, 80, 'm3', '1 匯出', '每天 pg_dump')}
+          ${m7Box(150, 20, 120, 80, 'm3', '2 異地', '雲端硬碟')}
+          ${m7Box(290, 20, 120, 80, 'm6', '3 還原', '每月一次')}
+          ${m7Box(430, 20, 120, 80, 'm8', '4 比對', '列數、日期')}
+          ${m7Line('M130 60 H142', 'm7c2')}
+          ${m7Line('M270 60 H282', 'm7c2')}
+          ${m7Line('M410 60 H422', 'm7c2')}
+          <path d="M350 100 V150 H70 V108" class="stroke-ink" stroke-width="3" fill="none" stroke-dasharray="8 6" marker-end="url(#m7c2)"/>
+          <text x="210" y="140" text-anchor="middle" font-size="16">還原失敗：回頭修匯出</text>
+          <rect x="10" y="170" width="540" height="50" class="fill-surface stroke-ink" stroke-width="3"/>
+          <text x="280" y="201" text-anchor="middle" font-size="17">3 份複本・2 種媒體・1 份在異地</text>
+        </svg>`, caption: '第 3、4 步最常被跳過，卻是唯一能證明備份有用的步驟。用託管服務也一樣：自動備份有開，不代表你知道怎麼還原。' },
+        'SQLite 的備份簡單很多：資料庫就是一個檔案，在 `sqlite3` 裡用 `.backup shop-backup.db`，或用 SQL 的 `VACUUM INTO \'shop-backup.db\'`，都能在使用中做出一致的複本。不要在程式寫入時直接複製檔案，可能複製到寫一半的狀態。',
+        { type: 'heading', id: 'roles', text: '角色：每個程式只拿需要的權限' },
+        '最常見的錯誤是所有程式都用超級使用者 `postgres` 連線。這樣一來，程式有 bug、或被 SQL injection 攻擊（6-1），都可能把整個資料庫刪掉。',
+        { type: 'code', lang: 'sql', title: 'PostgreSQL：開兩個最小權限的角色', code: M7_ROLES_SQL },
+        { type: 'table', caption: '誰用哪個角色', head: ['使用者', '角色', '能做的事'], rows: [
+          ['你本人做 migration、維護（4-3）', 'postgres 或專用管理角色', '全部；只在需要時登入'],
+          ['網站後端、排程腳本', 'app_rw', '讀寫業務表；不能刪表、不能改權限'],
+          ['報表工具、AI 分析腳本', 'reporter', '只能讀；寫錯 SQL 也改不到資料'],
+          ['備份排程', '專用的唯讀角色', '能讀全部資料，供 pg_dump 使用'],
+        ] },
+        { type: 'heading', id: 'conn', text: '連線字串與連線池' },
+        '程式連 PostgreSQL 用一串連線字串（connection URI），通常放在環境變數 `DATABASE_URL`。每一段都有意義：',
+        { type: 'svg', svg: `<svg viewBox="0 0 560 200" role="img" aria-label="連線字串拆解：postgresql 冒號斜線斜線 是協定；app_rw 是角色；星號是密碼，放在環境變數；db.example.com 是主機；5432 是埠號；shop 是資料庫；sslmode 等於 require 要求加密">
+          <g font-size="16" class="mono">
+            <rect x="10" y="20" width="110" height="44" style="fill:var(--m0)" class="stroke-ink" stroke-width="3"/><text x="65" y="48" text-anchor="middle" class="on-color mono">postgresql://</text>
+            <rect x="120" y="20" width="70" height="44" style="fill:var(--m5)" class="stroke-ink" stroke-width="3"/><text x="155" y="48" text-anchor="middle" class="on-color mono">app_rw</text>
+            <rect x="190" y="20" width="60" height="44" style="fill:var(--danger)" class="stroke-ink" stroke-width="3"/><text x="220" y="48" text-anchor="middle" class="on-color mono">:****</text>
+            <rect x="250" y="20" width="150" height="44" style="fill:var(--m2)" class="stroke-ink" stroke-width="3"/><text x="325" y="48" text-anchor="middle" class="on-color mono">@db.example.com</text>
+            <rect x="400" y="20" width="60" height="44" style="fill:var(--m6)" class="stroke-ink" stroke-width="3"/><text x="430" y="48" text-anchor="middle" class="on-color mono">:5432</text>
+            <rect x="460" y="20" width="90" height="44" style="fill:var(--m3)" class="stroke-ink" stroke-width="3"/><text x="505" y="48" text-anchor="middle" class="on-color mono">/shop</text>
+          </g>
+          <g font-size="16">
+            <text x="65" y="92" text-anchor="middle">協定</text>
+            <text x="155" y="92" text-anchor="middle">角色</text>
+            <text x="220" y="92" text-anchor="middle">密碼</text>
+            <text x="325" y="92" text-anchor="middle">主機</text>
+            <text x="430" y="92" text-anchor="middle">埠號</text>
+            <text x="505" y="92" text-anchor="middle">資料庫</text>
+          </g>
+          <rect x="10" y="116" width="540" height="70" class="fill-surface stroke-ink" stroke-width="3"/>
+          <text x="26" y="144" font-size="16" class="mono">?sslmode=require</text>
+          <text x="26" y="172" font-size="16">連到別台機器時要求加密；整串放在環境變數，不寫進程式碼</text>
+        </svg>`, caption: '紅色那一段是秘密：整串連線字串都要當成密碼看待，不貼進聊天、不 commit。' },
+        '每建立一條[[連線]]，PostgreSQL 都要開一個新的伺服器行程、驗證密碼、配置記憶體，成本不低；而且同時能開的連線有上限（`max_connections` 預設通常是 100，其中 3 條保留給超級使用者）。下面的模擬器裡，資料庫最多收 4 條連線，看看 8 個請求同時湧進來會怎樣。',
+        { type: 'widget', name: 'm7pool', props: { maxConn: 4, poolSize: 3, requests: [
+          { at: 0, dur: 2 }, { at: 0, dur: 2 }, { at: 0, dur: 1 }, { at: 1, dur: 2 },
+          { at: 1, dur: 1 }, { at: 2, dur: 2 }, { at: 2, dur: 1 }, { at: 3, dur: 1 },
+        ] } },
+        '沒有連線池時，每個請求都先花一個時間刻建立連線，連線數一滿，後來的請求直接收到 `too many clients already`：8 個請求完成 6 個、被拒 2 個、建立連線 6 次。換成 3 條的連線池，連線只在開頭建立一次，請求排隊借用，8 個全部完成，還比較早結束，第 4 條連線也一直空著留給管理者。',
+        { type: 'widget', name: 'knobs', props: { title: '連線預算：程式數量 × 每個程式的池大小', sliders: [
+          { id: 'apps', label: '同時執行的程式（網站機器、排程、worker）', min: 1, max: 20, step: 1, value: 4, unit: '個' },
+          { id: 'pool', label: '每個程式的連線池上限', min: 1, max: 30, step: 1, value: 10, unit: '條' },
+          { id: 'max', label: '資料庫的 max_connections', min: 20, max: 500, step: 10, value: 100, unit: '條' },
+        ], compute: (v) => {
+          const need = v.apps * v.pool;
+          const usable = v.max - 3;
+          const ratio = need / usable;
+          return { rows: [
+            { label: '最壞情況同時要用的連線', value: `${need} 條`, ratio: Math.min(1, need / v.max) },
+            { label: '一般角色可用（扣掉保留給超級使用者的 3 條）', value: `${usable} 條`, ratio: usable / v.max },
+            { label: '使用率', value: `${Math.round(ratio * 100)}%`, ratio: Math.min(1, ratio) },
+          ], note: ratio > 1
+            ? `${v.apps} 個程式 × ${v.pool} 條 = ${need} 條，超過可用的 ${usable} 條：尖峰時會出現 too many clients already。先縮小每個程式的池，或在前面加 PgBouncer 這類外部連線池。`
+            : `${v.apps} 個程式 × ${v.pool} 條 = ${need} 條，在可用的 ${usable} 條以內（使用率 ${Math.round(ratio * 100)}%）。${ratio > 0.8 ? '已經超過八成，再加一台機器就會爆。' : '還留有餘裕給管理工具和備份。'}` };
+        } } },
+        { type: 'code', lang: 'python', title: 'Python：用 psycopg 的連線池（接續 6-1 的參數化查詢）', code: M7_POOL_PY },
+        { type: 'heading', id: 'deep', text: '深入：transaction 模式的連線池與時間點還原' },
+        '程式內的連線池只管自己這個行程。多台機器、或 serverless 函式一次開上百個實例時，要在資料庫前面再放一層外部連線池，例如 PgBouncer。託管服務多半內建：Neon 在主機名加上 `-pooler` 就是 PgBouncer 的 transaction 模式；Supabase 的 Supavisor 用 6543 埠提供 transaction 模式，給 serverless 使用。',
+        'transaction 模式的意思是：每個[[交易]]結束，連線就還回池子給別人用。好處是幾十條真實連線能服務上千個用戶端；代價是「這條連線上次設定過什麼」不會留下來，所以 `SET` 工作階段設定、某些預先編譯的查詢（prepared statement）在這個模式下要小心，Supabase 文件就建議 serverless 時關掉 prepared statement。跑 migration、`pg_dump` 這類長時間作業，改用直連或 session 模式。',
+        '`pg_dump` 是某個時間點的快照，兩次之間的資料出事就救不回來。要能還原到「今天下午 3:05」，需要持續封存 WAL 日誌的時間點還原（PITR），自己架設很費工；這是託管服務最值得付費的功能之一，各家保留天數依方案不同。',
+      ],
+    },
+    mistakes: [
+      { wrong: '每天自動備份，但從來沒有還原過。', why: '備份檔可能是空的、版本不相容、少了角色定義，真正出事時才發現救不回來。', right: '排程每月把最新備份還原到測試資料庫，比對列數與最新一筆的日期；`pg_dumpall --globals-only` 另外保存角色。' },
+      { wrong: '網站、排程、報表全部用 `postgres` 超級使用者連線。', why: '任何一支程式出錯或被注入攻擊，都能刪表、改權限，傷害沒有上限。', right: '依用途開 `app_rw`、`reporter` 等角色，只 `GRANT` 需要的權限；超級使用者只給人做維護。' },
+      { wrong: '在 serverless 函式裡每次呼叫都直接連資料庫、也不關連線。', why: '流量一來就同時開出上百條連線，撞到 `max_connections` 後整個服務一起停。', right: '連到託管服務提供的連線池端點（transaction 模式），每個實例只開 1 條，用完確實關閉。' },
+    ],
+    practice: [
+      { level: '深入思考', type: 'reveal', q: ['你的網站部署在 3 台機器上，每台程式的連線池上限 20；另外有 2 個排程各用 5 條，加上 Metabase 報表工具 10 條。資料庫的 `max_connections` 是 100。現在要把網站擴充到 5 台，會發生什麼事？你會怎麼調整？'], answer: [
+        '先算現況：3 × 20 + 2 × 5 + 10 = 80 條，可用的是 100 − 3 = 97 條，還在範圍內。',
+        '擴充到 5 台：5 × 20 + 10 + 10 = 120 條，超過 97，尖峰時會有請求收到 `too many clients already`，而且出事的往往是最後連進來的排程或備份。',
+        '調整方向：把每台的池縮到 12（5 × 12 + 20 = 80）；或在前面加 PgBouncer，讓所有網站機器共用一組真實連線。直接把 `max_connections` 調到 300 不是好解法：每條連線都占記憶體，資料庫可能因為記憶體不夠而變慢。',
+      ] },
+    ],
+    keypoints: [
+      '備份要包含還原測試；`pg_dump` 不帶角色，要另外用 `pg_dumpall --globals-only`。',
+      '每支程式一個最小權限的角色，超級使用者只給人用。',
+      '連線很貴而且有上限：程式數 × 池大小要算進預算，多機器時加外部連線池。',
+    ],
+    sources: ['m7-pg-dump', 'm7-pg-restore', 'm7-pg-pitr', 'm7-sqlite-backup', 'm7-pg-roles', 'm7-pg-privileges', 'm7-pg-schemas', 'm7-pg-conn', 'm7-pg-connstr', 'm7-neon-pooling', 'm7-supabase-connect', 'm7-pgbouncer'],
+  },
+});
+</script>

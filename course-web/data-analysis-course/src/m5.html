@@ -1,0 +1,430 @@
+<script>
+/* ==========================================================================
+   模組 5：視覺化
+   ========================================================================== */
+defineTerms({
+  '圖表類型': { en: 'chart type', def: '把數字變成圖形的固定形式：折線圖、長條圖、堆疊長條圖、直方圖、箱形圖、散布圖等。每一種擅長回答一類問題。', example: '「隨時間怎麼變」用折線圖；「誰比較大」用長條圖。', lesson: '5-1' },
+  'matplotlib': { en: 'matplotlib', def: 'Python 最基本的畫圖套件。一張圖是一個 Figure（畫布），裡面有一或多個 Axes（座標區）；pandas 的 df.plot() 與 seaborn 底下都用它畫。', example: '`fig, ax = plt.subplots()` 再 `ax.plot(x, y)`。', lesson: '5-2' },
+  'seaborn': { en: 'seaborn', def: '建立在 matplotlib 上的統計圖表套件：直接吃長格式的 DataFrame，用欄位名稱指定 x、y、顏色分組，並自動算平均與信賴區間。', example: "`sns.barplot(data=df, x='store', y='basket', hue='day_type')`", lesson: '5-2' },
+  'Plotly': { en: 'Plotly', def: '產生互動圖表的套件：圖存成 HTML，在瀏覽器裡可以滑鼠停留看數值、縮放、點圖例隱藏系列。Python 版常用 plotly.express（px）。', example: "`px.line(df, x='month', y='amount', color='store')`", lesson: '5-3' },
+});
+
+defineSources({
+  'm5-ft-vocab': { title: 'Financial Times：Visual Vocabulary（依問題選圖表）', url: 'https://github.com/Financial-Times/chart-doctor/tree/main/visual-vocabulary' },
+  'm5-cleveland': { title: 'Cleveland & McGill (1984)：Graphical Perception（位置、長度比角度、面積好判讀）', url: 'https://www.jstor.org/stable/2288400' },
+  'm5-mpl-api': { title: 'matplotlib 文件：Matplotlib Application Interfaces（Axes 介面與 pyplot 介面）', url: 'https://matplotlib.org/stable/users/explain/figure/api_interfaces.html' },
+  'm5-mpl-fonts': { title: 'matplotlib 文件：Fonts in Matplotlib（字型尋找與 fallback）', url: 'https://matplotlib.org/stable/users/explain/text/fonts.html' },
+  'm5-mpl-pypi': { title: 'PyPI：matplotlib（版本紀錄）', url: 'https://pypi.org/project/matplotlib/' },
+  'm5-sns-err': { title: 'seaborn 文件：Statistical estimation and error bars', url: 'https://seaborn.pydata.org/tutorial/error_bars.html' },
+  'm5-sns-pypi': { title: 'PyPI：seaborn（版本紀錄）', url: 'https://pypi.org/project/seaborn/' },
+  'm5-pyodide-pkgs': { title: 'Pyodide 文件：Packages built in Pyodide', url: 'https://pyodide.org/en/stable/usage/packages-in-pyodide.html' },
+  'm5-px': { title: 'Plotly 文件：Plotly Express in Python', url: 'https://plotly.com/python/plotly-express/' },
+  'm5-px-html': { title: 'Plotly 文件：Interactive HTML Export（include_plotlyjs）', url: 'https://plotly.com/python/interactive-html-export/' },
+  'm5-px-v7': { title: 'Plotly 文件：Changes in Version 7', url: 'https://plotly.com/python/v7-migration/' },
+  'm5-px-static': { title: 'Plotly 文件：Static Image Export（Kaleido 1.x 需要 Chrome）', url: 'https://plotly.com/python/static-image-export/' },
+  'm5-px-pypi': { title: 'PyPI：plotly（版本紀錄）', url: 'https://pypi.org/project/plotly/' },
+});
+
+/* 圖用的小工具：方框、箭頭 */
+function m5Marker(id) {
+  return `<defs><marker id="${id}" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" class="fill-ink"/></marker></defs>`;
+}
+function m5Box(x, y, w, h, color, title, sub) {
+  const look = color ? `style="fill:var(--${color})" class="stroke-ink"` : 'class="fill-surface stroke-ink"';
+  const ink = color ? ' class="on-color"' : '';
+  const ty = sub ? y + h / 2 - 6 : y + h / 2 + 7;
+  return `<rect x="${x}" y="${y}" width="${w}" height="${h}" ${look} stroke-width="3"/>`
+    + `<text x="${x + w / 2}" y="${ty}" text-anchor="middle" font-size="20" font-weight="900"${ink}>${title}</text>`
+    + (sub ? `<text x="${x + w / 2}" y="${y + h / 2 + 20}" text-anchor="middle" font-size="18"${ink}>${sub}</text>` : '');
+}
+function m5Arrow(d, id) { return `<path d="${d}" class="stroke-ink" stroke-width="3" fill="none" marker-end="url(#${id})"/>`; }
+
+/* 5-1、5-3 共用的範例資料：三家門市 2026 年每月營業額（萬元） */
+const M5_MONTHS = ['1', '2', '3', '4', '5', '6', '7', '8', '9', '10', '11', '12'];
+const M5_SERIES = [
+  { name: 'Taipei', color: 'm1', values: [120, 118, 125, 130, 128, 135, 140, 138, 145, 150, 155, 170] },
+  { name: 'Taichung', color: 'm2', values: [80, 78, 82, 85, 84, 90, 115, 92, 88, 86, 87, 95] },
+  { name: 'Kaohsiung', color: 'm4', values: [95, 92, 90, 88, 86, 85, 83, 80, 79, 78, 76, 80] },
+];
+const M5_SALES_CSV = `month,Taipei,Taichung,Kaohsiung\n${M5_MONTHS.map((m, k) => `2026-${m.padStart(2, '0')},${M5_SERIES.map((s) => s.values[k]).join(',')}`).join('\n')}\n`;
+
+/* 5-1 圓餅圖與長條圖的對照：全年合計 1654、1062、1012 */
+function m5PieSlices(values, cx, cy, r, colors, names) {
+  const total = values.reduce((a, b) => a + b, 0);
+  let angle = -Math.PI / 2;
+  return values.map((v, k) => {
+    const sweep = (v / total) * Math.PI * 2;
+    const a2 = angle + sweep;
+    const p = (a, rr) => `${(cx + rr * Math.cos(a)).toFixed(1)} ${(cy + rr * Math.sin(a)).toFixed(1)}`;
+    const mid = angle + sweep / 2;
+    const [tx, ty] = [cx + 70 * Math.cos(mid), cy + 70 * Math.sin(mid)];
+    const out = `<path d="M${cx} ${cy} L${p(angle, r)} A${r} ${r} 0 ${sweep > Math.PI ? 1 : 0} 1 ${p(a2, r)} Z" style="fill:var(--${colors[k]})" class="stroke-ink" stroke-width="3"/>`
+      + `<text x="${tx.toFixed(1)}" y="${(ty + 8).toFixed(1)}" text-anchor="middle" font-size="22" font-weight="900" class="on-color">${names[k]}</text>`;
+    angle = a2;
+    return out;
+  }).join('');
+}
+const M5_TOTALS = [1654, 1062, 1012];
+const M5_PIE_BAR_SVG = `<svg viewBox="0 0 640 320" role="img" aria-label="同樣三個數字的兩種畫法：左邊圓餅圖裡台中和高雄兩片幾乎一樣大，看不出誰多；右邊長條圖從同一條基線開始，台中的長條明顯比高雄長一點">
+  <text x="20" y="30" font-size="22" font-weight="900">✗ 圓餅圖：比角度</text>
+  ${m5PieSlices(M5_TOTALS, 165, 185, 120, ['m1', 'm2', 'm4'], ['台北', '台中', '高雄'])}
+  <text x="340" y="30" font-size="22" font-weight="900">✓ 長條圖：比長度</text>
+  <line x1="340" y1="56" x2="340" y2="296" class="stroke-ink" stroke-width="3"/>
+  ${M5_TOTALS.map((v, k) => `<rect x="340" y="${66 + k * 80}" width="${(v / 1654 * 280).toFixed(1)}" height="52" style="fill:var(--${['m1', 'm2', 'm4'][k]})" class="stroke-ink" stroke-width="3"/><text x="352" y="${100 + k * 80}" font-size="22" font-weight="900" class="on-color">${['台北', '台中', '高雄'][k]}</text>`).join('')}
+</svg>`;
+
+/* 6 種問題 → 圖表的對照（5-1 心智模型） */
+const M5_Q2C = [['趨勢：隨時間怎麼變', '折線圖', 'm1'], ['比較：誰大誰小', '長條圖', 'm2'], ['組成：整體由什麼組成', '堆疊長條圖', 'm3'], ['分布：數值散在哪裡', '直方圖、箱形圖', 'm4'], ['關係：兩個變數一起動嗎', '散布圖', 'm5']];
+
+const M5_SNS_PY = `import numpy as np
+import pandas as pd
+import matplotlib.pyplot as plt
+import seaborn as sns
+
+rng = np.random.default_rng(42)
+stores = ['Taipei', 'Taichung', 'Kaohsiung']
+base = {'Taipei': 520, 'Taichung': 410, 'Kaohsiung': 380}
+rows = [{'store': s, 'weekday': d, 'basket': rng.normal(base[s] + (60 if d >= 5 else 0), 90)}
+        for s in stores for d in range(7) for _ in range(30)]
+df = pd.DataFrame(rows)          # 長格式：一列一筆交易，630 列
+df['day_type'] = np.where(df['weekday'] >= 5, 'weekend', 'weekday')
+
+sns.set_theme(style='whitegrid')
+fig, axes = plt.subplots(1, 2, figsize=(10, 4))
+sns.barplot(data=df, x='store', y='basket', hue='day_type',
+            errorbar=('ci', 95), ax=axes[0])          # 平均＋95% 信賴區間
+sns.histplot(data=df, x='basket', hue='store', element='step', ax=axes[1])
+axes[0].set_title('Average basket (NTD)')
+fig.tight_layout()
+fig.savefig('basket.png', dpi=150)
+`;
+
+const M5_FONT_PY = `import sys
+import matplotlib.pyplot as plt
+from matplotlib import font_manager
+
+# 先看這台電腦有哪些中文字型（名稱要完全相同才會用到）
+names = sorted({f.name for f in font_manager.fontManager.ttflist})
+print([n for n in names if 'JhengHei' in n or 'PingFang' in n or 'Heiti' in n or 'Noto Sans TC' in n])
+
+if sys.platform == 'win32':
+    plt.rcParams['font.sans-serif'] = ['Microsoft JhengHei', 'sans-serif']   # 微軟正黑體
+else:
+    plt.rcParams['font.sans-serif'] = ['PingFang TC', 'Heiti TC', 'Arial Unicode MS', 'sans-serif']
+plt.rcParams['axes.unicode_minus'] = False   # 負號改用一般的減號
+
+fig, ax = plt.subplots()
+ax.plot([1, 2, 3], [-1, 2, 3])
+ax.set_title('每月營業額（萬元）')
+fig.savefig('font-test.png')
+`;
+
+const M5_PX_PY = `import pandas as pd
+import plotly.express as px
+
+wide = pd.read_csv('sales.csv')                    # month, Taipei, Taichung, Kaohsiung
+long = wide.melt(id_vars='month', var_name='store', value_name='amount')
+
+fig = px.line(long, x='month', y='amount', color='store', markers=True,
+              title='Monthly sales by store (10k NTD)')
+fig.update_layout(hovermode='x unified')           # 滑鼠停在某個月：三家一起顯示
+fig.write_html('sales.html', include_plotlyjs='cdn')
+fig.show()                                         # 在 Jupyter 或瀏覽器裡打開
+`;
+
+const M5_PX_MORE_PY = `import plotly.express as px
+
+# 長條圖：比較全年合計
+totals = long.groupby('store', as_index=False)['amount'].sum()
+px.bar(totals, x='store', y='amount', text_auto=True).show()
+
+# 散布圖：hover 顯示更多欄位
+px.scatter(df, x='temp_c', y='kwh', hover_data=['month']).show()
+
+# 小多圖：每家門市一小格，y 軸一致
+px.line(long, x='month', y='amount', facet_col='store').show()
+`;
+
+defineLessons({
+  '5-1': {
+    goals: [
+      '先寫出問題，再依問題類型（趨勢、比較、組成、分布、關係）挑圖表',
+      '說出同一份資料換成折線、長條、堆疊長條圖時，各自看得清楚與看不清楚的地方',
+      '知道為什麼長條圖要從 0 開始，而且比圓餅圖好判讀',
+    ],
+    analogy: {
+      text: ['同一趟旅程可以用地圖、時刻表或照片記錄。要問「怎麼走」看地圖，要問「幾點到」看時刻表，要問「風景如何」看照片。', '[[圖表類型]]也一樣：資料沒變，換一種圖，能一眼看出的事情就不同。先決定要回答什麼問題，再挑圖。'],
+      limit: ['地圖、時刻表、照片的差別一眼就看得出來；圖表選錯卻常常不會被發現，因為選錯的圖照樣畫得出來，只是讀者看不出你想說的事，或看出錯的事。'],
+    },
+    model: {
+      svg: `<svg viewBox="0 0 640 390" role="img" aria-label="五種問題對應五類圖表：趨勢用折線圖，比較用長條圖，組成用堆疊長條圖，分布用直方圖或箱形圖，關係用散布圖">
+        ${m5Marker('m5a1')}
+        ${M5_Q2C.map(([q, c, color], k) => `${m5Box(10, 20 + k * 74, 300, 60, '', q, '')}${m5Box(380, 20 + k * 74, 250, 60, color, c, '')}${m5Arrow(`M310 ${50 + k * 74} H378`, 'm5a1')}`).join('')}
+      </svg>`,
+      caption: '先把問題寫成一句話，再從左邊找到類型。問題寫不出來，就還不到畫圖的時候。',
+    },
+    define: [
+      { term: '圖表類型', en: 'chart type', def: '把數字畫成圖形的固定形式，每一種擅長回答一類問題。', example: '趨勢用折線圖、比較用長條圖、關係用散布圖。' },
+    ],
+    examples: {
+      blocks: [
+        '情境：你負責三家門市（台北、台中、高雄）的月報，手上是 2026 年 12 個月的營業額，單位萬元。主管問了三個問題：「各店今年是升是降？」「哪家店全年賣最多？」「每個月總營業額怎麼變、各店占多少？」',
+        '這三個問題用的是同一份 36 個數字，但最好的圖各不相同。下面的圖表可以切換類型；滑鼠移到圖上，或點一下圖再按 ← →，可以逐月看數值。',
+        { type: 'widget', name: 'm5chart', props: {
+          title: '三家門市 2026 年每月營業額',
+          labels: M5_MONTHS, xName: '月', unit: '萬元', series: M5_SERIES,
+          notes: {
+            line: '折線圖回答「各店是升是降」：台北從 120 一路升到 170，高雄從 95 慢慢降到 76，台中平平，只有 7 月跳到 115。y 軸從 60 開始沒關係，折線比的是斜率，不是高度。',
+            bar: '長條圖回答「誰賣最多」：台北全年 1,654 萬，台中 1,062 萬、高雄 1,012 萬。長條從 0 開始，長度才和數值成正比；這張圖看不到任何月份的變化。',
+            stack: '堆疊長條圖回答「總量怎麼變、各店占多少」：每月合計從 1 月 295 萬升到 12 月 345 萬。最底下的台北好比較；台中、高雄浮在別人上面，沒有共同的基線，很難看出它們自己在升還是降。',
+          },
+        } },
+        { type: 'heading', id: 'steps', text: '從問題到圖：四個步驟' },
+        { type: 'list', ordered: true, items: [
+          '把問題寫成一句話，寫出比較的對象與時間範圍。「業績怎樣」太模糊；「2026 年高雄店的月營業額是不是一直在掉」才畫得出來。',
+          '從句子裡找關鍵詞判斷類型：有「隨時間、這幾個月」是趨勢；有「哪個最、排名」是比較；有「占多少、比例」是組成；有「通常落在哪、差多少」是分布；有「越…越…」是關係。',
+          '把資料整理成那種圖需要的形狀：趨勢要每個時間點一列；比較要先 groupby 彙總成每個項目一個數（3-1）；分布要保留每一筆原始觀測；關係要每一列同時有兩個變數。',
+          '畫完用標題寫出結論，而不是圖的種類。「高雄店 2026 年 11 個月裡有 10 個月比前一個月低」比「各店月營業額折線圖」有用。',
+        ] },
+        '第 3 步常被跳過，卻是最花時間的一步：選對圖之後，資料不是那個形狀就畫不出來。這也是前面幾個模組學 groupby、merge、長寬轉換（3-3）的原因。',
+        { type: 'table', head: ['同一份捷運資料的問題', '類型', '圖', '需要的資料形狀'], rows: [
+          ['今年每月總運量怎麼變？', '趨勢', '折線圖', '每月一列：月份、總人次'],
+          ['哪 10 個站最擁擠？', '比較', '排序過的橫條圖', '每站一列：站名、日平均人次'],
+          ['各路線占總運量多少？', '組成', '堆疊長條圖（每月一根）', '每月×每路線一列'],
+          ['平日早上 8 點的進站人數通常落在哪？', '分布', '直方圖', '每天一列：當天 8 點的人數'],
+          ['下雨天運量比較高嗎？', '關係', '散布圖（雨量 vs 人次）', '每天一列：雨量、人次'],
+        ], caption: '同一個資料來源，五個問題要整理成五種形狀。' },
+        { type: 'heading', id: 'table', text: '圖表選擇表' },
+        { type: 'table', head: ['問題', '首選', '可以考慮', '避免'], rows: [
+          ['趨勢：隨時間怎麼變', '折線圖', '時間點很少時用長條圖', '時間軸不等距卻畫成等距'],
+          ['比較：誰大誰小', '長條圖（排序過）', '項目名稱很長時用橫條圖', '圓餅圖、3D 長條'],
+          ['組成：整體由什麼組成', '堆疊長條圖', '只有 2–3 類時用 100% 堆疊', '類別超過 5 個的堆疊'],
+          ['分布：數值散在哪裡', '直方圖', '要比較多組時用箱形圖（構造見 2-3）', '只畫平均數的長條'],
+          ['關係：兩個變數一起動嗎', '散布圖', '點太多時用透明度或六角格圖', '兩條不同單位的線共用一張圖'],
+          ['精確數值、要查表', '表格', '重點數字加粗', '把 12 個數字硬塞進圖裡'],
+        ], caption: '同一列裡可以多選；「避免」不是禁止，是先想清楚有沒有更好的選擇。' },
+        { type: 'heading', id: 'run', text: '用 pandas 畫出兩種圖' },
+        'pandas 的 `df.plot()` 會把每一欄畫成一條線（底下用的是 [[matplotlib]]，5-2 會拆開來看）。下面同一份資料，左邊畫趨勢、右邊先加總再畫長條。',
+        { type: 'widget', name: 'pyrun', props: {
+          title: '同一份資料，兩種問題',
+          packages: ['pandas', 'matplotlib'],
+          files: { 'sales.csv': M5_SALES_CSV },
+          code: "import pandas as pd\nimport matplotlib.pyplot as plt\n\ndf = pd.read_csv('sales.csv', index_col='month')\nprint(df.head(3))\nprint(df.sum())\n\nfig, axes = plt.subplots(1, 2, figsize=(9, 3.5))\ndf.plot(ax=axes[0], marker='o', title='Trend: line')\ndf.sum().plot.bar(ax=axes[1], title='Compare: bar', rot=0)\naxes[1].set_ylabel('10k NTD')\nfig.tight_layout()",
+          note: '預期輸出：合計 Taipei 1654、Taichung 1062、Kaohsiung 1012。試著把 `df.sum()` 換成 `df.mean()`，或把左圖改成 `df.plot.bar(ax=axes[0])`，看 12 個月×3 家的長條擠成什麼樣子。',
+        } },
+        { type: 'heading', id: 'pie', text: '為什麼長條圖比圓餅圖好讀' },
+        '圓餅圖要讀者比較角度與面積，長條圖只要比較從同一條基線出發的長度。人眼判斷長度與位置準，判斷角度與面積不準；數字接近時差別最明顯。',
+        { type: 'svg', svg: M5_PIE_BAR_SVG, caption: '台中 1,062、高雄 1,012，只差 5%。左邊兩片看起來一樣大，右邊一眼看得出台中長一點。' },
+        '圓餅圖不是完全不能用。只有 2、3 類，而且要說的是「超過一半」「大約四分之一」這種粗略的比例時，圓餅圖的整體感反而直觀，例如「台北一家店就占三家合計的 44%」。條件是：類別少、每片都標出百分比、不做 3D、不拆成多張圓餅互相比較。',
+        '另一個常見的替代是把三家的合計換成「占比」長條：`df.sum() / df.sum().sum()`。長條的長度直接就是百分比，讀者既能比大小，也能讀出比例，兼顧了圓餅圖想表達的事。',
+        { type: 'heading', id: 'deep', text: '深入：為什麼「判讀的精準度」決定選圖' },
+        'Cleveland 與 McGill 在 1984 年做了一系列實驗：讓受試者比較圖中兩個量的比例，結果依準確度排序是「共同基線上的位置」最好，其次是長度，再來才是角度、面積、顏色深淺。長條圖與散布圖用的是位置，圓餅圖用的是角度，熱度圖用的是顏色。',
+        '這也解釋了兩條常見規則。長條圖要從 0 開始：讀者比的是長度，截掉底部，長度比例就被放大了。折線圖不必從 0 開始：讀者比的是斜率與位置，y 軸貼近資料範圍反而看得清楚變化；但要在軸上標清楚起點。',
+        { type: 'table', head: ['編碼方式', '準確度', '用到它的圖'], rows: [
+          ['共同基線上的位置', '最高', '散布圖、點圖、折線圖'],
+          ['長度', '高', '長條圖'],
+          ['角度、斜率', '中', '圓餅圖、折線的斜率'],
+          ['面積', '低', '泡泡圖、樹狀圖'],
+          ['顏色深淺', '最低', '熱度圖、地圖著色'],
+        ], caption: '熱度圖不是不能用：資料是兩個維度的格子（例如星期×小時）時，它是唯一放得下的圖；要精確數值就在格子裡寫數字。' },
+        '系列一多，折線圖會變成一團麵條：20 家門市擠在同一張圖，顏色分不出來，線也互相遮住。這時改用小多圖（small multiples）：每家門市一小格，所有小格用同一個 y 軸範圍，讀者比較的是位置，仍然準確。pandas 用 `df.plot(subplots=True, layout=(5, 4), sharey=True)`，Plotly 用 `facet_col`（5-3）。',
+      ],
+    },
+    mistakes: [
+      { wrong: '先選了「看起來很專業」的圖，再想要說什麼。', why: '圖會回答它擅長的問題，不一定是你要回答的。讀者看完堆疊圖，可能只記得總量，卻看不出你想強調的高雄在下滑。', right: '先寫出一句問題，例如「高雄今年在下滑嗎」，再依問題類型挑圖；必要時只畫高雄一條線。' },
+      { wrong: '長條圖的 y 軸從 900 開始，讓 1,012 和 1,062 看起來差一倍。', why: '長條的長度代表數值，截掉底部就誇大了差距。', right: '長條圖一律從 0 開始；差距小又重要時，改畫差值（多 50 萬），或用點圖。' },
+      { wrong: '用圓餅圖比較三家門市的營業額。', why: '人眼比角度不準，數字接近時分不出大小，類別一多更看不出。', right: '用排序過的長條圖；要強調「占全體多少」，在長條上標百分比。' },
+    ],
+    practice: [
+      { level: '深入思考', type: 'reveal', q: ['電力公司給你一份資料：2025 年每天每小時的全台用電量（365 天×24 小時）。主管想知道「夏天的尖峰是不是越來越晚」。你會畫什麼圖？為什麼不是一條 8,760 點的折線？'], answer: ['先把問題拆開：「尖峰」是每天用電最高的那個小時；「越來越晚」是這個小時隨日期變化的趨勢。所以要的其實是「每天的尖峰時刻」這個新數列，365 個點。', '先用 groupby 找出每天最大值所在的小時（`idxmax`），再畫「日期 vs 尖峰小時」的散布圖或折線圖，可以加上 7 天移動平均（6-2）讓趨勢更清楚。', '8,760 點的折線圖擠滿了每天的高低起伏，季節與日夜循環會把你要的訊號蓋掉。另一個選擇是星期×小時或日期×小時的熱度圖，可以同時看出日夜與季節，但要精確比較「幾點」，散布圖較準。'] },
+    ],
+    keypoints: [
+      '先寫出問題，再選圖：趨勢折線、比較長條、組成堆疊、分布直方、關係散布。',
+      '同一份資料換一種圖，能看清楚的事就不同；一張圖只回答一個主要問題。',
+      '長條圖從 0 開始；比大小用長條不用圓餅，因為人眼比長度比角度準。',
+    ],
+    sources: ['m5-ft-vocab', 'm5-cleveland'],
+  },
+
+  '5-2': {
+    goals: [
+      '用 Figure 與 Axes 的兩層結構讀懂 matplotlib 程式',
+      '用 `fig, ax = plt.subplots()` 畫出有標題、軸標籤、註解的圖並存檔',
+      '用 seaborn 一行畫出分組平均與信賴區間，並在本機設定中文字型',
+    ],
+    analogy: {
+      text: ['[[matplotlib]] 像一張空白的海報紙（Figure）。你在上面貼一或多個相框（Axes），每個相框裡畫一張圖，標題、刻度、圖例都屬於某個相框。', '[[seaborn]] 像一位熟悉統計圖的助理：你說「用這份表，x 是門市、y 是消費金額、顏色分平日週末」，他幫你在相框裡畫好，連平均數與誤差線都算好。'],
+      limit: ['真的相框畫錯了只能重畫；matplotlib 的每個元素畫完都還是物件，可以再拿出來改顏色、改字、移位置。seaborn 畫完的圖也一樣是 matplotlib 的 Axes，可以接著用 `ax.set_title()` 調整。'],
+    },
+    model: {
+      svg: `<svg viewBox="0 0 640 380" role="img" aria-label="matplotlib 的兩層結構：最外層是 Figure，也就是整張畫布 fig；裡面是 Axes，一個座標區 ax。標題、畫線、軸標籤、圖例都是對 ax 下指令">
+        <rect x="8" y="8" width="624" height="364" class="fill-surface stroke-ink" stroke-width="3"/>
+        <text x="24" y="40" font-size="20" font-weight="900">Figure：整張畫布（fig）</text>
+        <rect x="40" y="56" width="560" height="300" style="fill:var(--m6)" class="stroke-ink" stroke-width="3"/>
+        <text x="56" y="86" font-size="20" font-weight="900" class="on-color">Axes：一個座標區（ax）</text>
+        <text x="340" y="122" text-anchor="middle" font-size="20" class="on-color mono">ax.set_title(...)</text>
+        <rect x="110" y="138" width="460" height="152" class="fill-surface stroke-ink" stroke-width="2"/>
+        <rect x="122" y="148" width="138" height="36" class="fill-surface stroke-ink" stroke-width="2"/>
+        <text x="191" y="173" text-anchor="middle" font-size="20" class="mono">ax.legend()</text>
+        <path d="M130 270 L200 240 L270 250 L340 200 L410 210 L480 170 L550 160" fill="none" class="stroke-ink" stroke-width="4"/>
+        <text x="300" y="276" font-size="20" class="mono">ax.plot(...)</text>
+        <text x="340" y="326" text-anchor="middle" font-size="20" class="on-color mono">ax.set_xlabel(...)</text>
+      </svg>`,
+      caption: '`fig, ax = plt.subplots()` 一次拿到畫布與座標區；之後所有「畫什麼、標什麼」都是對 ax 下指令，存檔則是 `fig.savefig()`。',
+    },
+    define: [
+      { term: 'matplotlib', en: 'matplotlib', def: 'Python 的基本畫圖套件；一張圖是 Figure，裡面有一或多個 Axes。', example: '`fig, ax = plt.subplots()`' },
+      { term: 'seaborn', en: 'seaborn', def: '建立在 matplotlib 上的統計圖表套件，直接用 DataFrame 的欄位名稱指定 x、y、分組。', example: "`sns.barplot(data=df, x='store', y='basket')`" },
+    ],
+    examples: {
+      blocks: [
+        '5-1 用 `df.plot()` 很快就畫出圖，但要加註解、並排兩張圖、調整軸，就得直接操作 matplotlib。matplotlib 有兩種寫法：`plt.plot()` 這類「對目前的圖下指令」的 pyplot 寫法，與 `ax.plot()` 這類明確指定座標區的寫法。這本書一律用後者，圖一多也不會搞混在畫哪一張。',
+        { type: 'table', head: ['想做的事', 'Axes 寫法（建議）', 'pyplot 寫法'], rows: [
+          ['建立圖', '`fig, ax = plt.subplots()`', '`plt.figure()`'],
+          ['畫線、畫長條', '`ax.plot(x, y)`、`ax.bar(x, h)`', '`plt.plot(x, y)`、`plt.bar(x, h)`'],
+          ['標題、軸標籤', '`ax.set_title()`、`ax.set_xlabel()`', '`plt.title()`、`plt.xlabel()`'],
+          ['刻度', '`ax.set_xticks()`', '`plt.xticks()`'],
+          ['並排兩張', '`fig, (ax1, ax2) = plt.subplots(2, 1)`', '`plt.subplot(2, 1, 1)` 再切換'],
+          ['存檔', '`fig.savefig("a.png", dpi=150)`', '`plt.savefig("a.png")`'],
+        ], caption: 'Axes 寫法的方法名稱多半是 `set_` 開頭；pyplot 寫法省略 `set_`。網路上的範例兩種混著用，看到時對照這張表。' },
+        { type: 'heading', id: 'worked', text: '完整範例：氣溫和用電量放在同一張圖' },
+        '情境：一戶台北家庭想知道冷氣季的電費從哪裡來。下面把示意的月均溫（接近台北的氣候平均值）和每月用電度數上下並排：共用 x 軸，各自有 y 軸與單位，再把最高點標出來。',
+        { type: 'widget', name: 'pyrun', props: {
+          title: '上下兩個 Axes、共用 x 軸、加註解',
+          packages: ['pandas', 'matplotlib'],
+          code: "import pandas as pd\nimport matplotlib.pyplot as plt\n\ndf = pd.DataFrame({\n    'month': range(1, 13),\n    'temp_c': [16.1, 16.5, 18.5, 21.9, 25.2, 27.7, 29.6, 29.2, 27.4, 24.5, 21.5, 17.9],\n    'kwh': [210, 190, 200, 240, 330, 450, 560, 540, 430, 300, 230, 220],\n})\nfig, (ax1, ax2) = plt.subplots(2, 1, figsize=(7, 6), sharex=True)\nax1.plot(df['month'], df['temp_c'], marker='o', color='tab:red')\nax1.set_title('Monthly average temperature')\nax1.set_ylabel('deg C')\nax2.bar(df['month'], df['kwh'], color='tab:blue')\nax2.set_title('Household electricity use')\nax2.set_ylabel('kWh')\nax2.set_xlabel('month')\nax2.set_xticks(range(1, 13))\npeak = df.loc[df['kwh'].idxmax()]\nax2.annotate(f\"peak {peak['kwh']} kWh\", xy=(peak['month'], peak['kwh']),\n             xytext=(1.5, 500), arrowprops={'arrowstyle': '->'})\nfig.tight_layout()\nprint(type(fig).__name__, type(ax1).__name__)\nprint('corr:', round(df['temp_c'].corr(df['kwh']), 2))",
+          note: '預期輸出：`Figure Axes`、`corr: 0.93`，以及上下兩張圖，7 月的長條上有「peak 560 kWh」的箭頭。氣溫和用電量的相關係數 0.93 很高，但「熱導致用電」是因果推論，要另外檢查（見 4-2）。',
+        } },
+        '幾個重點：`sharex=True` 讓兩張圖的月份對齊；溫度用折線（趨勢），用電量用長條（每月的量）；兩個單位不同的變數分成兩個 Axes，而不是硬擠在同一個座標區用左右兩個 y 軸。',
+        { type: 'heading', id: 'layers', text: 'pandas、seaborn 和 matplotlib 的關係' },
+        { type: 'svg', svg: `<svg viewBox="0 0 640 250" role="img" aria-label="pandas 的 df.plot 和 seaborn 的 sns.barplot 都把圖畫到 matplotlib 的 Figure 和 Axes 上，最後由 savefig 存成 PNG、SVG 或 PDF 檔">
+          ${m5Marker('m5a2')}
+          ${m5Box(10, 30, 200, 70, 'm1', 'pandas', 'df.plot()')}
+          ${m5Box(10, 150, 200, 70, 'm5', 'seaborn', 'sns.barplot()')}
+          ${m5Box(260, 30, 170, 190, 'm6', 'matplotlib', 'Figure、Axes')}
+          ${m5Box(480, 30, 150, 190, '', '檔案', 'PNG、SVG、PDF')}
+          ${m5Arrow('M210 65 H258', 'm5a2')}${m5Arrow('M210 185 H258', 'm5a2')}${m5Arrow('M430 125 H478', 'm5a2')}
+        </svg>`, caption: '`df.plot()` 與 seaborn 的函式都會回傳 Axes，畫完可以接著用 `ax.set_title()`、`ax.annotate()` 微調。' },
+        { type: 'heading', id: 'seaborn', text: 'seaborn：分組平均與信賴區間一行完成' },
+        'seaborn 吃的是長格式的資料：一列一筆觀測，用欄位名稱指定 x、y 與顏色分組（`hue`）。下面模擬三家門市各 210 筆消費金額，比較平日與週末。',
+        { type: 'unverified', body: ['seaborn 不在瀏覽器版 Python（Pyodide 314.0.8）的內建套件清單裡，這段請在本機執行。以 2026-12-10 的 PyPI 為準，最新版是 seaborn 0.13.2。'] },
+        { type: 'code', lang: 'python', title: 'basket.py（本機執行：uv add seaborn）', code: M5_SNS_PY },
+        { type: 'code', lang: 'text', title: '本機執行時印出的分組平均（另外 print 出來對照）', code: 'store      day_type\nKaohsiung  weekday     377.0\n           weekend     422.0\nTaichung   weekday     413.0\n           weekend     469.0\nTaipei     weekday     515.0\n           weekend     578.0' },
+        '`barplot` 的長條高度是平均數，黑色細線是 `errorbar=(\'ci\', 95)` 指定的 95% 信賴區間（4-3）。這是 seaborn 和 matplotlib 最大的差別：它幫你做了統計彙總，所以要知道它算的是什麼，圖說也要寫出來。',
+        { type: 'heading', id: 'deep', text: '深入：本機畫圖顯示中文' },
+        'matplotlib 預設字型 DejaVu Sans 沒有中文字，標題寫中文會變成一排方框，並出現 `Glyph ... missing from font` 警告。解法是把有中文字的字型放進 `font.sans-serif` 清單的最前面；名稱要和系統登記的完全一樣，所以先列出來確認。',
+        { type: 'code', lang: 'python', title: 'font_test.py（本機執行）', code: M5_FONT_PY },
+        { type: 'table', head: ['系統', '字型名稱', '查證狀態（2026-12-10）'], rows: [
+          ['Windows 11', '`Microsoft JhengHei`（微軟正黑體）', '已實測：matplotlib 3.11.2 找到 `C:\\Windows\\Fonts\\msjh.ttc`，中文標題正常、沒有警告'],
+          ['macOS', '`PingFang TC`（蘋方），找不到時退到 `Heiti TC`、`Arial Unicode MS`', '未在 Mac 上實測：蘋方是系統字型，但部分版本 matplotlib 列不出來；先跑上面的清單確認'],
+          ['兩邊都可以', '`Noto Sans TC`（思源黑體，免費下載）', '裝好後要刪掉 matplotlib 的字型快取再執行一次'],
+        ] },
+        '`axes.unicode_minus = False` 是另一個常見的小坑：中文字型通常沒有數學用的負號字元（U+2212），負數刻度會變方框，改用一般減號即可。換字型沒生效時，刪掉 `matplotlib.get_cachedir()` 裡的 fontlist 檔再執行；它是 matplotlib 掃描字型的快取。',
+      ],
+    },
+    mistakes: [
+      { wrong: '混用 `plt.title()` 和 `ax.set_title()`，在有兩張子圖時標題跑到別張圖上。', why: '`plt.*` 是對「目前的 Axes」下指令，目前是哪一個取決於上一行做了什麼。', right: '一開始就用 `fig, axes = plt.subplots(...)` 拿到每個 ax，之後全部用 `ax.*`。' },
+      { wrong: '把氣溫和用電量畫在同一個 Axes，左右兩個 y 軸（`twinx`）。', why: '兩個軸的刻度可以任意縮放，線的交叉與相對高低都是調出來的，讀者很容易讀出不存在的關係。', right: '單位不同就分成上下兩個 Axes 並 `sharex=True`；要看關係就畫散布圖。' },
+      { wrong: '本機畫中文標題出現方框，就把標題全改成英文。', why: '報告的讀者看中文；問題只是字型清單裡沒有中文字型。', right: '在 `font.sans-serif` 放 `Microsoft JhengHei`（Windows）或 `PingFang TC`（macOS），並設 `axes.unicode_minus = False`。' },
+    ],
+    practice: [],
+    keypoints: [
+      'matplotlib 是兩層：Figure 是畫布，Axes 是座標區；用 `fig, ax = plt.subplots()`，之後都對 ax 下指令。',
+      'seaborn 吃長格式資料，一行畫出分組平均與信賴區間；畫完仍是 matplotlib 的 Axes，可以繼續調。',
+      '本機中文：Windows 用微軟正黑體、macOS 用蘋方，再關掉 unicode 負號。',
+    ],
+    sources: ['m5-mpl-api', 'm5-mpl-fonts', 'm5-mpl-pypi', 'm5-sns-err', 'm5-sns-pypi', 'm5-pyodide-pkgs'],
+  },
+
+  '5-3': {
+    goals: [
+      '分辨靜態圖（PNG）與互動圖（HTML）各適合什麼場合',
+      '用 plotly.express 從長格式資料畫出可以 hover、縮放、切換圖例的圖',
+      '用 `include_plotlyjs` 控制 HTML 檔大小，知道匯出 PNG 需要 Kaleido 與 Chrome',
+    ],
+    analogy: {
+      text: ['matplotlib 的圖像一張印好的照片：拍什麼就是什麼，誰拿到看到的都一樣。[[Plotly]] 的圖像一扇窗：讀者可以湊近看某一點、把窗簾拉開一半、只看其中一條路。', '寄給主管的月報適合照片，讀者不會操作；給同事自己探索的資料，適合給一扇窗。'],
+      limit: ['窗外的風景是即時的；Plotly 的 HTML 裡存的是畫圖當下的資料，資料更新要重新產生檔案。互動也不會替你下結論：讀者可以自己點，就可能點出和你不同的重點，所以標題仍要寫出你要說的事。'],
+    },
+    model: {
+      svg: `<svg viewBox="0 0 640 260" role="img" aria-label="兩條路線：Python 程式交給 matplotlib，輸出一張像素固定的 PNG 圖片；交給 Plotly，輸出包含資料和 JavaScript 的 HTML 檔，在瀏覽器裡可以 hover、縮放、切換圖例">
+        ${m5Marker('m5a3')}
+        <text x="8" y="24" font-size="20" font-weight="900">靜態</text>
+        ${m5Box(8, 36, 135, 72, '', 'Python', '你的程式')}
+        ${m5Box(171, 36, 135, 72, 'm6', 'matplotlib', 'savefig')}
+        ${m5Box(334, 36, 135, 72, '', 'PNG 圖片', '像素固定')}
+        ${m5Arrow('M143 72 H169', 'm5a3')}${m5Arrow('M306 72 H332', 'm5a3')}
+        <text x="8" y="154" font-size="20" font-weight="900">互動</text>
+        ${m5Box(8, 166, 135, 72, '', 'Python', '你的程式')}
+        ${m5Box(171, 166, 135, 72, 'm5', 'Plotly', 'write_html')}
+        ${m5Box(334, 166, 135, 72, '', 'HTML 檔', 'JSON＋JS')}
+        ${m5Box(497, 166, 135, 72, 'm3', '瀏覽器', 'hover、縮放')}
+        ${m5Arrow('M143 202 H169', 'm5a3')}${m5Arrow('M306 202 H332', 'm5a3')}${m5Arrow('M469 202 H495', 'm5a3')}
+      </svg>`,
+      caption: 'Plotly 的 HTML 檔裡存的是資料（JSON）和負責畫圖的 plotly.js；真正的繪圖發生在讀者的瀏覽器裡。',
+    },
+    define: [
+      { term: 'Plotly', en: 'Plotly', def: '產生互動圖表的套件，圖存成 HTML，在瀏覽器裡可以 hover 看數值、縮放、點圖例隱藏系列。', example: "`px.line(df, x='month', y='amount', color='store')`" },
+    ],
+    examples: {
+      blocks: [
+        '下面是用瀏覽器內建的 SVG 模擬 Plotly 圖最常用的三種互動：滑鼠停在某個月會同時顯示三家門市的數值（Plotly 的 `hovermode="x unified"`）、點圖例可以隱藏某條線、隱藏後 y 軸會依剩下的線自動重新縮放。',
+        { type: 'widget', name: 'm5chart', props: {
+          title: '模擬 Plotly 的互動：hover 與圖例',
+          types: ['line'], legendToggle: true,
+          labels: M5_MONTHS, xName: '月', unit: '萬元', series: M5_SERIES,
+          notes: { line: '試試看：點「Taipei」把台北隱藏，y 軸範圍從 60～180 縮成 70～120，台中 7 月的跳動和高雄的下滑都變得明顯。這就是互動圖適合「探索」的原因：讀者可以自己換角度看。' },
+        } },
+        { type: 'heading', id: 'worked', text: '完整範例：plotly.express 畫門市月營業額' },
+        'plotly.express（慣例縮寫 `px`）和 seaborn 一樣吃長格式資料：一欄放數值、一欄放分組。5-1 的 `sales.csv` 是寬格式（每家門市一欄），先用 `melt` 轉成長格式（3-3）。',
+        { type: 'unverified', body: ['Plotly 不在瀏覽器版 Python（Pyodide 314.0.8）的內建套件清單裡，這段請在本機執行：`uv add plotly`。以 2026-12-10 的 PyPI 為準，最新版是 plotly 7.2.0，內含 plotly.js 4.1.1。'] },
+        { type: 'code', lang: 'python', title: 'sales_plotly.py（本機執行）', code: M5_PX_PY },
+        { type: 'code', lang: 'text', title: '本機實測：產出的 HTML 檔大小', code: "include_plotlyjs='cdn'   sales_cdn.html    9,344 bytes   （約 9 KB，開啟時從 cdn.plot.ly 下載 plotly.js）\n預設 include_plotlyjs=True  sales_full.html  4,828,627 bytes   （約 4.8 MB，整個 plotly.js 包在檔案裡）\nmatplotlib 同一張折線圖存 PNG（dpi=100）   31,486 bytes" },
+        '`fig.show()` 在 Jupyter 裡會直接顯示圖；在一般終端機執行時會開瀏覽器。`write_html` 產生的檔案可以直接寄出或放上網站，不需要讀者安裝 Python。',
+        { type: 'svg', svg: `<svg viewBox="0 0 640 230" role="img" aria-label="同一張圖三種輸出的檔案大小：Plotly 完整內嵌約 4.8 MB，長條幾乎佔滿；matplotlib PNG 約 31 KB 與 Plotly 使用 CDN 約 9 KB，長條短到幾乎看不見">
+          <line x1="230" y1="20" x2="230" y2="210" class="stroke-ink" stroke-width="3"/>
+          <text x="220" y="62" text-anchor="end" font-size="20">Plotly 完整內嵌</text>
+          <rect x="230" y="34" width="390" height="44" style="fill:var(--m7)" class="stroke-ink" stroke-width="3"/>
+          <text x="420" y="64" text-anchor="middle" font-size="22" font-weight="900" class="on-color">4.8 MB</text>
+          <text x="220" y="124" text-anchor="end" font-size="20">matplotlib PNG</text>
+          <rect x="230" y="96" width="4" height="44" style="fill:var(--m6)" class="stroke-ink" stroke-width="2"/>
+          <text x="246" y="126" font-size="22" font-weight="900">31 KB</text>
+          <text x="220" y="186" text-anchor="end" font-size="20">Plotly 用 CDN</text>
+          <rect x="230" y="158" width="4" height="44" style="fill:var(--m5)" class="stroke-ink" stroke-width="2"/>
+          <text x="246" y="188" font-size="22" font-weight="900">9 KB</text>
+        </svg>`, caption: '用 CDN 的檔案最小，但讀者開啟時要能連網；要離線開啟或放進內網，就用完整內嵌。' },
+        { type: 'heading', id: 'more', text: '其他常用的 px 圖' },
+        { type: 'code', lang: 'python', title: '接在上面的程式後面（本機執行；df 是 5-2 的氣溫與用電資料）', code: M5_PX_MORE_PY },
+        { type: 'table', head: ['場合', '建議', '原因'], rows: [
+          ['寄給主管的月報、投影片、PDF', 'matplotlib 或 seaborn 存 PNG／SVG', '讀者不會操作；檔案小、樣子固定'],
+          ['給同事探索的資料、儀表板', 'Plotly HTML', '可以自己 hover、縮放、隱藏系列'],
+          ['資料點很多（數萬點以上）', '先彙總再畫，或用 PNG', 'HTML 裡存了每一個點，檔案與瀏覽器都會變慢'],
+          ['在 Jupyter 裡邊做邊看', '兩種都可以', '探索用 Plotly 方便，最後成品再決定格式'],
+        ] },
+        { type: 'heading', id: 'deep', text: '深入：Plotly 7 的匯出與版本變化' },
+        '要把 Plotly 的圖存成 PNG（`fig.write_image("a.png")`），需要另外安裝 Kaleido。Kaleido 1.0 起不再內建瀏覽器，而是呼叫電腦上已安裝的 Chrome 或 Chromium 來算圖；沒有 Chrome 的伺服器可以用 `plotly.io.get_chrome()` 下載一份。這在自動化排程（見《自動化》3-3 自動報表）裡容易踩到：本機能存圖，搬到沒有瀏覽器的伺服器就失敗。',
+        { type: 'legacy', rows: [
+          ['`fig.write_image(..., engine="orca")` 或指定 `engine="kaleido"`', 'Plotly 7 移除 `engine` 參數與 Orca，只支援 Kaleido 1.0 以上'],
+          ['Mapbox 地圖（`px.scatter_mapbox`、`go.Scattermapbox`）', 'Plotly 7 移除，改用 MapLibre 版本（`px.scatter_map`）'],
+          ['內建 plotly.js 3.x', 'Plotly 7 改為 plotly.js 4；多數圖不變，少數顏色字串與預設值不同'],
+        ], note: '來源：Plotly 文件 Changes in Version 7（2026-12-10 查證）。網路上 2025 年以前的範例若用了這些寫法，照右欄改。' },
+        '取捨：互動圖的 HTML 裡存的是全部原始資料。資料有敏感欄位（客戶姓名、金額明細）時，寄出 HTML 等於寄出資料，讀者用瀏覽器的開發者工具就能看到；要分享就先彙總，只放圖需要的欄位。',
+      ],
+    },
+    mistakes: [
+      { wrong: '把 Plotly 的寬格式表直接丟給 `px.line(wide, x="month", y="Taipei")`，再複製兩次畫另外兩家。', why: '三條線分三次畫，圖例、顏色、hover 都要自己對齊，改一個地方要改三處。', right: '先 `melt` 成長格式，用 `color="store"` 一次畫完。' },
+      { wrong: '用預設的 `write_html()` 產生 10 張圖，各自寄出。', why: '每個檔案都內嵌一份約 4.8 MB 的 plotly.js，信箱很快塞滿。', right: "能連網就用 `include_plotlyjs='cdn'`；要離線，把多張圖放進同一個 HTML，只內嵌一次。" },
+      { wrong: '在伺服器上排程 `fig.write_image()`，本機正常，伺服器報錯。', why: 'Kaleido 1.x 需要 Chrome 或 Chromium，伺服器上通常沒有。', right: '在伺服器先裝 Chrome（或執行 `plotly.io.get_chrome()`），或月報直接用 matplotlib 存 PNG。' },
+    ],
+    practice: [
+      { level: '深入思考', type: 'reveal', q: ['你要給 30 位店長一份互動圖，讓每個人看自己門市 2026 年的每日營業額（365 天）。全公司 120 家店。直接把 120 家×365 天全畫進一張 Plotly 圖寄給大家，會有哪些問題？你會怎麼設計？'], answer: ['問題一：資料外洩。HTML 裡存了全部 120 家的每日營業額，每位店長都能看到別家的數字。問題二：120 條線的圖例與 hover 根本讀不了，預設顏色也只有十幾種，會重複。問題三：檔案大、開啟慢。', '設計：依門市分組，每家產生一個只含自家資料的 HTML（用迴圈 `for store, part in df.groupby("store")`），寄給對應的店長。圖裡可以加一條「全公司平均」作為對照，但只放彙總後的平均，不放其他門市明細。', '檔案大小：120 個檔案各自內嵌 plotly.js 會很大，能連網就用 CDN。這也是自動報表（見《自動化》3-3）的典型做法：資料切分、各自產生、各自寄送。'] },
+    ],
+    keypoints: [
+      '靜態 PNG 給「看」的讀者，互動 HTML 給「探索」的讀者；互動不替你下結論，標題仍要寫出重點。',
+      'plotly.express 吃長格式：`px.line(long, x=..., y=..., color=...)`，再 `write_html`。',
+      "`include_plotlyjs='cdn'` 讓檔案從約 4.8 MB 變成約 9 KB；存 PNG 要 Kaleido 1.x 與 Chrome。",
+    ],
+    sources: ['m5-px', 'm5-px-html', 'm5-px-v7', 'm5-px-static', 'm5-px-pypi', 'm5-pyodide-pkgs'],
+  },
+});
+</script>
