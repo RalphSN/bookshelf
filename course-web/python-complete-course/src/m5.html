@@ -1,0 +1,436 @@
+<script>
+/* ==========================================================================
+   模組 5：實戰工具
+   ========================================================================== */
+defineTerms({
+  '虛擬環境': { en: 'virtual environment', def: '專案專屬的 Python 套件資料夾（通常叫 .venv），不同專案的套件版本互不干擾。', example: '`.venv/`' },
+  'pyproject.toml': { en: 'pyproject.toml', def: 'Python 專案的設定檔：專案名稱、需要的 Python 版本、相依套件、工具設定都寫在這裡。', example: '`dependencies = ["httpx>=0.28"]`' },
+  '鎖定檔': { en: 'lock file', def: '記錄每個套件「實際安裝的精確版本」的檔案（uv 是 uv.lock），讓每台電腦裝出一模一樣的環境。', example: '`uv.lock`' },
+  'PyPI': { en: 'Python Package Index', def: 'Python 的公開套件庫，pip 與 uv 預設從這裡下載。', example: 'pypi.org/project/httpx' },
+  'pathlib': { en: 'pathlib', def: '用物件處理檔案路徑的標準函式庫，`/` 運算子組路徑，自動處理 Windows 與 macOS 的差異。', example: '`Path("data") / "a.json"`' },
+  '編碼': { en: 'encoding', def: '文字與位元組之間的轉換規則。Python 3.15 起 open() 預設使用 UTF-8。', example: '`open(p, encoding="utf-8")`' },
+  'JSON': { en: 'JSON', def: '常見的資料交換格式；json 模組把 dict、list 和 JSON 字串互相轉換。', example: '`json.loads(\'{"a": 1}\')`' },
+  'pytest': { en: 'pytest', def: 'Python 最常用的測試框架：寫 `test_` 開頭的函式，用一般的 assert 檢查結果。', example: '`def test_add(): assert add(1, 2) == 3`' },
+  'fixture': { en: 'pytest fixture', def: 'pytest 提供測試所需資料或資源的機制；在參數寫上名字，pytest 自動準備並在結束後清理。', example: '`def test_x(tmp_path):`' },
+  'parametrize': { en: '@pytest.mark.parametrize', def: '用多組輸入執行同一個測試函式。', example: '`@pytest.mark.parametrize("a,b,expected", [(1, 2, 3)])`' },
+  'HTTP 狀態碼': { en: 'HTTP status code', def: '伺服器回應的三位數代碼：2xx 成功、4xx 請求有問題、5xx 伺服器出錯。', example: '200、404、500' },
+  'httpx': { en: 'HTTPX', def: '常用的第三方 HTTP 用戶端套件，同時支援同步與 async，API 和 requests 相似。', example: '`httpx.get(url, timeout=10)`' },
+  'argparse': { en: 'argparse', def: '標準函式庫的命令列參數解析器，自動產生 --help。', example: '`parser.add_argument("path")`' },
+  '結束代碼': { en: 'exit code', def: '程式結束時回報給作業系統的數字：0 表示成功，非 0 表示失敗，排程與 CI 依此判斷。', example: '`sys.exit(1)`' },
+});
+
+defineLessons({
+  '5-1': {
+    goals: [
+      '用 uv 建立專案與虛擬環境',
+      '加入、移除相依套件並產生鎖定檔',
+      '說出為什麼不要把套件裝到全域的 Python',
+    ],
+    analogy: {
+      text: ['虛擬環境像每個專案各自的工具箱：A 專案要 2 號螺絲起子、B 專案要 3 號，各放各的箱子就不會吵架。鎖定檔像工具箱的清單照片，別人照著照片就能配出一模一樣的箱子。'],
+      limit: ['實體工具箱很佔空間；uv 會共用快取、用連結的方式安裝，很多專案用同一版套件時不會重複佔用磁碟。'],
+    },
+    model: {
+      svg: Fig.tree('一個 uv 專案的結構：pyproject.toml 寫相依套件需求，uv.lock 記錄精確版本，.venv 是實際安裝的虛擬環境，前兩者要 commit、.venv 不要', { title: '專案資料夾' }, [
+        { title: 'pyproject.toml', lines: ['需求（範圍）', '要 commit'], tone: 3 },
+        { title: 'uv.lock', lines: ['精確版本', '要 commit'], tone: 4 },
+        { title: '.venv/', lines: ['實際安裝', '不要 commit'], tone: 5 },
+      ]),
+      caption: '別人 clone 後只要 `uv sync`，就會依 uv.lock 裝出一樣的 .venv。',
+      blocks: [
+        '每個專案一個[[虛擬環境]]。[[pyproject.toml]] 寫需求，[[鎖定檔]]記錄精確版本，套件從 [[PyPI]] 下載。uv 把這些整合成幾個指令；不用 uv 時，也可以用標準的 `python -m venv .venv` 加 pip。',
+        { type: 'code', lang: 'bash', title: '用 uv 建立專案', code: 'uv init weather-cli\ncd weather-cli\nuv add httpx           # 加入套件，更新 pyproject.toml 與 uv.lock\nuv add --dev pytest    # 開發用套件\nuv run main.py         # 在專案的虛擬環境裡執行\nuv sync                # 依 uv.lock 安裝（別人 clone 後執行）' },
+      ],
+    },
+    define: [
+      { term: '虛擬環境', en: 'venv', def: '隔離的 site-packages；啟動後 python、pip 指向它。uv run 會自動使用專案的 .venv。', example: '`python -m venv .venv`' },
+      { term: '鎖定檔', en: 'lock file', def: '包含所有直接與間接相依的精確版本與雜湊值，確保可重現安裝。', example: '`uv lock --upgrade-package httpx`' },
+      { term: 'pyproject.toml', en: 'pyproject.toml', def: 'PEP 621 定義的專案中繼資料；`requires-python`、`dependencies`、`[tool.*]` 設定。', example: '`requires-python = ">=3.13"`' },
+    ],
+    examples: {
+      compare: [{
+        title: '安裝套件',
+        kind: '全域安裝 vs 專案環境',
+        code: true,
+        badLabel: '裝到系統的 Python',
+        goodLabel: '裝到專案',
+        bad: '{{1:sudo pip install}} requests\n# 或 pip install --break-system-packages requests',
+        good: '{{1:uv add}} requests\nuv run main.py',
+        badResult: '不同專案需要不同版本時互相衝突；macOS、Linux 還可能弄壞系統工具。',
+        goodResult: '套件只裝在這個專案的 .venv，版本記錄在 uv.lock。',
+        why: ['每個專案一個環境，是 Python 開發最基本的衛生習慣'],
+      }],
+      blocks: [
+        { type: 'table', head: ['情境', '分類', '為什麼'], rows: [
+          ['`pyproject.toml`', '要 commit', '專案需求。'],
+          ['`uv.lock`', '要 commit', '讓別人裝出相同版本。'],
+          ['`.venv/`', '加進 .gitignore', '可以由 uv sync 重建，而且和作業系統有關。'],
+          ['`__pycache__/`', '加進 .gitignore', '位元組碼快取。'],
+          ['`.env`（含 API 金鑰）', '加進 .gitignore', '秘密資訊不能進版本控制。']
+        ] },
+        { type: 'widget', name: 'csrun', props: {
+          file: '終端機',
+          title: '執行結果',
+          lang: 'BASH',
+          hl: 'bash',
+          code: '# 專案 A 需要 httpx 0.27，專案 B 需要 0.28\n# 兩個專案都用 uv 管理\ncd project-a && uv run python -c "import httpx; print(httpx.__version__)"\ncd ../project-b && uv run python -c "import httpx; print(httpx.__version__)"',
+          output: '0.27.2\n0.28.1\n（版本號為示意）',
+        } },
+        { type: 'svg', svg: Fig.row('uv 常用指令：uv init 建立專案；uv add 加入套件；uv run 執行；uv sync 依鎖定檔安裝', [
+          { title: 'uv init', lines: ['建立專案'], tone: 1 },
+          { title: 'uv add', lines: ['加入套件'], tone: 3 },
+          { title: 'uv run', lines: ['在環境裡執行'], tone: 4 },
+          { title: 'uv sync', lines: ['依鎖定檔安裝'], tone: 2 },
+        ]), caption: '日常幾乎只用這四個。' },
+        { type: 'heading', id: 'deep-uv', text: '深入：版本範圍、鎖定檔與 Python 版本本身' },
+        { type: 'table', caption: '三個層次的「版本」', head: ['檔案', '寫什麼', '例子'], rows: [
+          ['`pyproject.toml` 的 dependencies', '允許的範圍', '`httpx>=0.28`'],
+          ['`uv.lock`', '實際解出來的精確版本與雜湊值，跨平台一份', '`httpx 0.28.1` 加上各平台的檔案雜湊'],
+          ['`.python-version`', '這個專案用哪個 Python', '`uv python pin 3.15` 產生'],
+        ] },
+        '函式庫和應用程式的鎖定方式不同：應用程式（網站、CLI）要 commit 鎖定檔，部署才可重現；發布到 PyPI 的函式庫只寫範圍、範圍要寬，否則使用者的其他套件很容易版本衝突。升級時用 `uv lock --upgrade-package 套件名` 一次只升一個，出問題比較好追。',
+        'uv 不是唯一選擇：標準工具 `python -m venv` 加 pip 隨 Python 附帶，不用另外安裝，適合不能裝第三方工具的環境；Poetry、PDM 也做類似的事。uv 的優勢是速度與「一個工具管 Python 版本、虛擬環境、套件、全域工具」。',
+      ],
+    },
+    mistakes: [
+      { wrong: '把 .venv 資料夾 commit 進 git。', why: '很大、而且綁定作業系統與路徑，別台電腦用不了。', right: '加進 .gitignore，commit pyproject.toml 和 uv.lock。' },
+      { wrong: '只寫 `dependencies = ["httpx"]`，沒有鎖定檔。', why: '每次安裝可能拿到不同版本，今天能跑明天不行。', right: '用 uv.lock（或 pip-tools 產生的 requirements.txt）鎖定。' },
+      { wrong: '從部落格複製套件名稱直接 `uv add`。', why: '有仿冒名稱的惡意套件（typosquatting）。', right: '在 pypi.org 確認作者、下載量、最後更新日期。' },
+    ],
+    keypoints: [
+      '每個專案一個虛擬環境，不要裝到全域 Python。',
+      'commit pyproject.toml 與 uv.lock，不 commit .venv。',
+      'uv：init、add、run、sync 四個指令就夠日常使用。',
+    ],
+    sources: ['uv', 'py-venv'],
+  },
+
+  '5-2': {
+    goals: [
+      '用 pathlib 組合跨平台路徑',
+      '讀寫文字檔，知道 3.15 預設 UTF-8',
+      '用 json 讀寫設定與資料',
+    ],
+    analogy: {
+      text: ['pathlib 像導航 App：你只要說「從家裡到公司」，它自己處理左轉右轉。手寫路徑字串像自己畫地圖：Windows 用 `\\`、macOS 用 `/`，畫錯一筆就迷路。'],
+      limit: ['導航 App 不保證路是通的；Path 物件也不代表檔案存在，要用 `exists()` 檢查或處理 FileNotFoundError。'],
+    },
+    model: {
+      svg: Fig.row('讀取 JSON 設定檔的流程：用 Path 組出路徑，read_text 讀成字串，json.loads 轉成 dict，再取值使用', [
+        { title: 'Path', lines: ['`base / "config.json"`'], tone: 1 },
+        { title: 'read_text', lines: ['檔案 → 字串', 'UTF-8'], tone: 3 },
+        { title: 'json.loads', lines: ['字串 → dict'], tone: 4 },
+      ]),
+      caption: '寫入則反過來：`json.dumps` → `write_text`。',
+      blocks: [
+        '[[pathlib]] 用 `/` 組路徑，跨平台。讀寫文字要注意[[編碼]]：Python 3.15 起 `open()` 預設 UTF-8（以前依作業系統而定，Windows 常是 cp950），但為了支援舊版本與讓意圖清楚，仍建議寫 `encoding="utf-8"`。[[JSON]] 用 json 模組處理。',
+        { type: 'code', lang: 'python', title: 'notes.py', code: 'import json\nfrom pathlib import Path\n\nbase = Path(__file__).parent\nconfig_path = base / "data" / "config.json"\n\nif config_path.exists():\n    config = json.loads(config_path.read_text(encoding="utf-8"))\nelse:\n    config = {"theme": "light"}\n\nconfig["theme"] = "dark"\nconfig_path.parent.mkdir(parents=True, exist_ok=True)\nconfig_path.write_text(json.dumps(config, ensure_ascii=False, indent=2), encoding="utf-8")\n\nfor p in (base / "data").glob("*.json"):\n    print(p.name, p.stat().st_size)' },
+      ],
+    },
+    define: [
+      { term: 'pathlib', en: 'pathlib.Path', def: '路徑物件：`/` 組合、`.name`、`.suffix`、`.parent`、`.exists()`、`.glob()`、`.read_text()`。', example: '`Path.home() / "Downloads"`' },
+      { term: '編碼', en: 'text encoding', def: '3.15 起（PEP 686）未指定 encoding 時用 UTF-8；要舊行為寫 `encoding="locale"`。', example: '`open(p, encoding="utf-8")`' },
+      { term: 'JSON', en: 'json', def: '`loads`／`dumps` 處理字串，`load`／`dump` 處理檔案物件；中文要 `ensure_ascii=False` 才不會變成 \\u 跳脫。', example: '`json.dumps(d, ensure_ascii=False, indent=2)`' },
+    ],
+    examples: {
+      compare: [{
+        title: '組出資料檔的路徑',
+        kind: '手寫字串 vs pathlib',
+        code: true,
+        badLabel: '字串相加',
+        goodLabel: 'Path',
+        bad: 'path = "data" + "\\\\" + "2026" + "\\\\" + "report.csv"',
+        good: 'path = {{1:Path("data") / "2026" / "report.csv"}}',
+        badResult: '只有 Windows 能用；macOS 會變成一個奇怪的檔名。',
+        goodResult: 'Windows 與 macOS 都正確。',
+        why: ['路徑一律用 pathlib，不手寫分隔符號'],
+      }],
+      blocks: [
+        { type: 'widget', name: 'csrun', props: {
+          code: 'import json\nfrom pathlib import Path\n\np = Path("reports") / "2026-10.json"\nprint(p.name, p.suffix, p.stem)\nprint(p.parent)\n\ndata = {"城市": "台北", "溫度": 23.5}\nprint(json.dumps(data))\nprint(json.dumps(data, ensure_ascii=False))',
+          output: '2026-10.json .json 2026-10\nreports\n{"\\u57ce\\u5e02": "\\u53f0\\u5317", "\\u6eab\\u5ea6": 23.5}\n{"城市": "台北", "溫度": 23.5}',
+        } },
+        { type: 'table', head: ['情境', '分類', '為什麼'], rows: [
+          ['`json.loads`', '處理字串', 'load + s（string）。'],
+          ['`json.dump`', '處理檔案物件', '直接寫進開啟的檔案。'],
+          ['`json.dumps`', '處理字串', '回傳字串。'],
+          ['`json.load`', '處理檔案物件', '從檔案物件讀。']
+        ] },
+        { type: 'svg', svg: Fig.vs('Python 3.15 的預設編碼改變：3.14 以前未指定 encoding 時依作業系統，Windows 常是 cp950；3.15 起一律 UTF-8', { title: '3.14 以前', lines: ['依作業系統', 'Windows：cp950', '中文檔可能亂碼'], tone: 5 }, { title: '3.15 起', lines: ['一律 UTF-8', '跨平台一致'], tone: 4 }), caption: '程式要支援 3.14 以前時，一定寫 `encoding="utf-8"`。' },
+        { type: 'heading', id: 'deep-files', text: '深入：編碼、換行與安全寫檔' },
+        '3.15 的 UTF-8 預設（PEP 686）只影響「沒寫 encoding」的情況；要暫時退回舊行為可以設 `PYTHONUTF8=0` 或 `-X utf8=0`。在 3.14 以前找漏寫的地方，用 `python -X warn_default_encoding app.py`，每個沒指定 encoding 的 open 都會出 EncodingWarning。',
+        { type: 'table', caption: '讀檔時常遇到的編碼', head: ['來源', '常見編碼', '讀法'], rows: [
+          ['Excel 在 Windows 存的 CSV', 'UTF-8 加 BOM，或 cp950', '`encoding="utf-8-sig"`（會去掉 BOM）'],
+          ['舊的台灣政府或銀行資料', 'cp950（Big5 的微軟版）', '`encoding="cp950"`'],
+          ['不確定、只想先讀進來', '—', '`errors="replace"` 把無法解碼的字換成 �，先看再說'],
+        ] },
+        '寫入重要檔案時，程式中途當掉會留下寫一半的檔案。安全做法是先寫到同資料夾的暫存檔，完成後用 `Path.replace()` 換過去（macOS、Linux 在同一個磁碟上是原子操作，Windows 不保證，但仍比直接覆寫安全）。3.14 起 Path 也有 `copy()`、`move()`，搬檔不必再匯入 shutil。',
+      ],
+    },
+    mistakes: [
+      { wrong: '路徑寫死 `C:\\Users\\ralph\\data`。', why: '換一台電腦或作業系統就壞。', right: '`Path.home() / "data"` 或相對於 `Path(__file__).parent`。' },
+      { wrong: 'Windows 上讀 UTF-8 檔案沒指定編碼，出現 UnicodeDecodeError（3.14 以前）。', why: '預設用系統編碼 cp950。', right: '一律 `encoding="utf-8"`，或升級到 3.15。' },
+      { wrong: '用 `"a" in open(p).read()` 讀大檔。', why: '整個檔案讀進記憶體，而且沒關檔。', right: '`with open(p, encoding="utf-8") as f: for line in f:` 逐行處理。' },
+    ],
+    keypoints: [
+      '路徑用 pathlib 的 `/` 組合，不手寫分隔符號。',
+      '3.15 起預設 UTF-8，但仍寫 `encoding="utf-8"` 以相容舊版。',
+      'json 的 s 結尾處理字串；中文加 `ensure_ascii=False`。',
+    ],
+    sources: ['py-pathlib', 'py-json', 'py-315', 'py-314'],
+  },
+
+  '5-3': {
+    goals: [
+      '用 pytest 寫測試並執行',
+      '用 parametrize 測試多組輸入',
+      '用 pytest.raises 與 tmp_path 測試例外和檔案',
+    ],
+    analogy: {
+      text: ['測試像烘焙時的溫度計：每次改配方（程式），插一下就知道裡面熟了沒（結果對不對），不用每次都切開來吃（手動試）。'],
+      limit: ['溫度計只量你插的那個點；測試也只檢查你寫到的情況，沒寫到的邊界（空清單、負數）照樣可能出錯。'],
+    },
+    model: {
+      svg: Fig.row('pytest 的流程：在 tests 資料夾找 test_ 開頭的檔案與函式，執行每一個測試，assert 失敗的列出差異，最後回報通過與失敗數', [
+        { title: '尋找', lines: ['`test_*.py`', '`def test_*`'], tone: 1 },
+        { title: '執行', lines: ['每個測試', '各自獨立'], tone: 3 },
+        { title: '回報', lines: ['通過、失敗數', '失敗時顯示差異'], tone: 4 },
+      ]),
+      caption: '不用繼承任何類別，寫函式加 assert 就是測試。',
+      blocks: [
+        '[[pytest]] 自動找出 `test_` 開頭的函式並執行，用一般的 `assert` 檢查。[[parametrize]] 讓同一個測試跑多組資料；[[fixture]] 準備測試需要的東西，例如 `tmp_path` 給你一個暫存資料夾。',
+        { type: 'code', lang: 'python', title: 'tests/test_price.py', code: 'import pytest\nfrom shop.price import total, load_prices\n\ndef test_total_is_zero_for_empty_cart():\n    assert total([]) == 0\n\n@pytest.mark.parametrize("prices, expected", [\n    ([100], 100),\n    ([100, 50], 150),\n    ([10, 20, 30], 60),\n])\ndef test_total_sums_prices(prices, expected):\n    assert total(prices) == expected\n\ndef test_total_rejects_negative_price():\n    with pytest.raises(ValueError, match="負數"):\n        total([100, -5])\n\ndef test_load_prices_reads_json(tmp_path):\n    f = tmp_path / "p.json"\n    f.write_text(\'{"咖啡": 60}\', encoding="utf-8")\n    assert load_prices(f) == {"咖啡": 60}' },
+      ],
+    },
+    define: [
+      { term: 'pytest', en: 'pytest', def: '測試框架；`uv run pytest` 執行，`-x` 第一個失敗就停，`-k 名稱` 只跑部分測試。', example: '`uv run pytest -x -q`' },
+      { term: 'parametrize', en: 'parametrize', def: '每組參數各算一個測試案例，報告中分開顯示。', example: '`test_total_sums_prices[prices1-150]`' },
+      { term: 'fixture', en: 'fixture', def: '以參數名稱注入；內建的有 tmp_path、monkeypatch、capsys。', example: '`def test_out(capsys): ...; assert capsys.readouterr().out == "hi\\n"`' },
+    ],
+    examples: {
+      compare: [{
+        title: '測試名稱與內容',
+        kind: '看不出意圖 vs 一看就懂',
+        code: true,
+        badLabel: '模糊',
+        goodLabel: '情境 + 預期',
+        bad: 'def test1():\n    assert total([1, 2]) == 3\n    assert total([]) == 0\n    assert total([5]) == 5',
+        good: 'def {{1:test_total_is_zero_for_empty_cart}}():\n    assert total([]) == 0\n\ndef {{1:test_total_sums_all_prices}}():\n    assert total([1, 2]) == 3',
+        badResult: '失敗時只看到 test1 壞了，而且第一個 assert 失敗後面就不檢查。',
+        goodResult: '失敗清單就說明了哪個行為壞掉。',
+        why: ['一個測試一個行為，名稱寫出情境與預期結果'],
+      }],
+      blocks: [
+        { type: 'widget', name: 'csrun', props: {
+          file: 'uv run pytest 的輸出',
+          title: '執行 pytest 的結果',
+          code: '# shop/price.py\ndef average(prices):\n    return sum(prices) / len(prices)\n\n# tests/test_price.py\ndef test_average_of_two():\n    assert average([100, 200]) == 150\n\ndef test_average_of_empty_is_zero():\n    assert average([]) == 0',
+          output: 'tests/test_price.py .F\n!FAILED tests/test_price.py::test_average_of_empty_is_zero - ZeroDivisionError: division by zero\n1 failed, 1 passed in 0.02s',
+        } },
+        { type: 'table', head: ['情境', '分類', '為什麼'], rows: [
+          ['確認負數價格會拋 ValueError', 'pytest.raises', '測試例外。'],
+          ['測試「存檔再讀回來」不碰真的資料夾', 'tmp_path', '每個測試一個乾淨的暫存資料夾。'],
+          ['同一個函式要測 8 組輸入輸出', 'parametrize', '一組資料一個案例。'],
+          ['確認讀不存在的設定檔會拋 FileNotFoundError', 'pytest.raises', '測試例外。']
+        ] },
+        { type: 'svg', svg: Fig.row('修 bug 的流程：先寫一個能重現 bug 的失敗測試，確認是紅燈；修改程式讓它變綠燈；之後這個測試防止同樣的 bug 再出現', [
+          { title: '1. 寫失敗測試', lines: ['紅燈'], tone: 5 },
+          { title: '2. 修程式', lines: ['讓它通過'], tone: 2 },
+          { title: '3. 綠燈', lines: ['bug 不會回來'], tone: 4 },
+        ]), caption: '先看到紅燈，才能確定測試真的抓得到這個 bug。' },
+        { type: 'heading', id: 'deep-pytest', text: '深入：fixture 的範圍、測試替身與測什麼' },
+        { type: 'table', caption: 'fixture 的 scope', head: ['scope', '建立幾次', '適合'], rows: [
+          ['`function`（預設）', '每個測試一次', '會被修改的資料'],
+          ['`module`', '每個測試檔一次', '建立成本高、但測試只讀不寫'],
+          ['`session`', '整次測試一次', '啟動資料庫容器、載入大型模型'],
+        ] },
+        '範圍越大越快，但測試之間開始共用狀態，順序一換就壞。原則是先用預設的 function，真的慢了再放大，並確認放大的 fixture 是唯讀的。',
+        '測什麼比測多少重要：覆蓋率 100% 也可能每個 assert 都在檢查不重要的事。優先測邊界（空清單、0、負數、超長字串）、錯誤路徑、以及曾經出過 bug 的地方；`pytest --lf` 只重跑上次失敗的測試，修 bug 時省很多時間。',
+      ],
+    },
+    mistakes: [
+      { wrong: '為了讓測試通過去改測試的預期值。', why: '測試是規格，改它等於改需求。', right: '先確認測試本身對不對；錯了先回報再改。' },
+      { wrong: '測試依賴外部網路或真實時間。', why: '今天過、明天不過（不穩定的測試）。', right: '用 monkeypatch 替換、或把相依的服務當參數傳入。' },
+      { wrong: '測試互相依賴執行順序。', why: '單獨執行或平行執行時就壞。', right: '每個測試自己準備資料（fixture），不共用可變狀態。' },
+    ],
+    practice: [
+      { level: '深入思考', type: 'reveal', q: ['你的函式會呼叫天氣 API。怎麼在測試裡不真的連網？'], answer: [
+        '設計時把「取得資料」與「處理資料」分開：處理資料的函式接收 dict，直接用固定資料測試。',
+        '真的要測整合時，用 `monkeypatch.setattr(module, "fetch_weather", lambda city: {"temp": 25})` 替換，或用 respx 這類套件模擬 httpx 的回應。',
+      ] },
+    ],
+    keypoints: [
+      'pytest：寫 `test_` 開頭的函式，用 assert 檢查。',
+      'parametrize 跑多組資料；pytest.raises 測例外；tmp_path 測檔案。',
+      '一個測試一個行為；修 bug 先寫失敗的測試。',
+    ],
+    sources: ['pytest'],
+  },
+
+  '5-4': {
+    goals: [
+      '用 httpx 發出 GET 與 POST 請求',
+      '檢查狀態碼並處理逾時',
+      '從環境變數讀取 API 金鑰',
+    ],
+    analogy: {
+      text: ['呼叫 API 像打電話到餐廳訂位：你說「我要訂 4 人、晚上 7 點」（請求），對方回「好的」或「客滿」（狀態碼與內容）。電話沒人接時，你不會永遠等下去，響 10 聲就掛（逾時）。'],
+      limit: ['打電話一定知道對方在不在；網路請求可能卡在半路沒有任何回應，所以一定要設逾時，否則程式會一直等。'],
+    },
+    model: {
+      svg: Fig.row('一次 API 呼叫：用戶端送出請求包含方法、網址、標頭；伺服器回應狀態碼與 JSON 內容；用戶端檢查狀態碼後解析 JSON', [
+        { title: '請求', lines: ['GET／POST', '網址、標頭'], tone: 1 },
+        { title: '回應', lines: ['狀態碼', 'JSON 內容'], tone: 3 },
+        { title: '處理', lines: ['先檢查狀態碼', '再解析'], tone: 4 },
+      ]),
+      caption: '永遠先檢查狀態碼，再相信內容。',
+      blocks: [
+        '[[httpx]] 是常用的 HTTP 套件（標準函式庫的 urllib 也能用但比較繁瑣）。每個請求都要設 timeout，用 `raise_for_status()` 把 4xx、5xx 轉成例外。[[HTTP 狀態碼]] 2xx 成功、4xx 是請求的問題、5xx 是伺服器的問題。金鑰從環境變數讀，不寫在程式碼裡。',
+        { type: 'code', lang: 'python', title: 'weather.py', code: 'import os\nimport httpx\n\nAPI_KEY = os.environ["WEATHER_API_KEY"]   # 沒設定就直接報錯\n\ndef get_temp(city: str) -> float:\n    r = httpx.get(\n        "https://api.example.com/v1/weather",\n        params={"city": city},\n        headers={"Authorization": f"Bearer {API_KEY}"},\n        timeout=10,\n    )\n    r.raise_for_status()\n    return r.json()["temp"]\n\ntry:\n    print(get_temp("台北"))\nexcept httpx.TimeoutException:\n    print("逾時，請稍後再試")\nexcept httpx.HTTPStatusError as e:\n    print("伺服器回應", e.response.status_code)' },
+      ],
+    },
+    define: [
+      { term: 'httpx', en: 'httpx', def: '`httpx.get/post`；多次請求用 `httpx.Client()` 重用連線；async 用 `httpx.AsyncClient()`。', example: '`with httpx.Client(timeout=10) as c: c.get(url)`' },
+      { term: 'HTTP 狀態碼', en: 'status code', def: '200 成功、201 建立、400 請求錯誤、401 未登入、403 無權限、404 找不到、429 太多請求、500 伺服器錯誤。', example: '`r.status_code == 404`' },
+      { term: '環境變數', en: 'environment variable', def: '作業系統層級的設定值；`os.environ["X"]` 不存在時 KeyError，`os.environ.get("X")` 回傳 None。', example: '`os.environ.get("DEBUG", "0")`' },
+    ],
+    examples: {
+      compare: [{
+        title: '呼叫 API',
+        kind: '危險 vs 安全',
+        code: true,
+        badLabel: '寫死金鑰、不設逾時',
+        goodLabel: '環境變數 + timeout + 檢查狀態',
+        bad: 'r = httpx.get(url, headers={"Authorization": "Bearer sk-12345"}, {{1:timeout=None}})\ndata = r.json()',
+        good: 'key = {{1:os.environ["API_KEY"]}}\nr = httpx.get(url, headers={"Authorization": f"Bearer {key}"}, {{1:timeout=10}})\n{{1:r.raise_for_status()}}\ndata = r.json()',
+        badResult: '金鑰進了 git；伺服器不回應時永遠卡住；404 的錯誤頁面也被當成資料解析。',
+        goodResult: '金鑰在環境變數；最多等 10 秒；錯誤狀態變成例外。',
+        why: ['三件事：不寫死金鑰、一定設逾時、先檢查狀態碼'],
+      }],
+      blocks: [
+        { type: 'widget', name: 'csrun', props: {
+          file: 'app.py（伺服器回應 404）',
+          code: 'import httpx\n\nr = httpx.get("https://api.example.com/v1/users/999", timeout=10)\nprint(r.status_code)\nprint(r.is_success)\nr.raise_for_status()\nprint("這行會執行嗎？")',
+          output: '404\nFalse\n!httpx.HTTPStatusError: Client error \'404 Not Found\' for url \'https://api.example.com/v1/users/999\'',
+        } },
+        { type: 'table', head: ['情境', '分類', '為什麼'], rows: [
+          ['401 Unauthorized', '4xx：請求端的問題', '金鑰錯誤或沒帶。'],
+          ['503 Service Unavailable', '5xx：伺服器的問題', '伺服器暫時無法服務，可以稍後重試。'],
+          ['201 Created', '2xx：成功', '建立成功。'],
+          ['429 Too Many Requests', '4xx：請求端的問題', '請求太頻繁，要放慢（看 Retry-After 標頭）。'],
+          ['404 Not Found', '4xx：請求端的問題', '網址或資源不存在。']
+        ] },
+        { type: 'svg', svg: Fig.stack('處理 API 失敗的決策：逾時或 5xx 可以等一下重試；429 依 Retry-After 等待後重試；其他 4xx 不要重試，要修正請求', [
+          { title: '逾時、5xx → 等一下重試（最多幾次）', tone: 3 },
+          { title: '429 → 依 Retry-After 等待再試', tone: 2 },
+          { title: '其他 4xx → 不重試，修正請求', tone: 5 },
+        ], { arrows: false }), caption: '重試只對「暫時性」的錯誤有意義。' },
+        { type: 'heading', id: 'deep-http', text: '深入：連線重用、重試與冪等' },
+        '每次 `httpx.get()` 都重新建立 TCP 與 TLS 連線；同一個主機要發很多請求時，用 `with httpx.Client(base_url=..., timeout=10) as client:`，連線會被重用，速度差很多。httpx 的 timeout 可以分開設定連線、讀取、寫入、等待連線池（`httpx.Timeout(10, connect=3)`）。',
+        { type: 'table', caption: '哪些請求可以安全重試', head: ['方法', '冪等（重送結果相同）', '重試'], rows: [
+          ['GET、HEAD', '是', '可以'],
+          ['PUT、DELETE', '是（設計正確時）', '可以'],
+          ['POST', '否', '要有 idempotency key 之類的機制，否則可能重複下單、重複扣款'],
+        ] },
+        '重試要「指數退避加隨機抖動」：等 1、2、4 秒再各加一點亂數，避免一千個客戶端在同一秒一起重試把伺服器再打掛。requests 仍然常見、只支援同步；新專案需要 async 或 HTTP/2 時選 httpx。',
+      ],
+    },
+    mistakes: [
+      { wrong: 'API 金鑰寫在程式碼裡並 commit。', why: '一旦推上 GitHub 就外洩，機器人幾分鐘內就會掃到。', right: '環境變數或 .env（加進 .gitignore），立刻撤銷已外洩的金鑰。' },
+      { wrong: '不設 timeout。', why: '伺服器不回應時程式永遠卡住（httpx 預設 5 秒，但 requests 預設是無限）。', right: '每個請求明確設 timeout。' },
+      { wrong: '沒檢查狀態碼就 `r.json()["data"]`。', why: '錯誤時的回應格式不同，出現 KeyError 或 JSONDecodeError，看不出真正原因。', right: '先 `raise_for_status()`。' },
+    ],
+    practice: [
+      { level: '深入思考', type: 'reveal', q: ['你要寫一個每 10 分鐘抓一次匯率的排程程式。把這課與前面學到的東西組合起來，會注意哪些事？'], answer: [
+        '金鑰從環境變數讀；每次請求 timeout=10；raise_for_status；逾時與 5xx 重試最多 3 次並逐次拉長間隔。',
+        '把「抓資料」與「解析與存檔」分開以便測試；寫日誌記錄開始、結束、成功與失敗；失敗時以非 0 結束代碼退出，讓排程系統知道要通知。',
+      ] },
+    ],
+    keypoints: [
+      '每個請求都設 timeout，並用 raise_for_status 檢查狀態碼。',
+      '4xx 修正請求、5xx 與逾時可以有限次數重試。',
+      'API 金鑰放環境變數，不寫進程式碼。',
+    ],
+    sources: ['httpx', 'py-urllib'],
+  },
+
+  '5-5': {
+    goals: [
+      '用 argparse 寫出有 --help 的命令列工具',
+      '用結束代碼回報成功或失敗',
+      '把錯誤訊息寫到 stderr',
+    ],
+    analogy: {
+      text: ['命令列工具像自動販賣機：按鈕（參數）上有清楚標示，`--help` 是機器上的使用說明。成功就掉出飲料（結束代碼 0），卡住就亮紅燈（非 0），旁邊的監控系統看燈號就知道要不要派人。'],
+      limit: ['販賣機只有幾個按鈕；命令列工具的參數組合很多，要靠 argparse 自動檢查格式，錯誤的組合直接拒絕並顯示說明。'],
+    },
+    model: {
+      svg: Fig.row('命令列工具的三個輸出管道：stdout 放正常結果，可以被導向檔案或下一個程式；stderr 放錯誤與進度訊息；結束代碼 0 代表成功、非 0 代表失敗', [
+        { title: 'stdout', lines: ['正常結果', '可以接管線'], tone: 4 },
+        { title: 'stderr', lines: ['錯誤、進度', '給人看'], tone: 5 },
+        { title: '結束代碼', lines: ['0 成功', '非 0 失敗'], tone: 2 },
+      ]),
+      caption: '分開輸出，`tool > out.txt` 時錯誤訊息才不會混進結果檔。',
+      blocks: [
+        '[[argparse]] 定義參數並自動產生 `--help`。正常輸出用 print（stdout），錯誤用 `print(..., file=sys.stderr)`。失敗時用 `sys.exit(1)` 回報非 0 的[[結束代碼]]。這門課學過的東西在這裡組合起來：pathlib、json、例外、型別提示、pytest。',
+        { type: 'code', lang: 'python', title: 'wordcount.py', code: 'import argparse\nimport sys\nfrom collections import Counter\nfrom pathlib import Path\n\ndef count_words(text: str, top: int) -> list[tuple[str, int]]:\n    return Counter(text.split()).most_common(top)\n\ndef main(argv: list[str] | None = None) -> int:\n    parser = argparse.ArgumentParser(description="統計檔案中最常出現的字")\n    parser.add_argument("path", type=Path, help="要統計的文字檔")\n    parser.add_argument("-n", "--top", type=int, default=5, help="顯示前幾名（預設 5）")\n    args = parser.parse_args(argv)\n\n    try:\n        text = args.path.read_text(encoding="utf-8")\n    except FileNotFoundError:\n        print(f"找不到檔案：{args.path}", file=sys.stderr)\n        return 1\n\n    for word, n in count_words(text, args.top):\n        print(f"{word}\\t{n}")\n    return 0\n\nif __name__ == "__main__":\n    sys.exit(main())' },
+      ],
+    },
+    define: [
+      { term: 'argparse', en: 'argparse', def: '`add_argument` 定義位置參數與選項；`type=` 自動轉型；`parse_args()` 解析失敗時印出用法並以代碼 2 結束。', example: '`parser.add_argument("--dry-run", action="store_true")`' },
+      { term: '結束代碼', en: 'exit status', def: '`sys.exit(n)` 或 main 回傳值；0 成功，1 一般錯誤，2 用法錯誤（argparse 慣例）。', example: '`echo $?`（macOS）、`$LASTEXITCODE`（PowerShell）' },
+      { term: 'stderr', en: 'standard error', def: '錯誤輸出管道；`print(msg, file=sys.stderr)`。', example: '`tool 2> errors.log` 只導向錯誤。' },
+    ],
+    examples: {
+      compare: [{
+        title: '找不到檔案時',
+        kind: '難以自動化 vs 好整合',
+        code: true,
+        badLabel: '印在 stdout、正常結束',
+        goodLabel: 'stderr + 非 0 代碼',
+        bad: 'if not path.exists():\n    print("找不到檔案")\n    return',
+        good: 'if not path.exists():\n    print(f"找不到檔案：{path}", {{1:file=sys.stderr}})\n    {{1:return 1}}',
+        badResult: '排程系統以為成功了；錯誤訊息還混進輸出檔。',
+        goodResult: '排程與 CI 看到非 0 就知道失敗；輸出檔保持乾淨。',
+        why: ['給機器用的工具，失敗一定要以非 0 結束'],
+      }],
+      blocks: [
+        { type: 'widget', name: 'csrun', props: {
+          file: '終端機',
+          title: '執行結果',
+          lang: 'BASH',
+          hl: 'bash',
+          code: 'uv run wordcount.py\n# 沒有給 path 參數',
+          output: '!usage: wordcount.py [-h] [-n TOP] path\n!wordcount.py: error: the following arguments are required: path',
+        } },
+        { type: 'table', head: ['情境', '分類', '為什麼'], rows: [
+          ['統計結果「apple\\t12」', 'stdout', '正常結果，可能被導向檔案。'],
+          ['「找不到檔案：a.txt」', 'stderr', '錯誤訊息。'],
+          ['「處理中 37/100…」進度', 'stderr', '給人看的狀態，不應混入結果。'],
+          ['轉換後的 JSON 內容', 'stdout', '工具的產出。']
+        ] },
+        { type: 'svg', svg: Fig.stack('把 main 寫成接收 argv 並回傳結束代碼的函式：正式執行時 sys.exit(main())；測試時直接呼叫 main(["a.txt", "-n", "3"]) 並檢查回傳值', [
+          { title: 'def main(argv=None) -> int', tone: 2 },
+          { title: '正式：sys.exit(main())', tone: 3 },
+          { title: '測試：assert main(["a.txt"]) == 0', tone: 4 },
+        ], { arrows: false }), caption: 'main 接收參數清單、回傳代碼，就能直接用 pytest 測試整個工具。' },
+        { type: 'heading', id: 'deep-cli', text: '深入：安裝成指令、子命令與 3.14、3.15 的 argparse' },
+        { type: 'code', lang: 'toml', title: 'pyproject.toml：讓 wordcount 變成全域指令', code: '[project.scripts]\nwordcount = "wordcount:main"\n\n# 安裝：uv tool install .\n# 之後任何資料夾都能直接輸入 wordcount' },
+        '進入點會把 main 的回傳值交給 `sys.exit`，所以 main 回傳 int 的設計在這裡也成立。功能變多時用 `parser.add_subparsers()` 做出 `tool add`、`tool list` 這種子命令；參數更複雜的工具，社群常用第三方的 Typer 或 Click。',
+        'argparse 近兩版的變化：3.14 起 `--help` 預設有顏色（設 `NO_COLOR` 環境變數可關掉）；3.15 起 `suggest_on_error` 預設開啟，打錯選項名稱時會提示最接近的正確名稱。顏色只在輸出是終端機時出現，導向檔案或管線時會自動關掉，不會污染被其他程式解析的結果。',
+      ],
+    },
+    mistakes: [
+      { wrong: '自己解析 `sys.argv[1]`，沒有 --help，參數少了就 IndexError。', why: '使用者看不懂怎麼用，錯誤訊息也不友善。', right: '用 argparse，自動產生說明與錯誤提示。' },
+      { wrong: '錯誤時 `print` 後正常結束（代碼 0）。', why: '排程、CI 以為成功。', right: '錯誤寫到 stderr，`return 1`／`sys.exit(1)`。' },
+      { wrong: '會修改檔案的工具沒有預覽模式。', why: '使用者不敢執行，或一執行就改壞。', right: '提供 `--dry-run` 只列出會做什麼；覆寫前備份或要求 `--force`。' },
+    ],
+    keypoints: [
+      '用 argparse 定義參數，自動有 --help 與錯誤提示。',
+      '結果寫 stdout、錯誤寫 stderr；失敗以非 0 結束代碼退出。',
+      'main(argv) 回傳代碼，正式與測試都好用。',
+    ],
+    sources: ['py-argparse', 'py-314', 'py-315'],
+  },
+});
+</script>

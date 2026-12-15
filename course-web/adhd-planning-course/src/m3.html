@@ -1,0 +1,271 @@
+<script>
+/* ==========================================================================
+   模組 3：把模糊拆成下一步
+   ========================================================================== */
+defineTerms({
+  '下一步': { en: 'next action', def: '動詞開頭、看得到、一次坐下就能做完的具體動作。只有它可以直接做，其他都只是「要拆的東西」。', example: '「打電話給 A 場地問 11/20 有沒有空」。' },
+  '里程碑': { en: 'milestone', def: '專案裡一個看得見的中間成果，做到了就代表專案往前一大步。', example: '「場地確定」「邀請函寄出」。' },
+  '專案': { en: 'project', def: '需要好幾個步驟、不會一次做完的事。', example: '「辦產品發表會」「換工作」。' },
+  'prompt': { en: 'prompt', def: '你給 AI 的指示文字。情境、目標、限制給得越清楚，AI 的回答越能直接用。', example: '「我有 ADHD，請只給我一個 2 分鐘內能開始的第一步。」' },
+});
+
+defineLessons({
+  '3-1': {
+    goals: [
+      '分辨「下一步」和「還要再拆的東西」',
+      '用三個檢查替一行待辦把關',
+      '把清單上模糊的項目改寫成下一步',
+    ],
+    analogy: {
+      text: ['去餐廳點餐，你不會跟服務生說「我想吃得健康一點」，而是說「一份烤雞沙拉，醬另外放」。待辦清單也一樣：「把身體顧好」是願望，「明早 7 點去公園走 15 分鐘」才是能下單的[[下一步]]。'],
+      limit: ['點餐時菜單已經幫你拆好了；生活裡的事沒有菜單，要自己拆。這一課就是在練習自己寫菜單。'],
+    },
+    model: {
+      svg: `<svg viewBox="0 0 560 240" role="img" aria-label="從模糊到下一步：處理客戶的事，先問具體要做什麼，變成回覆客戶的報價問題，再問第一個動作，變成打開上週的報價單，複製第三項的價格">
+        <rect x="10" y="10" width="540" height="56" style="fill:var(--danger-soft)" class="stroke-ink" stroke-width="4"/>
+        <text x="30" y="44" font-size="16" font-weight="900" class="on-color">處理客戶的事</text>
+        <text x="530" y="44" text-anchor="end" font-size="14" class="on-color">模糊</text>
+        <rect x="10" y="88" width="540" height="56" class="fill-surface stroke-ink" stroke-width="4"/>
+        <text x="30" y="122" font-size="16" font-weight="900">回覆客戶的報價問題</text>
+        <text x="530" y="122" text-anchor="end" font-size="14">清楚但還大</text>
+        <rect x="10" y="166" width="540" height="64" style="fill:var(--success)" class="stroke-ink" stroke-width="4"/>
+        <text x="30" y="204" font-size="16" font-weight="900" class="on-color">打開上週的報價單，複製第三項的價格</text>
+      </svg>`,
+      caption: '每往下一層，就問一次：「具體要做什麼？第一個動作是什麼？」',
+      blocks: [
+        { type: 'callout', variant: 'tip', title: '證據：研究支持（作為 CBT 的一部分）', body: ['把模糊的任務改寫成具體步驟，是成人 ADHD 認知行為治療中組織與規劃訓練的內容（Safren 2010、Solanto 2010）；單獨效果沒有被分開測量。'] },
+        '[[下一步]]和 1-1 的第一步很像，差別在範圍：第一步是「現在這件事怎麼開始」，下一步是「清單上每一行都要長成這樣」。**動詞開頭、看得到、一次坐下就能做完。**',
+      ],
+    },
+    define: [
+      { term: '下一步', en: 'next action', def: '動詞開頭、看得到、一次坐下就能做完。', example: '「寄 email 給小王，問簡報檔的最新版在哪」。' },
+      { term: '模糊待辦', en: 'vague to-do', def: '寫的是主題或願望，看不出第一個動作。', example: '「客戶」「健康」「年假的事」。' },
+      { term: '一次坐下', en: 'one sitting', def: '不用中途等別人、也不用分好幾天，現在坐下就能做完。', example: '「等小王回信」不是下一步，「寄信問小王」才是。' },
+    ],
+    examples: {
+      compare: [{
+        title: '同一張清單',
+        kind: '模糊待辦 vs. 下一步',
+        badLabel: '模糊待辦',
+        goodLabel: '下一步',
+        bad: '・客戶\n・{{1:年假的事}}\n・簡報',
+        good: '・回覆客戶報價：打開上週的報價單\n・{{1:在請假系統送出 11/3 的假單}}\n・簡報：把三個重點寫在第一頁',
+        badResult: '每一行都要先想「這是什麼意思」，想到一半就跳去滑手機。',
+        goodResult: '挑任何一行都能直接開始。',
+        why: ['清單上每一行都要能直接做'],
+      }],
+      blocks: [
+        { type: 'table', head: ['情境', '分類', '為什麼'], rows: [
+          ['整理年度目標', '還要再拆', '「整理」看不出第一個動作。'],
+          ['打給牙醫診所，約下週的洗牙時間', '是下一步', '動詞開頭、看得到、一次就能做完。'],
+          ['等主管回覆預算', '還要再拆', '「等」不是你能做的動作；下一步可能是「傳訊息問主管預算何時確定」。'],
+          ['在雲端資料夾新增「Q4 發表會」，放進上次的企劃書', '是下一步', '具體、看得到、坐下就能做。'],
+          ['想一下要不要換工作', '還要再拆', '「想一下」沒有終點；下一步可能是「列出三個現在工作最不想要的地方」。']
+        ] },
+        { type: 'svg', svg: `<svg viewBox="0 0 560 210" role="img" aria-label="下一步的三個檢查：動詞開頭；看得到；一次坐下就能做完，不需要等別人">
+          <rect x="10" y="10" width="170" height="190" style="fill:var(--m3)" class="stroke-ink" stroke-width="4"/>
+          <text x="95" y="56" text-anchor="middle" font-size="17" font-weight="900" class="on-color">動詞開頭</text>
+          <text x="95" y="120" text-anchor="middle" font-size="14" class="on-color">寄、打給、新增</text>
+          <rect x="195" y="10" width="170" height="190" style="fill:var(--m3)" class="stroke-ink" stroke-width="4"/>
+          <text x="280" y="56" text-anchor="middle" font-size="17" font-weight="900" class="on-color">看得到</text>
+          <text x="280" y="120" text-anchor="middle" font-size="14" class="on-color">不是「想」「研究」</text>
+          <rect x="380" y="10" width="170" height="190" style="fill:var(--m3)" class="stroke-ink" stroke-width="4"/>
+          <text x="465" y="56" text-anchor="middle" font-size="17" font-weight="900" class="on-color">一次坐下</text>
+          <text x="465" y="120" text-anchor="middle" font-size="14" class="on-color">不用等別人</text>
+        </svg>`, caption: '「等別人」不是你的下一步；你的下一步是「去問」。' },
+        { type: 'heading', id: 'deep-next-action', text: '深入：「下一步」從哪來、什麼時候不夠用' },
+        '「下一步」（next action）來自 David Allen 的 GTD 工作法：每個專案都要有一個實際的下一個動作，不然它只是掛在心上的念頭。這門課再加上「一次坐下做完」，是為了讓 ADHD 的人看到就能開始，不用再拆。',
+        'GTD 還有一個好用的做法：「等待中」清單。等別人回覆的事不放在你的下一步清單，另外記「等誰、等什麼、哪天追」，每週回顧時看一次（4-3）。',
+        '什麼時候不夠用：需要創意或判斷的工作（想企劃方向），常常寫不出「看得到」的動作。這時把下一步寫成有時間限制的產出，例如「花 15 分鐘寫下 5 個方向，不評分」。',
+      ],
+    },
+    mistakes: [
+      { wrong: '清單上寫主題：「客戶」「健康」。', why: '每次看都要重新想一次這是什麼意思，想的過程就是摩擦。', right: '寫成動詞開頭的動作。' },
+      { wrong: '把「等某人」放在自己的清單上。', why: '你沒辦法「做」等待，它會一直卡在清單上讓你焦慮。', right: '寫成「問某人」，並在旁邊註明「已問，週五再追」。' },
+      { wrong: '下一步寫得太大：「完成簡報」。', why: '一次坐下做不完，又變回要拆的東西。', right: '只寫現在坐下就能做完的那一塊。' },
+    ],
+    today: {
+      minutes: 4,
+      task: ['打開你現在的待辦清單（紙本、App 都可以），挑三行最模糊的，改寫成下一步。改不出來的，就寫成「取得資訊」的動作：去找、去問、去查。'],
+      blocks: [{ type: 'widget', name: 'shrinker', props: { placeholder: '例如：搞定保險' } }],
+    },
+    keypoints: [
+      '下一步：動詞開頭、看得到、一次坐下就能做完。',
+      '清單上每一行都要能直接做；寫主題或「等某人」都不算。',
+      '不知道第一步時，下一步就是「去找出需要的資訊」。',
+    ],
+    sources: ['safren-2010', 'solanto-2010', 'gtd'],
+  },
+
+  '3-2': {
+    goals: [
+      '把一個專案拆成專案、里程碑、下一步三層',
+      '知道只有最底層需要具體',
+      '每個里程碑只維持一到三個下一步',
+    ],
+    analogy: {
+      text: ['開車去一個沒去過的城市：你不需要現在就知道每一個路口，只需要知道「先上國道」「在哪個交流道下」，以及眼前這個路口要右轉。專案也一樣：大方向寫成[[里程碑]]，只有眼前的路口需要具體。'],
+      limit: ['導航會隨時重算路線；專案的拆解要自己更新。所以每週回顧（4-3）時，要把做完的下一步劃掉、補上新的下一步。'],
+    },
+    model: {
+      svg: `<svg viewBox="0 0 560 260" role="img" aria-label="專案拆成三層：最上面是專案，產品發表會；中間是里程碑，場地確定、邀請函寄出、簡報完成；只有最底層的下一步需要具體，例如打電話問 A 場地十一月二十日有沒有空">
+        <rect x="160" y="10" width="240" height="50" style="fill:var(--m3)" class="stroke-ink" stroke-width="4"/>
+        <text x="280" y="42" text-anchor="middle" font-size="16" font-weight="900" class="on-color">專案：產品發表會</text>
+        <rect x="10" y="100" width="170" height="50" class="fill-surface stroke-ink" stroke-width="4"/>
+        <text x="95" y="132" text-anchor="middle" font-size="15" font-weight="900">場地確定</text>
+        <rect x="195" y="100" width="170" height="50" class="fill-surface stroke-ink" stroke-width="4"/>
+        <text x="280" y="132" text-anchor="middle" font-size="15" font-weight="900">邀請函寄出</text>
+        <rect x="380" y="100" width="170" height="50" class="fill-surface stroke-ink" stroke-width="4"/>
+        <text x="465" y="132" text-anchor="middle" font-size="15" font-weight="900">簡報完成</text>
+        <rect x="10" y="190" width="370" height="60" style="fill:var(--success)" class="stroke-ink" stroke-width="4"/>
+        <text x="195" y="226" text-anchor="middle" font-size="15" font-weight="900" class="on-color">下一步：打電話問 A 場地 11/20 有沒有空</text>
+        <g class="stroke-ink" stroke-width="4" fill="none"><path d="M95 100 V80 H465 V100 M280 60 V100 M95 150 V190"/></g>
+      </svg>`,
+      caption: '只有綠色那一層需要具體；上面兩層只要讓你知道「為什麼做這一步」。',
+      blocks: [
+        { type: 'callout', variant: 'tip', title: '證據：研究支持（作為 CBT 與 MCT 的一部分）', body: ['把大任務拆成步驟、排出順序，是成人 ADHD 認知行為治療與後設認知治療（Solanto 2010）中組織與規劃訓練的核心；單獨效果沒有被分開測量。'] },
+        { type: 'widget', name: 'breakdown', props: {} },
+      ],
+    },
+    define: [
+      { term: '專案', en: 'project', def: '需要好幾步、不會一次做完的事。', example: '「換工作」「辦活動」。' },
+      { term: '里程碑', en: 'milestone', def: '看得見的中間成果。', example: '「履歷更新完」「場地確定」。' },
+      { term: '下一步', en: 'next action', def: '每個里程碑下面，現在就能做的動作（最多 1–3 個）。', example: '「打開舊履歷，把職稱改成現在的」。' },
+    ],
+    examples: {
+      compare: [{
+        title: '拆「換工作」',
+        kind: '一次拆到底 vs. 三層',
+        badLabel: '一次拆到底',
+        goodLabel: '三層，只有底層具體',
+        bad: '列出 {{1:47 個步驟}}，從更新履歷到談薪水到離職交接。',
+        good: '3 個里程碑（履歷更新、投 5 間、準備面試），{{1:只有第一個里程碑寫了 2 個下一步}}。',
+        badResult: '清單長到嚇人，而且後面的步驟到時候大概都會變。',
+        goodResult: '看得到方向，眼前又只有兩件小事。',
+        why: ['只把眼前的里程碑拆到下一步'],
+      }],
+      blocks: [
+        { type: 'svg', svg: `<svg viewBox="0 0 560 210" role="img" aria-label="只看最底層：每天打開專案時，視線只放在最底層的下一步；里程碑和專案留著提醒方向">
+          <rect x="10" y="10" width="540" height="50" class="fill-surface stroke-ink" stroke-width="4"/>
+          <text x="280" y="42" text-anchor="middle" font-size="15">專案、里程碑：提醒方向，不用每天看</text>
+          <rect x="10" y="80" width="540" height="120" style="fill:var(--success)" class="stroke-ink" stroke-width="4"/>
+          <text x="280" y="126" text-anchor="middle" font-size="17" font-weight="900" class="on-color">每天只看這一層</text>
+          <text x="280" y="160" text-anchor="middle" font-size="15" class="on-color">下一步：挑一個，現在做</text>
+        </svg>`, caption: '每天要做決定的地方越少越好：只從下一步裡挑。' },
+        { type: 'heading', id: 'deep-rolling-wave', text: '深入：只拆眼前的代價' },
+        '「近的拆細、遠的粗略」在專案管理叫滾動式規劃（rolling wave planning）。好處是不花時間規劃之後一定會變的事，眼前的清單也比較短。',
+        '代價是會漏掉前置時間很長的事：場地要提前幾個月訂、簽證要等好幾週、採購要跑簽核。只看眼前的里程碑，等輪到它時已經來不及。',
+        { type: 'table', head: ['拆里程碑時多問一句', '如果答案是「是」'], rows: [
+          ['這個里程碑要等別人或要排隊嗎？', '把它的第一步（去問、去訂）提前到現在'],
+          ['有沒有一定要先完成、別的才能開始的事？', '它排第一，其他的里程碑等它'],
+          ['截止日能改嗎？', '不能改的那個，往回推每個里程碑的最晚日期'],
+        ] },
+      ],
+    },
+    mistakes: [
+      { wrong: '一開始就把整個專案拆到最細。', why: '清單太長會嚇到自己，而且後面的步驟到時候常常會變。', right: '只拆眼前的里程碑。' },
+      { wrong: '里程碑寫成動作：「打電話給場地」。', why: '那是下一步；里程碑要寫成「做到什麼」。', right: '里程碑寫成果（「場地確定」），下一步寫動作。' },
+      { wrong: '做完一個下一步，就停在那裡不補新的。', why: '專案底下沒有下一步，就又回到「不知道從哪開始」。', right: '劃掉做完的，順手補上下一個（或在每週回顧時補）。' },
+    ],
+    today: {
+      minutes: 5,
+      task: ['用上面的拆解樹，替一個正在拖的專案寫出里程碑，只替第一個寫 1–2 個下一步，按「存進我的系統」。然後挑一個下一步，今天做。'],
+    },
+    keypoints: [
+      '專案 → 里程碑（成果）→ 下一步（動作）；只有下一步需要具體。',
+      '只拆眼前的里程碑，其他的等做到再拆。',
+      '每天只從下一步裡挑；做完一個就補上下一個。',
+    ],
+    sources: ['solanto-2010', 'safren-2010'],
+  },
+
+  '3-3': {
+    goals: [
+      '寫出讓 AI 能把任務拆好的 prompt',
+      '檢查 AI 拆出來的步驟是不是真的下一步',
+      '知道哪些資料不該貼給 AI',
+    ],
+    analogy: {
+      text: ['請一位很能幹、但第一天上班的助理幫你拆工作：他很快，但不知道你的期限、資源和你容易卡在哪。你交代得越清楚，他拆得越能用。AI 也是這樣一位助理。'],
+      limit: ['真的助理會反問你；AI 常常不問就直接給一大串，而且可能有錯。所以 AI 拆完，你還要用 3-1 的三個檢查把關，並自己選第一步。'],
+    },
+    model: {
+      svg: `<svg viewBox="0 0 560 240" role="img" aria-label="好的 prompt 四個部分：我的狀況，例如我有 ADHD 開始比較難；要做的事；已知的情況，期限資源限制；要它怎麼回答，例如只給第一步、動詞開頭">
+        <rect x="10" y="10" width="265" height="105" style="fill:var(--m3)" class="stroke-ink" stroke-width="4"/>
+        <text x="142" y="50" text-anchor="middle" font-size="16" font-weight="900" class="on-color">① 我的狀況</text>
+        <text x="142" y="84" text-anchor="middle" font-size="14" class="on-color">開始比較難、容易卡在哪</text>
+        <rect x="285" y="10" width="265" height="105" style="fill:var(--m3)" class="stroke-ink" stroke-width="4"/>
+        <text x="417" y="50" text-anchor="middle" font-size="16" font-weight="900" class="on-color">② 要做的事</text>
+        <text x="417" y="84" text-anchor="middle" font-size="14" class="on-color">目標與完成的樣子</text>
+        <rect x="10" y="125" width="265" height="105" style="fill:var(--m3)" class="stroke-ink" stroke-width="4"/>
+        <text x="142" y="165" text-anchor="middle" font-size="16" font-weight="900" class="on-color">③ 已知的情況</text>
+        <text x="142" y="199" text-anchor="middle" font-size="14" class="on-color">期限、資源、限制</text>
+        <rect x="285" y="125" width="265" height="105" style="fill:var(--success)" class="stroke-ink" stroke-width="4"/>
+        <text x="417" y="165" text-anchor="middle" font-size="16" font-weight="900" class="on-color">④ 要它怎麼回答</text>
+        <text x="417" y="199" text-anchor="middle" font-size="14" class="on-color">只給第一步、動詞開頭</text>
+      </svg>`,
+      caption: '第 ④ 部分最常被忘記：不說的話，AI 會給你一份完整到嚇人的計畫。',
+      blocks: [
+        { type: 'callout', variant: 'danger', title: '證據：不足', body: ['用生成式 AI 協助 ADHD 成人拆解任務，目前只有小型探索研究與設計研究（例如 CHI 2026 的共同設計研究），沒有對照試驗證明效果。專家也提醒：AI 工具不能取代治療，要注意過度依賴與隱私。這一課把 AI 當成**拆解的工具**，不是療效。'] },
+        { type: 'widget', name: 'promptkit', props: {} },
+      ],
+    },
+    define: [
+      { term: 'prompt', en: 'prompt', def: '給 AI 的指示文字。', example: '「請只給我一個 2 分鐘內能開始的第一步。」' },
+      { term: '回答格式', en: 'output format', def: '你要 AI 怎麼回答：條列、最多幾點、每點要動詞開頭。', example: '「最多 5 點，每點 30 分鐘內做得完。」' },
+      { term: '去識別化', en: 'de-identify', def: '把真實的人名、公司、客戶資料換成代稱再貼給 AI。', example: '「客戶 A」「我們公司」。' },
+    ],
+    examples: {
+      compare: [{
+        title: '請 AI 幫忙寫季報',
+        kind: '一句話 vs. 四個部分',
+        badLabel: '只丟一句話',
+        goodLabel: '四個部分都給',
+        bad: '「{{1:幫我規劃季報}}」',
+        good: '「我有 ADHD，開頭最難。季報週五交，要有營收和三個專案進度。{{1:只給我一個 2 分鐘內能開始的第一步}}。」',
+        badResult: 'AI 回一份 12 點的完整計畫，看完更不想動。',
+        goodResult: 'AI 回一個具體動作，例如「打開上一季的季報，另存新檔」。',
+        why: ['告訴 AI 你要什麼樣的回答'],
+      }],
+      blocks: [
+        { type: 'svg', svg: `<svg viewBox="0 0 560 220" role="img" aria-label="AI 拆完之後你要做的三件事：用三個檢查把關，刪掉不是下一步的；自己選第一步；不確定的事實要查證">
+          <rect x="10" y="10" width="170" height="200" style="fill:var(--m3)" class="stroke-ink" stroke-width="4"/>
+          <text x="95" y="56" text-anchor="middle" font-size="16" font-weight="900" class="on-color">① 把關</text>
+          <text x="95" y="110" text-anchor="middle" font-size="14" class="on-color">用 3-1 的三個檢查</text>
+          <rect x="195" y="10" width="170" height="200" style="fill:var(--m3)" class="stroke-ink" stroke-width="4"/>
+          <text x="280" y="56" text-anchor="middle" font-size="16" font-weight="900" class="on-color">② 自己選</text>
+          <text x="280" y="110" text-anchor="middle" font-size="14" class="on-color">第一步由你決定</text>
+          <rect x="380" y="10" width="170" height="200" style="fill:var(--m3)" class="stroke-ink" stroke-width="4"/>
+          <text x="465" y="56" text-anchor="middle" font-size="16" font-weight="900" class="on-color">③ 查證</text>
+          <text x="465" y="110" text-anchor="middle" font-size="14" class="on-color">事實、數字、規定</text>
+        </svg>`, caption: 'AI 負責拆，你負責決定和開始（7-3 會再談分工）。' },
+        { type: 'heading', id: 'deep-ai-data', text: '深入：貼給 AI 的資料會去哪裡' },
+        '多數 AI 服務的個人方案（免費與個人付費）可能把對話拿去訓練模型，要在設定裡自己決定。例如 ChatGPT 在資料控制裡有「Improve the model for everyone」開關；Anthropic 在 2025 年也改成讓 Claude 個人方案的使用者選擇是否提供對話，同意時保留期會拉長到 5 年。',
+        '企業版與 API 通常預設不拿來訓練，但仍以公司的合約與規定為準。設定名稱和條款常改，所以原則只有一條：不確定，就當作「貼出去的東西可能被保留」，先換成代稱再貼。',
+        'prompt 的一個進階技巧：請 AI「先問我 3 個問題，再幫我拆」。它不知道你的期限、精力和卡點，讓它先問，拆出來的步驟比較不會是一份通用的長清單。',
+      ],
+    },
+    mistakes: [
+      { wrong: '直接把客戶名稱、合約內容、同事姓名貼給 AI。', why: '可能違反公司規定或隱私，資料也可能被保留。', right: '換成代稱（客戶 A、專案 X），只給拆任務需要的資訊。' },
+      { wrong: 'AI 給什麼就照做，不檢查。', why: 'AI 的步驟可能太大、太模糊，或包含錯誤的事實。', right: '用三個檢查把關，事實與規定自己查證。' },
+      { wrong: '只說「幫我規劃」，沒說要什麼格式。', why: 'AI 會給一份完整的長清單，反而讓人更不想開始。', right: '明說「只給第一步」或「最多 3 點，每點 25 分鐘內」。' },
+    ],
+    practice: [
+      { level: '深入思考', type: 'reveal', q: ['你想用 AI 幫你整理一份客戶抱怨的回覆計畫，內容有客戶姓名和訂單編號。說出你會怎麼準備 prompt。'], answer: [
+        '先去識別化：把客戶姓名換成「客戶 A」、訂單編號拿掉，只留下抱怨的類型和你需要回覆的重點。也先確認公司是否允許把這類內容貼到外部 AI 服務。',
+        'prompt 用四個部分：我的狀況（開頭最難）、要做的事（回覆三位客戶的抱怨）、已知情況（今天下班前、要附退款政策）、回答格式（每封只給第一句和三個要點）。',
+      ] },
+    ],
+    today: {
+      minutes: 4,
+      task: ['用上面的工具組一段 prompt，貼給你常用的 AI，請它拆一件你正在拖的事。用三個檢查把關，挑一個下一步今天做。（記得不要貼公司機密或個資。）'],
+    },
+    keypoints: [
+      '好的 prompt 四個部分：我的狀況、要做的事、已知情況、要它怎麼回答。',
+      'AI 拆完，你要把關、自己選第一步、查證事實。',
+      '不要貼機密與個資；用 AI 拆任務目前證據不足，把它當工具。',
+    ],
+    sources: ['ai-chi26', 'ai-expert-2024', 'openai-data', 'anthropic-terms-2025'],
+  },
+});
+</script>

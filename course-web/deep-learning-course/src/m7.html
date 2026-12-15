@@ -1,0 +1,330 @@
+<script>
+/* ==========================================================================
+   模組 7：PyTorch 入門，接上訓練迷你 GPT
+   ========================================================================== */
+defineTerms({
+  'PyTorch': { en: 'PyTorch', def: '最常用的深度學習框架之一：提供 tensor、自動微分、神經網路層與優化器。', example: '2026-10-28 釋出 2.15（查證於 2026-10-30）。', lesson: '7-1' },
+  'tensor': { en: 'tensor', def: '多維陣列：純量、向量、矩陣再往上推；可以放在 GPU 上，並記錄計算圖做自動微分。', example: '形狀 (32, 64, 128)。', lesson: '7-1' },
+  'requires_grad': { en: 'requires_grad', def: '告訴 PyTorch「這個 tensor 要算梯度」；模型的參數預設就是 True。', example: 'w = torch.randn(3, requires_grad=True)。', lesson: '7-1' },
+  'nn.Module': { en: 'nn.Module', def: 'PyTorch 裡所有網路層與模型的基底類別：在 __init__ 宣告層，在 forward 寫前向傳播。', example: 'class MiniGPT(nn.Module)。', lesson: '7-2' },
+  '訓練迴圈': { en: 'training loop', def: '重複「拿一批 → 前向算損失 → 清梯度 → 反向 → 更新」的程式。', example: '五行程式就是訓練的全部。', lesson: '7-2' },
+  '字元級語言模型': { en: 'character-level language model', def: '把每個字元當一個 token，預測下一個字元的模型；詞彙表很小，適合練習。', example: '莎士比亞全集約 65 種字元。', lesson: '7-3' },
+  '困惑度': { en: 'perplexity', def: 'e 的（平均 cross-entropy）次方；可以讀成模型每一步平均在幾個選項之間猶豫。', example: '損失 1.47 → 約 4.35。', lesson: '7-3' },
+  'bigram': { en: 'bigram model', def: '只看前一個 token 來預測下一個的模型；可以單純用「數次數」得到。', example: '「台」後面最常接「北」。', lesson: '7-3' },
+});
+
+
+const CORPUS = '學習就是讓損失變小。模型先猜，再看錯多少，再往錯得少的方向走一步。走很多步之後，模型就學會了。學得好不好，要看沒看過的資料。看沒看過的資料，才知道是不是真的學會。';
+
+defineLessons({
+  '7-1': {
+    goals: [
+      '建立 tensor、看它的形狀',
+      '用 requires_grad 與 backward() 算出梯度',
+      '把 3-4 的手寫自動微分對應到 PyTorch',
+    ],
+    analogy: {
+      text: ['3-4 你自己做了一個能算梯度的計算機（Value）。[[PyTorch]] 是工廠量產版：一次處理整個[[tensor]]（很多數字），可以放到 GPU 上算，還附帶各種現成的層與優化器。', '用法幾乎一樣：建立要算梯度的 tensor（[[requires_grad]]＝True）、照常寫計算、呼叫 .backward()，梯度就出現在 .grad 裡。'],
+      limit: ['Value 一次一個數字，PyTorch 一次一整個 tensor，所以形狀很重要：大多數錯誤都是形狀對不上（2-1）。'],
+    },
+    model: {
+      svg: `<svg viewBox="0 0 560 220" role="img" aria-label="tensor 的維度：純量 0 維、向量 1 維、矩陣 2 維、一批序列的向量是 3 維，形狀寫成批次、長度、向量維度">
+        ${[['純量', '()', 30, 1, 1], ['向量', '(4,)', 140, 4, 1], ['矩陣', '(3, 4)', 270, 4, 3], ['3 維', '(B, T, C)', 420, 4, 3]].map(([t, s, x, w, h], i) => `${[...Array(i === 3 ? 3 : 1).keys()].map((k) => [...Array(h).keys()].map((r) => [...Array(w).keys()].map((c) => `<rect x="${x + c * 22 + k * 10}" y="${70 + r * 22 - k * 10}" width="20" height="20" style="fill:var(--m${i + 1})" class="stroke-ink" stroke-width="1.5"/>`).join('')).join('')).join('')}<text x="${x + 40}" y="176" text-anchor="middle" font-size="14" font-weight="900">${t}</text><text x="${x + 40}" y="200" text-anchor="middle" font-size="13" class="mono">${s}</text>`).join('')}
+      </svg>`,
+      caption: '語言模型最常見的形狀：(批次 B, 序列長度 T, 向量維度 C)。',
+    },
+    define: [
+      { term: 'tensor', en: 'tensor', def: '多維陣列。', example: 'torch.zeros(2, 3)。' },
+      { term: 'requires_grad', en: 'requires_grad', def: '要不要記錄計算圖、算梯度。', example: '參數預設 True。' },
+      { term: '.backward()', en: 'backward', def: '從純量損失做反向傳播。', example: 'loss.backward()。' },
+    ],
+    examples: {
+      blocks: [
+        { type: 'svg', svg: `<svg viewBox="0 0 560 180" role="img" aria-label="PyTorch 的工作流程：建立 tensor，搬到 GPU，計算，backward 算梯度，讀 grad">
+  ${['建立 tensor', '.to(device)', '計算', '.backward()', '讀 .grad'].map((t, i) => `<rect x="${10 + i * 110}" y="50" width="100" height="60" style="fill:var(--m${i})" class="stroke-ink" stroke-width="3"/><text x="${60 + i * 110}" y="85" text-anchor="middle" font-size="13" font-weight="900" class="on-color">${t}</text>`).join('')}
+  <text x="280" y="150" text-anchor="middle" font-size="14">和 3-4 的 Value 一樣，只是一次處理整個 tensor</text>
+</svg>`, caption: '模型和資料都要在同一個裝置上。' },
+        { type: 'code', lang: 'python', title: 'tensor 與自動微分（需要自己的 Python 環境，示意）', code: 'import torch\n\nx = torch.tensor([[1.0, 2.0], [3.0, 4.0]])   # 形狀 (2, 2)\nprint(x.shape, x.dtype)                      # torch.Size([2, 2]) torch.float32\n\nw = torch.tensor([0.5, -1.0], requires_grad=True)\nb = torch.tensor(0.1, requires_grad=True)\ny = x @ w + b                                # (2,)：每一列和 w 做點積\nloss = (y ** 2).mean()\nloss.backward()                              # 反向傳播\nprint(w.grad, b.grad)                        # 每個參數的梯度\n\ndevice = "cuda" if torch.cuda.is_available() else "cpu"\nx = x.to(device)                             # 有 GPU 就搬過去' },
+        { type: 'widget', name: 'knobs', props: { title: '一批資料的 tensor 有多大（float32 每個數 4 位元組，實際計算）', sliders: [
+          { id: 'B', label: '批次 B', min: 1, max: 128, step: 1, value: 32 },
+          { id: 'T', label: '序列長度 T', min: 16, max: 2048, step: 16, value: 256 },
+          { id: 'C', label: '向量維度 C', min: 64, max: 4096, step: 64, value: 384 },
+        ], compute: (v) => {
+          const n = v.B * v.T * v.C;
+          const mb = (n * 4) / 1e6;
+          return { rows: [
+            { label: `(${v.B}, ${v.T}, ${v.C}) 的數字個數`, value: n.toLocaleString('en-US'), ratio: Math.min(1, n / 2e8) },
+            { label: '記憶體（MB）', value: mb.toFixed(1), ratio: Math.min(1, mb / 800) },
+          ], note: '這只是一層的一個中間值。訓練時每一層的中間值都要留著給反向傳播（2-2），所以 B 和 T 一大，GPU 記憶體很快就不夠（第五部 2、3）。' };
+        } } },
+        { type: 'table', head: ['3-4 的 Value', 'PyTorch'], rows: [
+          ['Value(2.0)', 'torch.tensor(2.0, requires_grad=True)'],
+          ['a * b ＋ c', 'a * b ＋ c（整個 tensor 一起算）'],
+          ['L.backward()', 'loss.backward()'],
+          ['a.grad', 'a.grad'],
+        ] },
+        { type: 'heading', id: 'tensor-traps', text: '深入：dtype、廣播、原地修改' },
+        { type: 'table', head: ['陷阱', '發生什麼', '怎麼避免'], rows: [
+          ['dtype', '預設 float32；大模型訓練常用 bfloat16 省一半記憶體', '混合精度用 torch.autocast，不要手動把所有東西轉成 16 位元'],
+          ['廣播（broadcasting）', '形狀 (3,) 和 (3, 1) 相加會變成 (3, 3)，不會報錯', '運算前印出 .shape，或用 assert 檢查'],
+          ['原地修改', 'x.add_(1) 這種帶底線的函式直接改 x；改到反向需要的值會報錯', '訓練程式裡少用原地修改'],
+          ['.grad 只在葉節點', '中間值的 .grad 是 None', '需要時對中間值呼叫 .retain_grad()'],
+        ] },
+        'bfloat16 和 float16 都是 16 位元。bfloat16 的指數位和 float32 一樣是 8 位，範圍夠大、不容易溢位，但精度較低；float16 精度高一點但範圍小，常要搭配損失縮放（loss scaling）。所以在支援的 GPU 上訓練多用 bfloat16（第五部）。',
+        '版本現況：PyTorch 2.15 在 2026-10-28 釋出，從這一版起需要 Python 3.11 以上（查證於 2026-10-30）。這一卷用到的 tensor、autograd、nn、optim 在 2.x 之間都很穩定，新版主要改進編譯器與硬體支援。',
+      ],
+    },
+    mistakes: [
+      { wrong: '對不是純量的 tensor 直接呼叫 backward()。', why: 'backward() 預設要從一個數字（損失）出發。', right: '先把損失變成純量（例如 .mean()）。' },
+      { wrong: '模型在 GPU、資料在 CPU。', why: '不同裝置的 tensor 不能一起算。', right: '模型與資料都 .to(device)。' },
+      { wrong: '推論時也記錄計算圖。', why: '浪費記憶體與時間。', right: '推論包在 torch.no_grad() 裡。' },
+    ],
+    keypoints: [
+      'tensor：多維陣列，可以放 GPU、可以算梯度。',
+      'requires_grad＝True → 計算 → loss.backward() → .grad。',
+      '推論包在 torch.no_grad() 裡。',
+    ],
+    sources: ['pytorch-autograd', 'pytorch-quickstart', 'pytorch-release', 'pytorch-amp'],
+  },
+
+  '7-2': {
+    goals: [
+      '用 nn.Module 定義一個網路',
+      '寫出標準的五行訓練迴圈',
+      '說出每一行對應這一卷的哪個模組',
+    ],
+    analogy: {
+      text: ['做菜：先寫好食譜（[[nn.Module]]：有哪些材料、怎麼處理），然後每天照同樣的流程煮一次、試吃、調整（[[訓練迴圈]]）。', '整個深度學習的訓練，最後就濃縮成五行：拿一批、前向算損失、清梯度、反向傳播、更新。這一卷的每個模組，都對應其中一行。'],
+      limit: ['做菜每天調整的是你的手藝，訓練迴圈調整的是幾百萬個參數；而且「試吃」要用沒看過的資料（驗證集），不然會過擬合（第三部 5）。'],
+    },
+    model: {
+      svg: `<svg viewBox="0 0 560 240" role="img" aria-label="五行訓練迴圈對應本卷的模組：拿一批對應 4-1，前向與損失對應模組 1 2，清梯度，反向傳播對應模組 3，更新對應模組 4">
+        ${[['x, y = 下一批', '4-1 小批次', 'm0'], ['loss = loss_fn(model(x), y)', '模組 1、2', 'm1'], ['opt.zero_grad()', '3-3 清掉舊梯度', 'm5'], ['loss.backward()', '模組 3', 'm3'], ['opt.step()', '模組 4', 'm4']].map(([a, b, c], i) => `<rect x="20" y="${18 + i * 42}" width="330" height="36" style="fill:var(--${c})" class="stroke-ink" stroke-width="2"/><text x="32" y="${42 + i * 42}" font-size="14" font-weight="900" class="mono on-color">${a}</text><text x="370" y="${42 + i * 42}" font-size="14" font-weight="900">← ${b}</text>`).join('')}
+        <text x="280" y="234" text-anchor="middle" font-size="13">重複幾千到幾百萬次，就是「訓練」</text>
+      </svg>`,
+      caption: 'zero_grad 和 backward 的順序可以互換位置，只要在 backward 之前清掉上一步的梯度。',
+    },
+    define: [
+      { term: 'nn.Module', en: 'nn.Module', def: '__init__ 宣告層、forward 寫計算。', example: 'class Net(nn.Module)。' },
+      { term: 'model.train() / model.eval()', en: 'train / eval mode', def: '切換訓練與評估模式（影響 dropout 等）。', example: '驗證前呼叫 eval()。' },
+      { term: '訓練迴圈', en: 'training loop', def: '五行重複執行。', example: '下面的程式。' },
+    ],
+    examples: {
+      blocks: [
+        { type: 'code', lang: 'python', title: '一個兩層網路與完整訓練迴圈（需要自己的環境，示意）', code: 'import torch\nimport torch.nn as nn\n\nclass Net(nn.Module):\n    def __init__(self):\n        super().__init__()\n        self.layers = nn.Sequential(\n            nn.Linear(2, 16), nn.ReLU(),     # 模組 1、2\n            nn.Linear(16, 1),\n        )\n    def forward(self, x):\n        return self.layers(x)\n\n# XOR（1-3）：一個神經元做不到，加一層隱藏層就可以\nX = torch.tensor([[0., 0.], [0., 1.], [1., 0.], [1., 1.]])\nY = torch.tensor([[0.], [1.], [1.], [0.]])\n\nmodel = Net()\nopt = torch.optim.Adam(model.parameters(), lr=0.01)\nloss_fn = nn.BCEWithLogitsLoss()          # sigmoid＋log loss 合在一起\n\nfor step in range(2000):\n    loss = loss_fn(model(X), Y)\n    opt.zero_grad()\n    loss.backward()\n    opt.step()\n\nprint(torch.sigmoid(model(X)).round())   # 預期接近 [[0], [1], [1], [0]]' },
+        { type: 'widget', name: 'ragtrace', props: { chip: '逐行追蹤', title: '訓練迴圈的一步裡，發生了什麼', scenarios: [{ label: '一步', stages: [
+          { title: 'loss = loss_fn(model(X), Y)', body: ['前向傳播：X 經過 Linear → ReLU → Linear 得到 logits，損失函數算出一個數字。同時 PyTorch 記下計算圖（3-1）。'] },
+          { title: 'opt.zero_grad()', body: ['把每個參數的 .grad 清成 0。不清的話，這一步的梯度會疊在上一步上（3-4 的 ＋＝）。'] },
+          { title: 'loss.backward()', body: ['沿著計算圖反向傳播，算出每個參數的梯度，存在 .grad（模組 3）。'] },
+          { title: 'opt.step()', body: ['Adam 讀每個參數的 .grad，更新參數本身（4-3）。這一步之後，模型稍微變好了一點。'] },
+        ] }] } },
+        { type: 'svg', svg: `<svg viewBox="0 0 560 170" role="img" aria-label="訓練與驗證交錯：每個 epoch 訓練完，切到評估模式在驗證集上算損失，記錄兩條曲線">
+          <rect x="20" y="40" width="240" height="70" style="fill:var(--m4)" class="stroke-ink" stroke-width="3"/><text x="140" y="72" text-anchor="middle" font-size="15" font-weight="900" class="on-color">model.train()</text><text x="140" y="96" text-anchor="middle" font-size="13" class="on-color">跑訓練集、更新參數</text>
+          <rect x="300" y="40" width="240" height="70" style="fill:var(--m2)" class="stroke-ink" stroke-width="3"/><text x="420" y="72" text-anchor="middle" font-size="15" font-weight="900" class="on-color">model.eval()＋no_grad</text><text x="420" y="96" text-anchor="middle" font-size="13" class="on-color">跑驗證集、只算損失</text>
+          <line x1="260" y1="75" x2="300" y2="75" class="stroke-ink" stroke-width="3"/>
+          <text x="280" y="148" text-anchor="middle" font-size="14">兩條損失曲線一起看，才知道有沒有過擬合（第三部 5-1）</text>
+        </svg>`, caption: '只看訓練損失會被過擬合騙。' },
+        { type: 'heading', id: 'debug-loop', text: '深入：訓練跑不起來時，先做這三件事' },
+        { type: 'list', ordered: true, items: [
+          '先讓模型背下一小批：只拿 4～8 筆資料重複訓練，損失應該能降到接近 0。降不下來代表程式有錯（形狀、損失、標籤），不是模型不夠大（Karpathy 2019）。',
+          '檢查初始損失：分類問題應該接近 ln(類別數)（2-3）。差很多代表初始化或最後一層有問題。',
+          '固定亂數種子（torch.manual_seed）再比較改動，不然兩次結果的差異可能只是運氣。',
+        ] },
+        'model.eval() 和 torch.no_grad() 做的是不同的事：eval() 只改變 dropout、batch norm 的行為，不會停止記錄計算圖；no_grad() 才是不記錄。驗證時兩個都要；純推論還可以用 torch.inference_mode()，比 no_grad 再省一點。',
+      ],
+    },
+    mistakes: [
+      { wrong: '忘了 zero_grad()。', why: '梯度會累加。', right: '每步（或每次累積完）清一次。' },
+      { wrong: '用 BCEWithLogitsLoss 之前自己先做 sigmoid。', why: '它內部已經做了。', right: '直接給 logits（和 2-3 同樣的道理）。' },
+      { wrong: '驗證時沒切 eval() 和 no_grad()。', why: 'dropout 等行為不對，還浪費記憶體。', right: '驗證前 model.eval()，用 torch.no_grad()。' },
+    ],
+    practice: [
+      { level: '深入思考', type: 'reveal', q: ['把上面的程式從 XOR 改成第三部的房價回歸（一個輸入、一個輸出），要改哪幾個地方？'], answer: [
+        '一、第一層改成 nn.Linear(1, 16)，資料換成房價。二、損失換成 nn.MSELoss()（回歸，2-3）。',
+        '三、最後輸出不要 sigmoid、不要 round。迴圈本身五行完全不用改：這就是深度學習框架的威力。',
+      ] },
+    ],
+    keypoints: [
+      'nn.Module：__init__ 宣告層，forward 寫計算。',
+      '訓練迴圈：前向算損失 → zero_grad → backward → step。',
+      '驗證時用 eval() 與 no_grad()，兩條損失曲線一起看。',
+    ],
+    sources: ['pytorch-quickstart', 'pytorch-adam', 'karpathy-recipe', 'pytorch-autograd-notes'],
+  },
+
+  '7-3': {
+    goals: [
+      '說出字元級語言模型的輸入與輸出',
+      '用「數次數」做一個 bigram 模型並產生文字',
+      '說明它和神經網路語言模型的差別',
+    ],
+    analogy: {
+      text: ['小朋友學說話的第一步，是記住「這個字後面常常接什麼」：「謝」後面接「謝」、「早」後面接「安」。', '[[bigram]] 模型就是這樣：數一數訓練文字裡，每個字元後面各接了什麼、幾次，換成機率，就能一個字一個字往下接。這是最簡單的[[字元級語言模型]]，也是迷你 GPT 的起點。'],
+      limit: ['小朋友很快就會看更長的上下文，bigram 永遠只看前一個字，所以接出來的句子局部通順、整體不知所云。神經網路（7-4）讓模型看更長的上下文。'],
+    },
+    model: {
+      svg: `<svg viewBox="0 0 560 220" role="img" aria-label="bigram 計數表：每一列是前一個字，每一欄是下一個字，格子裡是出現次數；把一列除以總和就得到下一個字的機率">
+        <text x="20" y="28" font-size="15" font-weight="900">計數表（示意）：前一個字 → 下一個字</text>
+        ${[['', '習', '型', '損', '看'], ['學', '3', '0', '0', '0'], ['模', '0', '4', '0', '0'], ['看', '0', '0', '0', '0'], ['的', '0', '0', '1', '0']].map((row, r) => row.map((c, k) => `<rect x="${40 + k * 80}" y="${40 + r * 32}" width="78" height="30" ${r === 0 || k === 0 ? 'style="fill:var(--m1)"' : c !== '0' ? 'style="fill:var(--m3)"' : 'class="fill-surface"'} class="stroke-ink" stroke-width="2"/><text x="${79 + k * 80}" y="${61 + r * 32}" text-anchor="middle" font-size="14"${r === 0 || k === 0 || c !== '0' ? ' font-weight="900" class="on-color"' : ''}>${c}</text>`).join('')).join('')}
+        <text x="280" y="214" text-anchor="middle" font-size="13">「訓練」＝數次數；「預測」＝看那一列的比例</text>
+      </svg>`,
+      caption: '下面的互動用一段 81 字的短文實際數出這張表。',
+    },
+    define: [
+      { term: '字元級語言模型', en: 'char-level LM', def: '每個字元一個 token。', example: '詞彙表很小。' },
+      { term: 'bigram', en: 'bigram', def: '只看前一個 token。', example: '數次數就能做。' },
+      { term: 'block size', en: 'context length', def: '模型一次能看的 token 數。', example: 'bigram 是 1。' },
+    ],
+    examples: {
+      blocks: [
+        { type: 'widget', name: 'charlm', props: { title: '用一段短文「訓練」bigram：輸入一個字看它後面接什麼，再產生文字', corpus: CORPUS, start: '學' } },
+        { type: 'code', lang: 'python', title: '同樣的 bigram，用 PyTorch 的方式寫（需要自己的環境，示意）', code: 'import torch\nimport torch.nn as nn\nimport torch.nn.functional as F\n\ntext = open("input.txt", encoding="utf-8").read()\nchars = sorted(set(text)); V = len(chars)\nstoi = {c: i for i, c in enumerate(chars)}\ndata = torch.tensor([stoi[c] for c in text])\n\n# 神經網路版的 bigram：一張 V×V 的表，用梯度下降學，而不是用數的\ntable = nn.Embedding(V, V)\nopt = torch.optim.AdamW(table.parameters(), lr=1e-2)\nfor step in range(2000):\n    ix = torch.randint(len(data) - 1, (256,))\n    logits = table(data[ix])                  # (256, V)\n    loss = F.cross_entropy(logits, data[ix + 1])\n    opt.zero_grad(); loss.backward(); opt.step()\nprint(loss.item())   # 會接近「數次數」版的損失' },
+        { type: 'svg', svg: `<svg viewBox="0 0 560 180" role="img" aria-label="從 bigram 到 GPT：bigram 只看前 1 個字；GPT 用 attention 看前面 block size 個字">
+          <rect x="20" y="40" width="240" height="90" class="fill-surface stroke-ink" stroke-width="3"/>
+          <text x="140" y="72" text-anchor="middle" font-size="15" font-weight="900">bigram</text>
+          <text x="140" y="100" text-anchor="middle" font-size="14">只看前 1 個字</text>
+          <text x="140" y="122" text-anchor="middle" font-size="13">一張 V×V 的表</text>
+          <rect x="300" y="40" width="240" height="90" style="fill:var(--m3)" class="stroke-ink" stroke-width="3"/>
+          <text x="420" y="72" text-anchor="middle" font-size="15" font-weight="900" class="on-color">迷你 GPT（7-4）</text>
+          <text x="420" y="100" text-anchor="middle" font-size="14" class="on-color">看前面 block size 個字</text>
+          <text x="420" y="122" text-anchor="middle" font-size="13" class="on-color">Transformer block × N</text>
+          <text x="280" y="164" text-anchor="middle" font-size="13">輸入、輸出、損失、訓練迴圈都一樣；只有中間的模型變了</text>
+        </svg>`, caption: '這就是第二部 0-1 那六站的最小實作。' },
+        { type: 'heading', id: 'lm-eval', text: '深入：沒看過的組合、困惑度、驗證文字' },
+        '只用數次數時，訓練文字沒出現過的接法機率是 0。驗證文字一出現這種接法，cross-entropy 就是 −log(0)，等於無限大。常見補救是平滑（smoothing）：每一格先加 1 再算比例，讓沒看過的接法也有很小的機率。',
+        '語言模型常報[[困惑度]]＝e 的（平均 cross-entropy）次方，可以讀成「模型每一步平均在幾個字之間猶豫」。損失 1.4697 對應困惑度約 4.35；完全亂猜 65 種字元時，困惑度就是 65。',
+        '評估一定要用模型沒看過的驗證文字。bigram 的訓練損失看起來不錯，常常只是記住了訓練文字的接法；nanoGPT 報告的 1.4697 也是驗證損失，不是訓練損失。',
+      ],
+    },
+    mistakes: [
+      { wrong: '以為 bigram 什麼都學不到。', why: '它學到了局部的接續規律，是很好的基準線。', right: '先做 bigram，再比較神經網路有沒有贏它。' },
+      { wrong: '訓練文字太短卻期待生成很多樣。', why: '只能學到看過的接法。', right: '資料量決定模型能學到什麼（第二部 5-2）。' },
+      { wrong: '以為字元級和 BPE 一樣。', why: '字元級的詞彙表小、序列長；BPE 相反（第二部 1-3）。', right: '練習用字元級，實際 LLM 用子詞。' },
+    ],
+    practice: [
+      { level: '深入思考', type: 'reveal', q: ['為什麼「數次數」和「用梯度下降學一張表」最後得到差不多的結果？'], answer: [
+        '兩者都在找「讓訓練文字的 cross-entropy 最小」的機率表。對 bigram 這種簡單模型，數次數再正規化剛好就是最佳解。',
+        '神經網路的好處是可以擴充：把那張表換成 Transformer，訓練方式完全不用改。',
+      ] },
+    ],
+    keypoints: [
+      '字元級語言模型：每個字元一個 token，預測下一個字元。',
+      'bigram 只看前一個字，可以用數次數得到。',
+      '換成 Transformer，就是迷你 GPT；訓練流程不變。',
+    ],
+    sources: ['nanogpt'],
+  },
+});
+</script>
+
+<script>
+
+
+defineLessons({
+  '7-4': {
+    goals: [
+      '讀懂一個約 60 行的迷你 GPT',
+      '把每一段程式對應到第二部與這一卷的概念',
+      '用一頁地圖看懂整卷的架構與會過時的地方',
+    ],
+    analogy: {
+      text: ['組裝一台電腦：你已經認識每個零件（CPU、記憶體、主機板），組裝只是照順序接起來。', '迷你 GPT 也是：token 向量表與位置向量（第二部模組 2）、Transformer block（attention＋前饋網路＋殘差＋layer norm，第二部模組 3、4）、輸出層與 cross-entropy（2-3）、AdamW（4-3）、訓練迴圈（7-2）。每個零件你都看過了。'],
+      limit: ['組電腦接上就能開機，訓練 GPT 還要調學習率、批次、模型大小；這裡的設定只求能在一般電腦上跑出「像樣的字」，離實用的 LLM 差好幾個數量級（第二部 5-3）。'],
+    },
+    model: {
+      svg: `<svg viewBox="0 0 560 250" role="img" aria-label="迷你 GPT 的結構：字元編號查 token 向量加上位置向量，經過 N 個 Transformer block，再經過 layer norm 與輸出層，得到每個字元的 logits">
+        ${[['字元編號 (B, T)', 'm0'], ['token 向量＋位置向量', 'm1'], ['Transformer block × N', 'm3'], ['LayerNorm＋輸出層', 'm4'], ['logits (B, T, V)', 'm2']].map(([t, c], i) => `<rect x="140" y="${10 + i * 46}" width="280" height="38" style="fill:var(--${c})" class="stroke-ink" stroke-width="3"/><text x="280" y="${35 + i * 46}" text-anchor="middle" font-size="14" font-weight="900" class="on-color">${t}</text>${i < 4 ? `<line x1="280" y1="${48 + i * 46}" x2="280" y2="${56 + i * 46}" class="stroke-ink" stroke-width="3"/>` : ''}`).join('')}
+        <text x="440" y="122" font-size="13">第二部 3、4</text>
+        <text x="440" y="76" font-size="13">第二部 2</text>
+        <text x="440" y="214" font-size="13">2-3、5-1</text>
+        <text x="280" y="244" text-anchor="middle" font-size="13">和第二部 0-1 的六站一模一樣</text>
+      </svg>`,
+      caption: '每個 block 內部：LayerNorm → 有因果遮罩的 attention → 殘差 → LayerNorm → 前饋網路 → 殘差。',
+    },
+    define: [
+      { term: '迷你 GPT', en: 'mini GPT', def: '只有解碼器、因果遮罩的小型 Transformer 語言模型。', example: '幾層、幾百萬參數。' },
+      { term: 'block size', en: 'context length', def: '一次最多看幾個 token。', example: '下面的程式是 64。' },
+      { term: 'nanoGPT', en: 'nanoGPT', def: 'Karpathy 的教學用 GPT 實作；2025-11 起作者標為舊專案，建議看 nanochat。', example: 'shakespeare_char 範例。' },
+    ],
+    examples: {
+      blocks: [
+        { type: 'svg', svg: `<svg viewBox="0 0 560 180" role="img" aria-label="規模對照：這一課的迷你 GPT 約 80 萬參數，nanoGPT shakespeare_char 範例約一千萬等級，GPT-3 是 1750 億">
+  <text x="20" y="30" font-size="15" font-weight="900">參數量（對數感受）</text>
+  ${[['這一課的迷你 GPT', '≈ 0.8M', 60], ['nanoGPT 莎士比亞範例', '約千萬級', 160], ['GPT-3', '175B', 430]].map(([t, v, w], i) => `<text x="20" y="${70 + i * 36}" font-size="13">${t}</text><rect x="190" y="${54 + i * 36}" width="${w * 0.7}" height="24" style="fill:var(--m${i + 2})" class="stroke-ink" stroke-width="2"/><text x="${200 + w * 0.7}" y="${71 + i * 36}" font-size="13" font-weight="900">${v}</text>`).join('')}
+  <text x="280" y="170" text-anchor="middle" font-size="13">長條是對數感受的示意，不是等比例</text>
+</svg>`, caption: '同樣的程式結構，差別在層數、維度與資料量（第二部 5-3）。' },
+        { type: 'code', lang: 'python', title: 'mini_gpt.py：約 60 行（需要 PyTorch 環境；本頁沒有執行，示意）', code: 'import torch\nimport torch.nn as nn\nimport torch.nn.functional as F\n\ntext = open("input.txt", encoding="utf-8").read()\nchars = sorted(set(text)); vocab = len(chars)\nstoi = {c: i for i, c in enumerate(chars)}\ndata = torch.tensor([stoi[c] for c in text])\nblock, batch, d, n_head, n_layer = 64, 32, 128, 4, 4\n\ndef get_batch():\n    ix = torch.randint(len(data) - block - 1, (batch,))\n    x = torch.stack([data[i:i + block] for i in ix])\n    y = torch.stack([data[i + 1:i + block + 1] for i in ix])   # 往後錯一格：每個位置都預測下一個字\n    return x, y\n\nclass Block(nn.Module):\n    def __init__(self):\n        super().__init__()\n        self.ln1, self.ln2 = nn.LayerNorm(d), nn.LayerNorm(d)\n        self.attn = nn.MultiheadAttention(d, n_head, batch_first=True)\n        self.ffn = nn.Sequential(nn.Linear(d, 4 * d), nn.GELU(), nn.Linear(4 * d, d))\n    def forward(self, x):\n        T = x.size(1)\n        mask = torch.triu(torch.ones(T, T, dtype=torch.bool, device=x.device), diagonal=1)  # True＝不能看（因果遮罩）\n        h = self.ln1(x)\n        x = x + self.attn(h, h, h, attn_mask=mask, need_weights=False)[0]   # pre-LN＋殘差\n        return x + self.ffn(self.ln2(x))\n\nclass MiniGPT(nn.Module):\n    def __init__(self):\n        super().__init__()\n        self.tok = nn.Embedding(vocab, d)\n        self.pos = nn.Embedding(block, d)       # 學出來的位置向量\n        self.blocks = nn.Sequential(*[Block() for _ in range(n_layer)])\n        self.ln = nn.LayerNorm(d)\n        self.head = nn.Linear(d, vocab)\n    def forward(self, idx, targets=None):\n        T = idx.size(1)\n        x = self.tok(idx) + self.pos(torch.arange(T, device=idx.device))\n        logits = self.head(self.ln(self.blocks(x)))\n        loss = None if targets is None else F.cross_entropy(logits.view(-1, vocab), targets.view(-1))\n        return logits, loss\n\nmodel = MiniGPT()\nopt = torch.optim.AdamW(model.parameters(), lr=3e-4)\nfor step in range(3000):\n    x, y = get_batch()\n    _, loss = model(x, y)\n    opt.zero_grad(); loss.backward(); opt.step()\n    if step % 500 == 0:\n        print(step, round(loss.item(), 3))      # 第 0 步應接近 ln(vocab)\n\n@torch.no_grad()\ndef generate(idx, n):\n    for _ in range(n):\n        logits, _ = model(idx[:, -block:])\n        probs = F.softmax(logits[:, -1], dim=-1)\n        idx = torch.cat([idx, torch.multinomial(probs, 1)], dim=1)   # 取樣（第二部 7-1）\n    return idx\n\nout = generate(torch.zeros((1, 1), dtype=torch.long), 200)\nprint("".join(chars[i] for i in out[0].tolist()))' },
+        { type: 'widget', name: 'knobs', props: { title: '迷你 GPT 的參數量（估算：12·L·d² ＋ V·d ＋ T·d）', sliders: [
+          { id: 'L', label: '層數', min: 1, max: 12, step: 1, value: 4 },
+          { id: 'd', label: '向量維度 d', min: 64, max: 768, step: 64, value: 128 },
+          { id: 'V', label: '詞彙表（字元數）', min: 30, max: 200, step: 5, value: 65 },
+          { id: 'T', label: 'block size', min: 32, max: 1024, step: 32, value: 64 },
+        ], compute: (v) => {
+          const blocks = 12 * v.L * v.d * v.d; const emb = v.V * v.d * 2 + v.T * v.d;
+          const total = blocks + emb;
+          return { rows: [
+            { label: 'Transformer block', value: blocks.toLocaleString('en-US'), ratio: blocks / total },
+            { label: '向量表、位置、輸出層', value: emb.toLocaleString('en-US'), ratio: emb / total },
+            { label: '合計（估算）', value: total.toLocaleString('en-US'), ratio: 1 },
+          ], note: '預設是上面程式的設定：約 80 萬參數，筆電 CPU 也跑得動（會慢）。nanoGPT 的 shakespeare_char 範例用 6 層、384 維、block 256，作者報告一張 A100 約 3 分鐘、最佳驗證損失 1.4697。' };
+        } } },
+        { type: 'table', head: ['程式片段', '對應的概念'], rows: [
+          ['y 往後錯一格', '每個位置都預測下一個字（第二部 5-1）'],
+          ['nn.Embedding(vocab, d)＋位置', 'token 向量＋位置資訊（第二部 2-1、2-3）'],
+          ['triu 遮罩', '因果遮罩（第二部 3-4）'],
+          ['x ＋ attn(ln1(x))、x ＋ ffn(ln2(x))', 'pre-LN＋殘差（第二部 4-2、4-3）'],
+          ['nn.GELU()', '前饋網路的激活（1-2）'],
+          ['F.cross_entropy', '多類別損失（2-3）'],
+          ['AdamW', '優化器（4-3）'],
+          ['torch.multinomial', '依機率取樣（第二部 7-1）'],
+        ] },
+        { type: 'heading', id: 'map', text: '一頁地圖：整卷架構' },
+        { type: 'table', head: ['模組', '在訓練一輪的哪一步', '最重要的一個觀念或行動'], rows: [
+          ['0 從一條線到網路', '全部', '神經元＝邏輯回歸的推廣；隱藏層自己學特徵'],
+          ['1 神經元與激活', '前向', '層與層之間一定要有非線性，否則疊再多層也等於一層'],
+          ['2 前向傳播', '前向、損失', '每一層先寫下形狀；分類直接把 logits 交給 cross-entropy'],
+          ['3 反向傳播', '反向', '局部梯度 × 上游梯度，串連相乘、分岔相加；一次反向得到全部梯度'],
+          ['4 優化器', '更新', '從 AdamW＋暖身＋cosine 起步，看損失曲線調學習率'],
+          ['5 CNN', '模型架構', '圖片用卷積：權重共享、保留空間結構；做深靠殘差'],
+          ['6 RNN 到 Transformer', '模型架構', 'attention 用 n² 的計算換來一步的距離與平行化'],
+          ['7 PyTorch 與迷你 GPT', '全部', '先讓模型背下一小批，再放大；五行訓練迴圈不變'],
+        ] },
+        { type: 'heading', id: 'stale', text: '會過時的內容與更新方式' },
+        { type: 'table', head: ['內容', '這一卷寫的（2026-10）', '怎麼更新'], rows: [
+          ['PyTorch 版本與預設值', '2.15；Adam 預設 lr 0.001、betas (0.9, 0.999)', '看 PyTorch 官方 release 公告與 torch.optim 文件'],
+          ['nanoGPT／nanochat', 'nanoGPT 2025-11 起作者標為舊專案，建議看 nanochat', '看兩個 GitHub README 開頭'],
+          ['優化器', 'AdamW 是預設，Muon 等新優化器在競爭', '看大型模型的技術報告寫用了什麼'],
+          ['架構細節', 'RoPE、RMSNorm、SwiGLU 是常見的現代零件', '看新開源模型的設定檔（config）'],
+          ['不會過時的', '反向傳播、鏈鎖律、形狀、損失與優化器的原理', '不用更新'],
+        ] },
+        { type: 'heading', id: 'modern-gpt', text: '深入：這個迷你 GPT 和現在的模型差在哪' },
+        { type: 'table', head: ['零件', '這一課的程式', '現在常見的做法'], rows: [
+          ['位置資訊', '學出來的位置向量', 'RoPE 旋轉位置編碼（Llama 系列）'],
+          ['正規化', 'LayerNorm', 'RMSNorm：只除以均方根，不減平均，比較便宜'],
+          ['前饋網路', 'GELU', 'SwiGLU（1-2 的深入段落）'],
+          ['attention 實作', 'nn.MultiheadAttention', 'F.scaled_dot_product_attention，可以自動用 FlashAttention 類的核心（6-3）'],
+          ['token', '字元', 'BPE 子詞（第二部 1-3）'],
+        ] },
+        '這些都是換更好的零件，不是換骨架：向量表、Transformer block、輸出層、cross-entropy、AdamW、訓練迴圈的結構完全一樣。Karpathy 的 nanochat 用一份精簡程式示範從 tokenizer、預訓練到聊天介面的整條流程，是讀完這一卷之後的下一步。',
+              ],
+    },
+    mistakes: [
+      { wrong: '忘了因果遮罩。', why: '訓練時偷看下一個字，損失很低但生成很差（第二部 3-4）。', right: '每個 block 的 attention 都加遮罩。' },
+      { wrong: 'y 沒有往後錯一格。', why: '模型學的是「複製自己」，不是預測下一個。', right: 'y ＝ x 往後移一格。' },
+      { wrong: '生成時把超過 block size 的序列整個丟進去。', why: '位置向量只有 block 個。', right: 'idx[:, -block:] 只取最後 block 個。' },
+    ],
+    practice: [
+      { level: '深入思考', type: 'reveal', q: ['你的迷你 GPT 生成的文字已經像樣，但常常前後不連貫。依這一卷與第二部，列出兩個可以改進的方向與代價。'], answer: [
+        '一、加大 block size：能看更長的上下文；代價是 attention 計算隨長度平方成長、記憶體變大（第二部 7-2）。',
+        '二、加大模型（層數、d）並給更多資料：代價是訓練時間與算力（第二部 5-3）；資料不夠時反而會過擬合（第三部 5）。',
+      ] },
+    ],
+    keypoints: [
+      '迷你 GPT＝向量表＋位置＋N 個 block（因果 attention、前饋、殘差、layer norm）＋輸出層。',
+      '訓練迴圈和 7-2 完全一樣；初始損失約 ln(詞彙表)。',
+      '這一卷的每個零件都在這 60 行裡。',
+    ],
+    sources: ['nanogpt', 'nanochat', 'transformer', 'llama', 'pytorch-sdpa', 'pytorch-release'],
+  },
+});
+</script>

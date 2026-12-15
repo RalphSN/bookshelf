@@ -1,0 +1,413 @@
+<script>
+/* ==========================================================================
+   模組 8：非同步程式
+   ========================================================================== */
+defineTerms({
+  'Task': { en: 'Task / Task<T>', def: '代表「一件進行中的工作」的物件：將來會完成，並可能帶回結果（Task<T>）。', example: '`Task<string> t = http.GetStringAsync(url);`' },
+  'async': { en: 'async modifier', def: '標在方法上，表示方法裡可以用 await；編譯器會把它改寫成能暫停與繼續的狀態機。', example: '`async Task<int> LoadAsync()`' },
+  'await': { en: 'await operator', def: '「等這個 Task 完成再繼續」，等待期間把執行緒還回去做別的事，不會卡住。', example: '`var html = await http.GetStringAsync(url);`' },
+  'I/O 密集': { en: 'I/O-bound', def: '大部分時間在等外部回應（網路、磁碟、資料庫），CPU 閒著。async/await 最適合這類工作。', example: '呼叫 API、讀檔案。' },
+  'CPU 密集': { en: 'CPU-bound', def: '大部分時間在計算，例如影像處理、壓縮。要加速得把工作分給多個核心（Task.Run、Parallel）。', example: '計算 1 億個質數。' },
+  '同步阻塞': { en: 'blocking', def: '執行緒停在原地等待、什麼都不能做，例如 `.Result`、`.Wait()`、`Thread.Sleep`。', example: '`var s = task.Result;`' },
+  'Task.WhenAll': { en: 'Task.WhenAll', def: '同時等待多個 Task，全部完成才繼續；總時間約等於最慢的那一個。', example: '`await Task.WhenAll(t1, t2, t3);`' },
+  'Task.WhenAny': { en: 'Task.WhenAny', def: '等多個 Task 中「第一個」完成的。', example: '`var first = await Task.WhenAny(t1, t2);`' },
+  'CancellationToken': { en: 'CancellationToken', def: '傳給非同步方法的「取消信號」；呼叫端要求取消時，方法可以盡早停下並拋 OperationCanceledException。', example: '`await http.GetAsync(url, token);`' },
+  'CancellationTokenSource': { en: 'CancellationTokenSource', def: '產生 CancellationToken 並負責發出取消的物件；可以設定逾時自動取消。', example: '`using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(5));`' },
+  'IAsyncEnumerable': { en: 'IAsyncEnumerable<T>', def: '非同步版的 IEnumerable：每一筆資料都可能要等，用 await foreach 一筆一筆處理。', example: '`await foreach (var row in ReadRowsAsync()) { … }`' },
+  'yield return': { en: 'yield return', def: '在迭代器方法裡「交出一個元素就暫停」，下次要下一個時從這裡繼續。', example: '`yield return line;`' },
+});
+
+defineLessons({
+  '8-1': {
+    goals: [
+      '說出 async／await 解決什麼問題',
+      '寫一個 async 方法並 await 它',
+      '避開 .Result 與 async void 這兩個常見陷阱',
+    ],
+    analogy: {
+      text: ['同步像在早餐店櫃檯點完餐站著等，後面的人全部卡住。async／await 像拿號碼牌：點完餐（啟動 Task）先回座位滑手機（執行緒去做別的事），叫號時（Task 完成）再去拿，然後繼續吃（await 之後的程式）。'],
+      limit: ['你拿號碼牌時清楚知道自己在等；程式裡 await 之後的程式碼可能在另一個執行緒上繼續。而且號碼牌不會讓餐點做得比較快：async 不讓單一工作變快，是讓等待時資源不被佔住。'],
+    },
+    model: {
+      svg: `<svg viewBox="0 0 560 270" role="img" aria-label="同步與非同步對照：同步時執行緒在等網路回應期間被佔住，什麼都不能做；非同步時執行緒在 await 處被釋放去處理其他請求，回應回來後再繼續">
+        <text x="20" y="35" font-size="18" font-weight="900">同步</text>
+        <rect x="80" y="15" width="100" height="36" style="fill:var(--m1)" class="stroke-ink" stroke-width="3"/>
+        <text x="130" y="39" text-anchor="middle" font-size="14" class="on-color">送出請求</text>
+        <rect x="180" y="15" width="260" height="36" style="fill:var(--m5)" class="stroke-ink" stroke-width="3"/>
+        <text x="310" y="39" text-anchor="middle" font-size="14" font-weight="900" class="on-color">執行緒卡住等待</text>
+        <rect x="440" y="15" width="100" height="36" style="fill:var(--m1)" class="stroke-ink" stroke-width="3"/>
+        <text x="490" y="39" text-anchor="middle" font-size="14" class="on-color">處理結果</text>
+        <text x="20" y="135" font-size="18" font-weight="900">非同步</text>
+        <rect x="80" y="115" width="100" height="36" style="fill:var(--m1)" class="stroke-ink" stroke-width="3"/>
+        <text x="130" y="139" text-anchor="middle" font-size="14" class="on-color">送出請求</text>
+        <rect x="180" y="115" width="260" height="36" class="fill-surface stroke-ink" stroke-width="3" stroke-dasharray="6 5"/>
+        <text x="310" y="139" text-anchor="middle" font-size="14">await：執行緒先去忙別的</text>
+        <rect x="440" y="115" width="100" height="36" style="fill:var(--m1)" class="stroke-ink" stroke-width="3"/>
+        <text x="490" y="139" text-anchor="middle" font-size="14" class="on-color">處理結果</text>
+        <rect x="200" y="185" width="220" height="36" style="fill:var(--m4)" class="stroke-ink" stroke-width="3"/>
+        <text x="310" y="209" text-anchor="middle" font-size="14" font-weight="900" class="on-color">處理其他請求</text>
+        <path d="M310 151 V185" class="stroke-ink" stroke-width="3"/>
+        <text x="310" y="255" text-anchor="middle" font-size="15">等待時間一樣長，差別在等待時執行緒有沒有被佔住</text>
+      </svg>`,
+      caption: '伺服器同時處理上千個請求時，這個差別決定需要多少執行緒、能撐多少流量。',
+      blocks: [
+        '非同步方法回傳 [[Task]]（或 `Task<T>`），用 [[async]] 標記，裡面用 [[await]] 等待其他 Task。它最適合 [[I/O 密集]]的工作；[[CPU 密集]]的計算 async 幫不上忙。命名慣例：非同步方法以 Async 結尾。',
+        { type: 'code', lang: 'csharp', title: 'fetch.cs', code: 'using var http = new HttpClient();\nstring html = await FetchTitleAsync(http, "https://dot.net");\nConsole.WriteLine(html);\n\nasync Task<string> FetchTitleAsync(HttpClient client, string url)\n{\n    string page = await client.GetStringAsync(url);\n    int start = page.IndexOf("<title>") + 7;\n    int end = page.IndexOf("</title>");\n    return page[start..end];\n}' },
+      ],
+    },
+    define: [
+      { term: 'Task', en: 'Task<T>', def: '代表非同步操作；完成後可取得結果或例外。', example: '`Task<int> t = CountAsync();`' },
+      { term: 'await', en: 'await', def: '非阻塞地等待 Task 完成並取出結果；Task 失敗時把例外重新拋出。', example: '`int n = await CountAsync();`' },
+      { term: '同步阻塞', en: 'blocking on async', def: '用 `.Result` 或 `.Wait()` 硬等非同步工作；浪費執行緒，在某些環境（舊版 ASP.NET、UI）還會死結。', example: '`var s = GetAsync().Result;` ← 避免' },
+    ],
+    examples: {
+      compare: [{
+        title: '在方法裡取得網頁內容',
+        kind: '阻塞 vs 非同步',
+        code: true,
+        badLabel: '.Result 硬等',
+        goodLabel: 'async 一路到底',
+        bad: 'string GetPage(string url)\n{\n    return http.GetStringAsync(url){{1:.Result}};\n}',
+        good: '{{1:async Task<string>}} GetPageAsync(string url)\n{\n    return {{1:await}} http.GetStringAsync(url);\n}',
+        badResult: '執行緒卡住等網路；例外還會被包成 AggregateException。',
+        goodResult: '等待時執行緒被釋放；例外是原本的型別。',
+        why: ['async 會「往上傳染」：呼叫端也要改成 async，一路到最上層（Main、Controller）'],
+      }],
+      blocks: [
+        { type: 'widget', name: 'csrun', props: {
+          code: 'Console.WriteLine("1");\nvar task = WorkAsync();\nConsole.WriteLine("2");\nawait task;\nConsole.WriteLine("4");\n\nasync Task WorkAsync()\n{\n    await Task.Delay(100);\n    Console.WriteLine("3");\n}',
+          output: '1\n2\n3\n4',
+        } },
+        { type: 'table', head: ['情境', '分類', '為什麼'], rows: [
+          ['呼叫天氣 API', '適合 async／await', '大部分時間在等網路。'],
+          ['把一張 8K 照片轉成黑白', 'CPU 密集，async 不會變快', '時間花在計算像素。'],
+          ['查詢資料庫', '適合 async／await', '等資料庫回應。'],
+          ['讀取一個大檔案', '適合 async／await', '等磁碟 I/O。'],
+          ['計算 SHA-256 雜湊一個大字串', 'CPU 密集，async 不會變快', '純計算。']
+        ] },
+        { type: 'svg', svg: `<svg viewBox="0 0 560 180" role="img" aria-label="async void 的問題：async Task 方法的例外會被 await 的呼叫端接住；async void 方法的例外沒人能接，會讓程式直接中止">
+          <rect x="10" y="20" width="260" height="140" style="fill:var(--m4)" class="stroke-ink" stroke-width="4"/>
+          <text x="140" y="55" text-anchor="middle" font-size="18" font-weight="900" class="on-color mono">async Task</text>
+          <text x="140" y="95" text-anchor="middle" font-size="16" class="on-color">可以 await</text>
+          <text x="140" y="125" text-anchor="middle" font-size="16" class="on-color">例外接得住</text>
+          <rect x="290" y="20" width="260" height="140" style="fill:var(--m5)" class="stroke-ink" stroke-width="4"/>
+          <text x="420" y="55" text-anchor="middle" font-size="18" font-weight="900" class="on-color mono">async void</text>
+          <text x="420" y="95" text-anchor="middle" font-size="16" class="on-color">不能 await</text>
+          <text x="420" y="125" text-anchor="middle" font-size="16" class="on-color">例外讓程式中止</text>
+          <path d="M270 90 H290" class="stroke-ink" stroke-width="4"/>
+        </svg>`, caption: 'async void 只用在 UI 事件處理（例如按鈕 Click）；其他一律回傳 Task。' },
+        { type: 'heading', id: 'deep-statemachine', text: '深入：async 方法其實是狀態機' },
+        '編譯器把 async 方法改寫成狀態機：每個 await 是一個暫停點，等待的 Task 還沒完成時方法先回傳，完成後從下一個狀態繼續。如果 await 的 Task 已經完成（例如快取命中），就直接同步往下走，不切換執行緒，也幾乎沒有額外成本。',
+        '`ConfigureAwait(false)` 表示 await 之後不需要回到原本的同步內容（例如 UI 執行緒）。函式庫程式碼常加上它，避免被呼叫端用 .Result 時死結；ASP.NET Core 沒有同步內容，應用程式碼不需要寫。`ValueTask<T>` 適合「大多數時候同步完成」的熱路徑，可以省下 Task 的配置，代價是只能 await 一次，一般程式用 Task 就好。',
+        { type: 'table', head: ['情境', '寫法'], rows: [
+          ['程式進入點要 await', '頂層陳述式直接 await，或 `static async Task Main()`'],
+          ['UI 的按鈕事件', '`async void` 處理器，裡面自己 try/catch'],
+          ['建構子需要非同步初始化', '建構子不能 async；改成 `static async Task<T> CreateAsync()` 工廠方法'],
+          ['CPU 密集的計算不想卡住 UI', '`await Task.Run(() => Compute())`'],
+        ] },
+      ],
+    },
+    mistakes: [
+      { wrong: '`var data = LoadAsync().Result;`', why: '阻塞執行緒；在有同步內容（SynchronizationContext）的環境會死結。', right: '`var data = await LoadAsync();`，呼叫端也改成 async。' },
+      { wrong: '`async void Save()`。', why: '呼叫端無法 await，也接不住它的例外。', right: '`async Task SaveAsync()`；只有事件處理器可以 async void。' },
+      { wrong: '呼叫 async 方法卻忘了 await。', why: '工作在背景跑，例外沒人接，後面的程式以為已經完成了（CS4014 警告）。', right: '加上 await；真的要「發射後不管」時要另外處理例外。' },
+    ],
+    practice: [
+      { level: '深入思考', type: 'reveal', q: ['一個 Web API 在流量高時回應變很慢，CPU 使用率卻很低。查程式碼發現到處都是 `.Result`。為什麼會這樣？'], answer: [
+        '每個請求都用 .Result 把執行緒卡在等資料庫或外部 API，執行緒池的執行緒很快被佔滿，新請求只能排隊等執行緒，CPU 其實閒著。這叫執行緒池飢餓（thread pool starvation）。',
+        '解法是 async 一路到底：Controller、Service、Repository 全部改成 async Task 並 await。',
+      ] },
+    ],
+    keypoints: [
+      'async／await 讓等待 I/O 時不佔住執行緒，不會讓計算變快。',
+      '回傳 Task 或 Task<T>，名稱加 Async，async 一路到最上層。',
+      '不要 .Result、.Wait()，也不要 async void（事件處理器除外）。',
+    ],
+    sources: ['async'],
+  },
+
+  '8-2': {
+    goals: [
+      '用 Task.WhenAll 同時等多個工作',
+      '分辨「依序 await」與「同時開始再一起等」的時間差',
+      '處理 WhenAll 裡的例外',
+    ],
+    analogy: {
+      text: ['煮早餐：煎蛋 3 分鐘、烤吐司 2 分鐘、煮咖啡 4 分鐘。一件做完再做下一件要 9 分鐘；三件同時開火，最慢的咖啡好了就全部好了，只要 4 分鐘。Task.WhenAll 就是「三件一起開火，全部好了叫我」。'],
+      limit: ['廚房只有兩個爐子時，三件事不可能真的同時；程式也一樣，對方 API 有流量限制、資料庫連線有上限，同時發一千個請求可能被擋或拖垮對方。'],
+    },
+    model: {
+      svg: `<svg viewBox="0 0 560 260" role="img" aria-label="時間軸比較：依序 await 三個工作，各 3、2、4 秒，總共 9 秒；同時開始再 WhenAll，總共約 4 秒，等於最慢的那個">
+        <text x="10" y="30" font-size="17" font-weight="900">依序 await</text>
+        <rect x="10" y="45" width="150" height="34" style="fill:var(--m1)" class="stroke-ink" stroke-width="3"/><text x="85" y="68" text-anchor="middle" font-size="14" class="on-color">蛋 3 秒</text>
+        <rect x="160" y="45" width="100" height="34" style="fill:var(--m3)" class="stroke-ink" stroke-width="3"/><text x="210" y="68" text-anchor="middle" font-size="14" class="on-color">吐司 2</text>
+        <rect x="260" y="45" width="200" height="34" style="fill:var(--m4)" class="stroke-ink" stroke-width="3"/><text x="360" y="68" text-anchor="middle" font-size="14" class="on-color">咖啡 4 秒</text>
+        <text x="470" y="68" font-size="15" font-weight="900">= 9 秒</text>
+        <text x="10" y="120" font-size="17" font-weight="900">WhenAll</text>
+        <rect x="10" y="135" width="150" height="30" style="fill:var(--m1)" class="stroke-ink" stroke-width="3"/><text x="85" y="156" text-anchor="middle" font-size="14" class="on-color">蛋 3 秒</text>
+        <rect x="10" y="172" width="100" height="30" style="fill:var(--m3)" class="stroke-ink" stroke-width="3"/><text x="60" y="193" text-anchor="middle" font-size="14" class="on-color">吐司 2</text>
+        <rect x="10" y="209" width="200" height="30" style="fill:var(--m4)" class="stroke-ink" stroke-width="3"/><text x="110" y="230" text-anchor="middle" font-size="14" class="on-color">咖啡 4 秒</text>
+        <text x="230" y="230" font-size="15" font-weight="900">= 約 4 秒</text>
+      </svg>`,
+      caption: '互不相依的工作，先全部開始，再一起 await。',
+      blocks: [
+        '呼叫 async 方法時 Task 就開始執行了；`await` 只是「在這裡等它」。所以先把 Task 存進變數、全部啟動，再用 [[Task.WhenAll]] 等待，總時間約等於最慢的那一個。要「誰先好用誰」用 [[Task.WhenAny]]。',
+        { type: 'code', lang: 'csharp', title: 'dashboard.cs', code: 'var userTask = GetUserAsync(id);\nvar ordersTask = GetOrdersAsync(id);\nvar pointsTask = GetPointsAsync(id);\n\nawait Task.WhenAll(userTask, ordersTask, pointsTask);\n\n// 這時三個都完成了，await 會立刻取得結果\nvar user = await userTask;\nvar orders = await ordersTask;\nvar points = await pointsTask;' },
+      ],
+    },
+    define: [
+      { term: 'Task.WhenAll', en: 'Task.WhenAll', def: '回傳一個在所有 Task 完成時才完成的 Task；任一個失敗時 await 會拋出第一個例外，全部例外在 `.Exception.InnerExceptions`。', example: '`int[] results = await Task.WhenAll(tasks);`' },
+      { term: 'Task.WhenAny', en: 'Task.WhenAny', def: '回傳第一個完成的 Task；其他的仍在執行。', example: '常用來實作逾時或「多個鏡像取最快的」。' },
+      { term: 'Parallel.ForEachAsync', en: 'Parallel.ForEachAsync', def: '.NET 6 起：以指定的最大並行數處理一批非同步工作，避免一次發出太多請求。', example: '`new ParallelOptions { MaxDegreeOfParallelism = 4 }`' },
+    ],
+    examples: {
+      compare: [{
+        title: '載入個人頁面的三份資料',
+        kind: '依序 vs 同時',
+        code: true,
+        badLabel: '一個一個 await',
+        goodLabel: '先啟動再一起等',
+        bad: 'var user = await GetUserAsync(id);     // 300 ms\nvar orders = await GetOrdersAsync(id); // 500 ms\nvar points = await GetPointsAsync(id); // 200 ms\n// 共約 1000 ms',
+        good: 'var u = GetUserAsync(id);\nvar o = GetOrdersAsync(id);\nvar p = GetPointsAsync(id);\n{{1:await Task.WhenAll(u, o, p);}}\n// 共約 500 ms',
+        badResult: '三份資料互不相依，卻排隊等待。',
+        goodResult: '同時發出，時間由最慢的決定。',
+        why: ['只有「互不相依」的工作才能這樣做；後一個需要前一個的結果時，就必須依序'],
+      }],
+      blocks: [
+        { type: 'widget', name: 'csrun', props: {
+          code: 'var sw = System.Diagnostics.Stopwatch.StartNew();\nawait Task.Delay(300);\nawait Task.Delay(300);\nConsole.WriteLine($"依序：約 {sw.ElapsedMilliseconds / 100 * 100} ms");\n\nsw.Restart();\nawait Task.WhenAll(Task.Delay(300), Task.Delay(300));\nConsole.WriteLine($"同時：約 {sw.ElapsedMilliseconds / 100 * 100} ms");',
+          output: '依序：約 600 ms\n同時：約 300 ms',
+        } },
+        { type: 'table', head: ['情境', '分類', '為什麼'], rows: [
+          ['同時查天氣、匯率、新聞', '可以 WhenAll', '三者互不相依。'],
+          ['先登入取得 token，再用 token 查訂單', '必須依序', '第二步需要第一步的結果。'],
+          ['下載 5 張不同的圖片', '可以 WhenAll', '彼此獨立（數量多時要限制並行數）。'],
+          ['建立訂單，然後用訂單編號建立付款', '必須依序', '付款需要訂單編號。']
+        ] },
+        { type: 'svg', svg: `<svg viewBox="0 0 560 170" role="img" aria-label="大量工作時限制並行數：一次發出 1000 個請求可能被對方限流；用 Parallel.ForEachAsync 設定最多同時 4 個，排隊依序處理">
+          <rect x="10" y="30" width="250" height="110" style="fill:var(--m5)" class="stroke-ink" stroke-width="4"/>
+          <text x="135" y="68" text-anchor="middle" font-size="17" font-weight="900" class="on-color">一次 1000 個</text>
+          <text x="135" y="105" text-anchor="middle" font-size="15" class="on-color">被限流、拖垮對方</text>
+          <rect x="300" y="30" width="250" height="110" style="fill:var(--m4)" class="stroke-ink" stroke-width="4"/>
+          <text x="425" y="68" text-anchor="middle" font-size="17" font-weight="900" class="on-color">最多同時 4 個</text>
+          <text x="425" y="105" text-anchor="middle" font-size="15" class="on-color">Parallel.ForEachAsync</text>
+          <path d="M260 85 H300" class="stroke-ink" stroke-width="4"/>
+        </svg>`, caption: '幾個工作用 WhenAll；成百上千個時限制並行數。' },
+        { type: 'heading', id: 'deep-concurrency', text: '深入：依完成順序處理，以及「同時」不等於多執行緒' },
+        '.NET 9 新增 `Task.WhenEach`：`await foreach (var t in Task.WhenEach(tasks))` 依完成的順序一個個處理，取代以前「WhenAny 迴圈再從清單移除」的寫法，那種寫法在工作很多時是 O(n²)。',
+        'Task.WhenAll 不會在第一個失敗時停下其他工作，它會等全部結束。要「一個失敗就全部停止」，把同一個 CancellationToken 傳給所有工作，捕捉到第一個例外時呼叫 Cancel（8-3）。',
+        { type: 'table', head: ['需求', '工具'], rows: [
+          ['一批 I/O 工作，限制同時幾個', '`Parallel.ForEachAsync` 設 MaxDegreeOfParallelism'],
+          ['自訂流程中限制同時數量', '`SemaphoreSlim`'],
+          ['生產者與消費者分開、可背壓', '`Channel<T>`'],
+          ['CPU 密集，要用滿多核心', '`Parallel.For`／`Parallel.ForEach`（不是 async）'],
+        ] },
+        'async 的「同時」不等於多執行緒：三個在等網路的 Task 可能在同一條執行緒上啟動，等待期間不佔任何執行緒。要讓多個 CPU 核心同時計算，用 Parallel 或 Task.Run。',
+      ],
+    },
+    mistakes: [
+      { wrong: '在 foreach 裡 `await` 每一個獨立的請求。', why: '彼此不相依卻排隊等待，總時間是全部相加。', right: '先建立所有 Task，再 `await Task.WhenAll`。' },
+      { wrong: '`Task.WhenAll(urls.Select(Download))` 處理一萬個網址。', why: '一次發出一萬個請求，耗盡連線或被封鎖。', right: '`Parallel.ForEachAsync` 設 MaxDegreeOfParallelism，或用 SemaphoreSlim 限制。' },
+      { wrong: 'try/catch 包住 `await Task.WhenAll(…)`，以為能看到所有失敗。', why: 'await 只重新拋出第一個例外。', right: '把 WhenAll 的 Task 存起來，在 catch 裡讀 `whenAllTask.Exception?.InnerExceptions`。' },
+    ],
+    practice: [
+      { level: '深入思考', type: 'reveal', q: ['你要用 Task.WhenAny 幫一個 API 呼叫加上「3 秒逾時就放棄」。怎麼寫？有沒有更好的做法？'], answer: [
+        '`var call = GetAsync(); var done = await Task.WhenAny(call, Task.Delay(3000)); if (done != call) throw new TimeoutException();`',
+        '缺點是原本的請求其實還在跑。更好的做法是下一課的 CancellationToken：`new CancellationTokenSource(TimeSpan.FromSeconds(3))` 把 token 傳進去，逾時時真正取消請求；.NET 6 起也可以用 `call.WaitAsync(TimeSpan.FromSeconds(3))`。',
+      ] },
+    ],
+    keypoints: [
+      'async 方法一呼叫就開始執行，await 只是在那裡等。',
+      '互不相依的工作先全部啟動，再 Task.WhenAll，時間約等於最慢的一個。',
+      '工作量大時限制並行數；WhenAll 的 await 只拋第一個例外。',
+    ],
+    sources: ['async-tasks', 'async'],
+  },
+
+  '8-3': {
+    goals: [
+      '把 CancellationToken 傳進非同步方法',
+      '用 CancellationTokenSource 設定逾時',
+      '在自己的迴圈裡檢查取消',
+    ],
+    analogy: {
+      text: ['CancellationToken 像外送平台的「取消訂單」按鈕：你按下去（Cancel），平台通知店家和外送員（每個收到 token 的方法），他們在方便停下的地方停下來，不再繼續做。'],
+      limit: ['店家可能已經在炒了，停不下來；取消也是「合作式」的：方法要自己檢查 token 或把 token 傳下去，沒檢查的程式碼會照樣做完。'],
+    },
+    model: {
+      svg: `<svg viewBox="0 0 560 270" role="img" aria-label="取消的傳遞：CancellationTokenSource 產生 token，token 一路傳給 Service、Repository、HttpClient；呼叫 Cancel 或逾時時，所有拿著 token 的地方都收到取消信號">
+        <rect x="10" y="20" width="200" height="80" style="fill:var(--m2)" class="stroke-ink" stroke-width="4"/>
+        <text x="110" y="52" text-anchor="middle" font-size="16" font-weight="900" class="on-color mono">CancellationToken</text>
+        <text x="110" y="78" text-anchor="middle" font-size="16" font-weight="900" class="on-color mono">Source</text>
+        <rect x="10" y="170" width="160" height="70" style="fill:var(--m1)" class="stroke-ink" stroke-width="4"/>
+        <text x="90" y="212" text-anchor="middle" font-size="17" font-weight="900" class="on-color mono">Service</text>
+        <rect x="200" y="170" width="160" height="70" style="fill:var(--m3)" class="stroke-ink" stroke-width="4"/>
+        <text x="280" y="212" text-anchor="middle" font-size="17" font-weight="900" class="on-color mono">Repository</text>
+        <rect x="390" y="170" width="160" height="70" style="fill:var(--m4)" class="stroke-ink" stroke-width="4"/>
+        <text x="470" y="212" text-anchor="middle" font-size="17" font-weight="900" class="on-color mono">HttpClient</text>
+        <g class="stroke-ink" stroke-width="4" fill="none"><path d="M110 100 V170"/><path d="M170 205 H200"/><path d="M360 205 H390"/></g>
+        <text x="130" y="140" font-size="15" class="mono">token</text>
+        <text x="280" y="140" font-size="15">Cancel() 或逾時 → 全部收到</text>
+      </svg>`,
+      caption: 'token 一路往下傳，最底層的 I/O（網路、資料庫）才能真的被中斷。',
+      blocks: [
+        '[[CancellationTokenSource]] 負責發出取消，[[CancellationToken]] 傳給工作的人。.NET 的非同步 API 幾乎都有 token 參數。被取消時通常拋 `OperationCanceledException`（或子類別 TaskCanceledException），這是「正常結束」的一種，不該當錯誤記錄。',
+        { type: 'code', lang: 'csharp', title: 'timeout.cs', code: 'using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(3));\ntry\n{\n    string data = await http.GetStringAsync(url, cts.Token);\n    Console.WriteLine(data.Length);\n}\ncatch (OperationCanceledException)\n{\n    Console.WriteLine("超過 3 秒，已取消");\n}' },
+      ],
+    },
+    define: [
+      { term: 'CancellationToken', en: 'CancellationToken', def: '唯讀的取消信號；方法用 `IsCancellationRequested` 或 `ThrowIfCancellationRequested()` 檢查。', example: '`token.ThrowIfCancellationRequested();`' },
+      { term: 'CancellationTokenSource', en: 'CancellationTokenSource', def: '用 `Cancel()` 或建構時給 TimeSpan（或 `CancelAfter`）發出取消；實作 IDisposable。', example: '`cts.CancelAfter(5000);`' },
+      { term: 'OperationCanceledException', en: 'OperationCanceledException', def: '工作因取消而結束時拋出的例外。', example: '`catch (OperationCanceledException) { /* 使用者取消，不是錯誤 */ }`' },
+    ],
+    examples: {
+      compare: [{
+        title: '處理一大批檔案',
+        kind: '停不下來 vs 可以取消',
+        code: true,
+        badLabel: '沒有 token',
+        goodLabel: '接收並傳遞 token',
+        bad: 'async Task ProcessAllAsync(string[] files)\n{\n    foreach (var f in files)\n        await ProcessAsync(f);\n}',
+        good: 'async Task ProcessAllAsync(string[] files, {{1:CancellationToken ct}})\n{\n    foreach (var f in files)\n    {\n        {{1:ct.ThrowIfCancellationRequested();}}\n        await ProcessAsync(f, ct);\n    }\n}',
+        badResult: '使用者按取消、或伺服器要關機，都得等全部處理完。',
+        goodResult: '每處理一個檔案前檢查一次，並把 token 傳給下層。',
+        why: ['慣例：CancellationToken 放在參數列最後，可以給預設值 `= default`'],
+      }],
+      blocks: [
+        { type: 'widget', name: 'csrun', props: {
+          code: 'using var cts = new CancellationTokenSource(250);\nint done = 0;\ntry\n{\n    for (int i = 0; i < 10; i++)\n    {\n        await Task.Delay(100, cts.Token);\n        done++;\n    }\n}\ncatch (OperationCanceledException)\n{\n    Console.WriteLine($"已取消，完成 {done} 個");\n}',
+          title: '執行結果（計時有誤差，完成數可能是 1 或 2）',
+          output: '已取消，完成 2 個',
+        } },
+        { type: 'table', head: ['情境', '分類', '為什麼'], rows: [
+          ['呼叫外部 API 的 async 方法', '應該接收 token', '網路可能很久，要能中斷。'],
+          ['把兩個數字相加的方法', '不需要', '瞬間完成，沒有取消的意義。'],
+          ['ASP.NET Core 的 API 端點查詢資料庫', '應該接收 token', '使用者關掉網頁時，框架會取消 token，可以停止白做的查詢。'],
+          ['處理上萬筆資料的背景工作', '應該接收 token', '服務關閉時要能優雅地停下。']
+        ] },
+        { type: 'svg', svg: `<svg viewBox="0 0 560 170" role="img" aria-label="合作式取消：方法要主動檢查 token 或傳給下層，取消信號才有作用；沒有檢查的迴圈會照樣跑完">
+          <rect x="10" y="30" width="250" height="110" style="fill:var(--m4)" class="stroke-ink" stroke-width="4"/>
+          <text x="135" y="68" text-anchor="middle" font-size="17" font-weight="900" class="on-color">有檢查 token</text>
+          <text x="135" y="105" text-anchor="middle" font-size="15" class="on-color">在下一個檢查點停下</text>
+          <rect x="300" y="30" width="250" height="110" style="fill:var(--m5)" class="stroke-ink" stroke-width="4"/>
+          <text x="425" y="68" text-anchor="middle" font-size="17" font-weight="900" class="on-color">沒有檢查</text>
+          <text x="425" y="105" text-anchor="middle" font-size="15" class="on-color">照樣跑完</text>
+          <path d="M260 85 H300" class="stroke-ink" stroke-width="4"/>
+        </svg>`, caption: '取消不是強制終止，而是「請你停下」的信號。' },
+        { type: 'heading', id: 'deep-cancel', text: '深入：合併取消來源與取消後的狀態' },
+        '`CancellationTokenSource.CreateLinkedTokenSource(ct1, ct2)` 把多個來源合併成一個：例如「使用者取消」或「整體逾時」任一個發生就取消。ASP.NET Core 端點的 `CancellationToken` 參數就是 `HttpContext.RequestAborted`，使用者關掉頁面時會被取消，常再和自己的逾時連結起來。',
+        '`token.Register(() => …)` 在取消時執行回呼，用來中斷不支援 token 的舊 API（例如關閉 socket）。回呼要短、不要拋例外，回傳的註冊物件用完要 Dispose。',
+        { type: 'table', head: ['被取消時', '結果'], rows: [
+          ['Task 的狀態', '`Canceled`，不是 `Faulted`'],
+          ['await 它', '拋 `TaskCanceledException`（OperationCanceledException 的子類別）'],
+          ['catch 要抓', '父類別 `OperationCanceledException`，才不會漏掉另一種'],
+          ['不想支援取消的呼叫', '傳 `CancellationToken.None`（等於 `default`）'],
+        ] },
+      ],
+    },
+    mistakes: [
+      { wrong: '方法收了 token，卻沒有傳給下層的非同步呼叫。', why: '真正耗時的 I/O 收不到取消信號。', right: '一路把 token 傳下去：`await db.SaveChangesAsync(ct)`。' },
+      { wrong: '把 OperationCanceledException 當成錯誤記錄並警報。', why: '取消是使用者或系統主動要求的正常結束。', right: '單獨 catch OperationCanceledException，記錄為資訊或忽略。' },
+      { wrong: '`new CancellationTokenSource(…)` 用完沒有 Dispose。', why: '設定了逾時的 CTS 內部有計時器，不釋放會殘留。', right: '`using var cts = …`。' },
+    ],
+    keypoints: [
+      'CancellationTokenSource 發出取消，CancellationToken 一路傳下去。',
+      '取消是合作式的：要檢查 token 或傳給下層 I/O 才有效。',
+      'OperationCanceledException 是正常結束，不要當錯誤警報。',
+    ],
+    sources: ['cancellation', 'async'],
+  },
+
+  '8-4': {
+    goals: [
+      '用 yield return 寫一個迭代器',
+      '用 IAsyncEnumerable 與 await foreach 一筆一筆處理非同步資料',
+      '分辨「全部載入再處理」與「邊來邊處理」',
+    ],
+    analogy: {
+      text: ['IEnumerable 回傳 List 像一次把整箱信件倒在桌上；`yield return` 像郵差一封一封遞給你。IAsyncEnumerable 則是郵差每封信都要去郵局再拿一次（要等），你拿到一封就先處理一封，不用等整箱到齊。'],
+      limit: ['郵差遞信時你得站在門口；await foreach 等下一筆時，執行緒是被釋放的，可以去做別的事。'],
+    },
+    model: {
+      svg: `<svg viewBox="0 0 560 250" role="img" aria-label="兩種取得大量資料的方式：全部載入時要等全部到齊、記憶體放得下所有資料才開始處理；串流時每來一筆就處理一筆，記憶體只放一筆">
+        <rect x="10" y="20" width="260" height="210" style="fill:var(--m5)" class="stroke-ink" stroke-width="4"/>
+        <text x="140" y="55" text-anchor="middle" font-size="18" font-weight="900" class="on-color">全部載入</text>
+        <text x="140" y="90" text-anchor="middle" font-size="15" class="on-color mono">Task&lt;List&lt;T&gt;&gt;</text>
+        <text x="140" y="140" text-anchor="middle" font-size="15" class="on-color">等全部到齊才開始</text>
+        <text x="140" y="170" text-anchor="middle" font-size="15" class="on-color">記憶體放全部資料</text>
+        <rect x="290" y="20" width="260" height="210" style="fill:var(--m4)" class="stroke-ink" stroke-width="4"/>
+        <text x="420" y="55" text-anchor="middle" font-size="18" font-weight="900" class="on-color">串流</text>
+        <text x="420" y="90" text-anchor="middle" font-size="15" class="on-color mono">IAsyncEnumerable&lt;T&gt;</text>
+        <text x="420" y="140" text-anchor="middle" font-size="15" class="on-color">來一筆處理一筆</text>
+        <text x="420" y="170" text-anchor="middle" font-size="15" class="on-color">記憶體只放一筆</text>
+        <path d="M270 125 H290" class="stroke-ink" stroke-width="4"/>
+      </svg>`,
+      caption: '資料量大、或想讓使用者早點看到第一筆時，用串流。',
+      blocks: [
+        '在回傳 IEnumerable 的方法裡用 [[yield return]]，就成了「要一個給一個」的迭代器。加上 async 並回傳 [[IAsyncEnumerable]]，每一筆之間就能 await；使用端用 `await foreach`。EF Core、HttpClient 的 JSON 串流、gRPC 都支援它。',
+        { type: 'code', lang: 'csharp', title: 'stream.cs', code: 'await foreach (var line in ReadLinesAsync("big.log"))\n{\n    if (line.Contains("ERROR")) Console.WriteLine(line);\n}\n\nasync IAsyncEnumerable<string> ReadLinesAsync(string path)\n{\n    using var reader = new StreamReader(path);\n    while (await reader.ReadLineAsync() is { } line)\n        yield return line;\n}' },
+      ],
+    },
+    define: [
+      { term: 'yield return', en: 'iterator', def: '迭代器方法每次交出一個元素並暫停；呼叫端要下一個時才繼續。和 LINQ 一樣是延遲執行。', example: '`IEnumerable<int> Evens() { for (int i = 0; ; i += 2) yield return i; }`' },
+      { term: 'IAsyncEnumerable', en: 'IAsyncEnumerable<T>', def: 'C# 8 起的非同步序列；用 `async IAsyncEnumerable<T>` 方法加 yield return 產生，用 `await foreach` 消費。', example: '`await foreach (var x in source) { … }`' },
+      { term: 'EnumeratorCancellation', en: '[EnumeratorCancellation]', def: '標在 async 迭代器的 CancellationToken 參數上，讓 `.WithCancellation(token)` 傳入的 token 能送進方法。', example: '`async IAsyncEnumerable<T> X([EnumeratorCancellation] CancellationToken ct = default)`' },
+    ],
+    examples: {
+      compare: [{
+        title: '匯出 100 萬筆訂單',
+        kind: '全部載入 vs 串流',
+        code: true,
+        badLabel: 'ToListAsync',
+        goodLabel: 'AsAsyncEnumerable',
+        bad: 'var all = await db.Orders.{{1:ToListAsync()}};   // 100 萬筆全部進記憶體\nforeach (var o in all) await writer.WriteLineAsync(Format(o));',
+        good: 'await foreach (var o in db.Orders.{{1:AsAsyncEnumerable()}})\n    await writer.WriteLineAsync(Format(o));',
+        badResult: '記憶體需要放下全部訂單，而且要等全部讀完才開始寫。',
+        goodResult: '讀一筆寫一筆，記憶體用量固定。',
+        why: ['資料量小（幾百筆）時 ToListAsync 比較簡單；大量時才串流'],
+      }],
+      blocks: [
+        { type: 'widget', name: 'csrun', props: {
+          code: 'foreach (var n in Numbers())\n{\n    Console.WriteLine($"拿到 {n}");\n    if (n == 2) break;\n}\n\nIEnumerable<int> Numbers()\n{\n    for (int i = 1; i <= 3; i++)\n    {\n        Console.WriteLine($"產生 {i}");\n        yield return i;\n    }\n}',
+          output: '產生 1\n拿到 1\n產生 2\n拿到 2',
+        } },
+        { type: 'svg', svg: `<svg viewBox="0 0 560 190" role="img" aria-label="迭代器的交替執行：產生 1、拿到 1、產生 2、拿到 2，呼叫端 break 後迭代器不會再產生 3">
+          <rect x="10" y="30" width="120" height="50" style="fill:var(--m1)" class="stroke-ink" stroke-width="3"/><text x="70" y="61" text-anchor="middle" font-size="15" class="on-color">產生 1</text>
+          <rect x="145" y="110" width="120" height="50" style="fill:var(--m3)" class="stroke-ink" stroke-width="3"/><text x="205" y="141" text-anchor="middle" font-size="15" class="on-color">拿到 1</text>
+          <rect x="280" y="30" width="120" height="50" style="fill:var(--m1)" class="stroke-ink" stroke-width="3"/><text x="340" y="61" text-anchor="middle" font-size="15" class="on-color">產生 2</text>
+          <rect x="415" y="110" width="135" height="50" style="fill:var(--m3)" class="stroke-ink" stroke-width="3"/><text x="482" y="141" text-anchor="middle" font-size="15" class="on-color">拿到 2 → break</text>
+          <path d="M70 80 V135 H145 M265 135 H340 V80 M400 55 H482 V110" class="stroke-ink" stroke-width="3" fill="none"/>
+          <text x="105" y="20" font-size="14">迭代器</text>
+          <text x="205" y="185" text-anchor="middle" font-size="14">呼叫端</text>
+        </svg>`, caption: '兩邊交替執行；呼叫端不再要，迭代器就停在原地，不會多做。' },
+        { type: 'table', head: ['情境', '分類', '為什麼'], rows: [
+          ['首頁顯示最新 10 則公告', '回傳 List 就好', '筆數少，一次拿完最簡單。'],
+          ['把 2 GB 的日誌檔逐行分析', '用串流', '全部讀進記憶體會爆。'],
+          ['AI 模型一個字一個字回傳答案', '用串流', '讓使用者邊等邊看到內容。'],
+          ['下拉選單的縣市清單', '回傳 List 就好', '固定、少量。']
+        ] },
+        { type: 'heading', id: 'deep-iterators', text: '深入：迭代器的 finally 與非同步 LINQ' },
+        'yield return 和 async 一樣，編譯器把方法改寫成狀態機類別。迭代器裡的 `finally` 與 using 會在列舉結束、或呼叫端 break（列舉器被 Dispose）時執行，所以上面的 StreamReader 在 break 之後也會關閉。',
+        'IAsyncEnumerable 上的 LINQ（Where、Select、ToListAsync）以前要另外安裝 System.Linq.Async 套件，.NET 10 起內建在 `System.Linq.AsyncEnumerable`。ASP.NET Core 的端點直接回傳 `IAsyncEnumerable<T>` 時，System.Text.Json 會邊產生邊寫出 JSON 陣列，不用等全部算完。',
+        { type: 'table', head: ['回傳型別', '要等待嗎', '幾筆'], rows: [
+          ['`T`', '不用', '一筆'],
+          ['`Task<T>`', '要', '一筆'],
+          ['`IEnumerable<T>`', '不用', '多筆，逐筆產生'],
+          ['`IAsyncEnumerable<T>`', '每一筆都可能要', '多筆，逐筆產生'],
+        ] },
+      ],
+    },
+    mistakes: [
+      { wrong: '用 `foreach`（沒有 await）列舉 IAsyncEnumerable。', why: '編譯錯誤：IAsyncEnumerable 沒有同步的 GetEnumerator。', right: '`await foreach`。' },
+      { wrong: '迭代器方法裡做參數檢查，以為呼叫時就會拋例外。', why: '迭代器是延遲執行，要到第一次 MoveNext 才會跑到檢查。', right: '外層方法先檢查參數，再呼叫內部的迭代器（區域函式）。' },
+      { wrong: '小量資料也改成 IAsyncEnumerable。', why: '程式變複雜，沒有換到好處。', right: '大量或需要邊來邊處理時才串流。' },
+    ],
+    keypoints: [
+      'yield return 讓方法「要一個給一個」，而且是延遲執行。',
+      'async IAsyncEnumerable 加 await foreach：每一筆都可以等待。',
+      '大量資料或要邊來邊處理時串流；少量資料回傳 List 就好。',
+    ],
+    sources: ['async-streams'],
+  },
+});
+</script>

@@ -1,0 +1,231 @@
+<script>
+/* ==========================================================================
+   模組 8：我的系統
+   ========================================================================== */
+defineTerms({
+  '個人系統': { en: 'personal system', def: '把收件匣、下一步清單、行事曆、檢查點與每週回顧接在一起的一套固定做法，讓提醒和決定都放在外面。', example: '收件匣在手機，三件事寫在便利貼，週五 4 點回顧。' },
+  '試跑週': { en: 'trial week', def: '照著系統完整跑一週，記下哪裡卡住，在週末回顧時調整一處。', example: '這週先跑，週五只改一個最卡的地方。' },
+});
+
+defineLessons({
+  '8-1': {
+    goals: [
+      '把前面各課做出來的東西組成一套系統',
+      '照著系統試跑一週',
+      '在週末回顧時只改一個地方',
+    ],
+    analogy: {
+      text: ['學了很多樂器的指法，還不等於會演奏一首曲子；要把它們串起來，從頭彈一次。這一課就是把前面各課的技巧串成一首曲子：你自己的[[個人系統]]。'],
+      limit: ['曲子彈熟了就固定下來；系統要一直調。第一版一定有卡住的地方，這很正常，每週回顧時改一處就好。'],
+    },
+    model: {
+      svg: `<svg viewBox="0 0 560 270" role="img" aria-label="系統全貌：收件匣接住所有待辦，整理成下一步清單，每天選三件放進時間盒，做的時候有檢查點和麵包屑，每週回顧把整個系統保養一次">
+        <rect x="10" y="10" width="160" height="70" style="fill:var(--m4)" class="stroke-ink" stroke-width="4"/>
+        <text x="90" y="40" text-anchor="middle" font-size="15" font-weight="900" class="on-color">收件匣</text>
+        <text x="90" y="64" text-anchor="middle" font-size="13" class="on-color">4-1</text>
+        <rect x="200" y="10" width="160" height="70" style="fill:var(--m3)" class="stroke-ink" stroke-width="4"/>
+        <text x="280" y="40" text-anchor="middle" font-size="15" font-weight="900" class="on-color">下一步清單</text>
+        <text x="280" y="64" text-anchor="middle" font-size="13" class="on-color">3-1、3-2</text>
+        <rect x="390" y="10" width="160" height="70" style="fill:var(--m2)" class="stroke-ink" stroke-width="4"/>
+        <text x="470" y="40" text-anchor="middle" font-size="15" font-weight="900" class="on-color">今天的三件</text>
+        <text x="470" y="64" text-anchor="middle" font-size="13" class="on-color">4-2、2-2</text>
+        <rect x="390" y="110" width="160" height="70" style="fill:var(--m1)" class="stroke-ink" stroke-width="4"/>
+        <text x="470" y="140" text-anchor="middle" font-size="15" font-weight="900" class="on-color">開始</text>
+        <text x="470" y="164" text-anchor="middle" font-size="13" class="on-color">1-1～1-4</text>
+        <rect x="200" y="110" width="160" height="70" style="fill:var(--m5)" class="stroke-ink" stroke-width="4"/>
+        <text x="280" y="140" text-anchor="middle" font-size="15" font-weight="900" class="on-color">回得來</text>
+        <text x="280" y="164" text-anchor="middle" font-size="13" class="on-color">5-1～5-3</text>
+        <rect x="10" y="190" width="540" height="70" style="fill:var(--success)" class="stroke-ink" stroke-width="4"/>
+        <text x="280" y="222" text-anchor="middle" font-size="15" font-weight="900" class="on-color">每週回顧：保養整個系統（4-3）</text>
+        <text x="280" y="246" text-anchor="middle" font-size="13" class="on-color">卡住時：情緒（模組 6）、急救卡（8-2）</text>
+        <g class="stroke-ink" stroke-width="4" fill="none"><path d="M170 45 H200 M360 45 H390 M470 80 V110 M390 145 H360"/></g>
+      </svg>`,
+      caption: '每一格都是你在前面某一課做過的東西，這一課只是把它們接起來。',
+      blocks: [
+        { type: 'callout', variant: 'tip', title: '證據：研究支持（作為整套 CBT 的方式）', body: ['把多個技巧組成每週的結構並持續練習，是成人 ADHD 認知行為治療與後設認知治療的做法（Safren 2010、Solanto 2010）。研究的效果約中等程度，而且練習越多改善越多。'] },
+        '「我的系統」頁收集了你在各課存下的第一步、計畫、WOOP、專案拆解、估時紀錄和 prompt。打開它，看看你已經有哪些零件。',
+        { type: 'callout', variant: 'define', title: '打開我的系統', body: ['[我的系統頁面](#/system)：可以全部複製成文字，貼到你自己的筆記或待辦 App。'] },
+      ],
+    },
+    define: [
+      { term: '個人系統', en: 'personal system', def: '收件匣 → 下一步 → 今天三件 → 開始 → 回得來 → 每週回顧。', example: '每一格都放在你看得到的地方。' },
+      { term: '試跑週', en: 'trial week', def: '照系統完整跑一週，週末只改一處。', example: '這週發現「三件太多」，下週改兩件。' },
+      { term: '最小可行系統', en: 'minimum viable system', def: '真的很忙時也做得到的最少版本。', example: '收件匣＋每天三件＋週五 5 分鐘回顧。' },
+    ],
+    examples: {
+      compare: [{
+        title: '讀完課程之後',
+        kind: '全部一次上 vs. 試跑一週',
+        badLabel: '一次全部套用',
+        goodLabel: '最小系統先跑一週',
+        bad: '同時開始 {{1:所有 26 招}}，每天都想全部做到。',
+        good: '先跑{{1:最小可行系統}}：收件匣、每天三件、週五回顧。',
+        badResult: '第三天就覺得太多，整套一起放棄。',
+        goodResult: '一週後知道哪裡卡住，下週加一招。',
+        why: ['先跑最小版本，再一次加一招'],
+      }],
+      blocks: [
+        { type: 'svg', svg: `<svg viewBox="0 0 560 220" role="img" aria-label="一週的節奏：每天早上選三件；每天工作中有檢查點和麵包屑；每天下班前擺好明天的入口；週五回顧並改一處">
+          <rect x="10" y="10" width="125" height="200" style="fill:var(--m4)" class="stroke-ink" stroke-width="4"/>
+          <text x="72" y="56" text-anchor="middle" font-size="15" font-weight="900" class="on-color">每天早上</text>
+          <text x="72" y="120" text-anchor="middle" font-size="14" class="on-color">選三件</text>
+          <rect x="145" y="10" width="125" height="200" style="fill:var(--m5)" class="stroke-ink" stroke-width="4"/>
+          <text x="207" y="56" text-anchor="middle" font-size="15" font-weight="900" class="on-color">工作中</text>
+          <text x="207" y="120" text-anchor="middle" font-size="14" class="on-color">檢查點</text>
+          <text x="207" y="146" text-anchor="middle" font-size="14" class="on-color">麵包屑</text>
+          <rect x="280" y="10" width="125" height="200" style="fill:var(--m1)" class="stroke-ink" stroke-width="4"/>
+          <text x="342" y="56" text-anchor="middle" font-size="15" font-weight="900" class="on-color">下班前</text>
+          <text x="342" y="120" text-anchor="middle" font-size="14" class="on-color">擺好入口</text>
+          <rect x="415" y="10" width="135" height="200" style="fill:var(--success)" class="stroke-ink" stroke-width="4"/>
+          <text x="482" y="56" text-anchor="middle" font-size="15" font-weight="900" class="on-color">週五</text>
+          <text x="482" y="120" text-anchor="middle" font-size="14" class="on-color">回顧，改一處</text>
+        </svg>`, caption: '一週只有四個固定時刻；其他時間照著系統做事就好。' },
+        { type: 'heading', id: 'deep-habit-time', text: '深入：一個做法要多久才會變自動' },
+        'Lally 等人（2010）追蹤 96 位成人養成一個新的日常行為：在能建模的人裡，達到自動化的中位數約 66 天，範圍 18 到 254 天（研究只追蹤 84 天，更長的是推估）。偶爾漏掉一天，對養成沒有明顯影響。',
+        'Singh 等人（2024）的系統性回顧（20 篇研究）得到類似的結果：中位數約 59 到 66 天，個人差異從 4 天到 335 天。「21 天養成習慣」沒有研究支持；試跑一週只是第一輪，不是終點。',
+        '所以系統要設計成「漏掉也接得回來」：最小版本、急救卡（8-2）、每週回顧，比每天都完美執行更重要。',
+      ],
+    },
+    mistakes: [
+      { wrong: '讀完課程，打算「從下週一開始全部做到」。', why: '一次套用太多，第一個失敗就整套放棄。', right: '先跑最小可行系統，每週回顧時加一招。' },
+      { wrong: '系統放在三個 App 和兩本筆記本裡。', why: '每多一個地方就多一個要記得去看的負擔。', right: '每一格只放在一個地方，而且看得到。' },
+      { wrong: '系統一卡住，就覺得「這套不適合我」。', why: '第一版一定有卡住的地方，卡住是資料，不是失敗。', right: '用 6-2 找漏接的一環，週五回顧時只改那一處。' },
+    ],
+    practice: [
+      { level: '深入思考', type: 'reveal', q: ['三個月後，你的系統因為換工作而整個散掉了。用整門課的觀念，寫出你重新開始的前三天。'], answer: [
+        '第一天：做一次 5 分鐘的清空（4-1），選一個新的收件匣位置；用卡住急救卡（8-2）處理最急的一件事。第二天：替新工作最常發生的情境寫一條「如果…就…」（1-2），每天選三件（4-2）。',
+        '第三天：把每週回顧排進新的行事曆（4-3），先做最小版本。不要一次補回所有習慣，先讓最小可行系統跑起來，每週回顧再加一招。',
+      ] },
+    ],
+    today: {
+      minutes: 5,
+      task: ['打開[我的系統](#/system)，看看你已經有哪些零件。照上面的格式寫下你的最小可行系統，並勾選下面的交付前檢查。從今天起試跑一週。'],
+      blocks: [{ type: 'widget', name: 'checklist', props: { key: 'final', items: [
+        '收件匣只有一個，而且在看得到的地方',
+        '每天選三件的時間已經決定（寫一條「如果…就…」）',
+        '每週回顧已經排進行事曆，也有 5 分鐘的最小版本',
+        '至少有一條針對最常分心時刻的「如果…就…」',
+        '卡住急救卡（8-2）存在手機或印出來放在桌上',
+        '一週後回顧時只改一個地方',
+      ] } }],
+    },
+    keypoints: [
+      '個人系統：收件匣 → 下一步 → 今天三件 → 開始 → 回得來 → 每週回顧。',
+      '先跑最小可行系統（收件匣、每天三件、每週回顧），每週再加一招。',
+      '卡住是資料不是失敗：用「系統漏接」找出一處，下週只改那一處。',
+    ],
+    sources: ['safren-2010', 'solanto-2010', 'lally-2010', 'singh-2024'],
+  },
+
+  '8-2': {
+    layout: 'reference',
+    minutes: 5,
+    sources: ['steel-2007', 'gollwitzer-2006', 'barkley-1997'],
+    blocks: [
+      '卡住的時候，不用重讀整門課，照這一頁做就好。可以截圖存在手機，或印出來放在桌上。',
+      { type: 'svg', svg: `<svg viewBox="0 0 560 170" role="img" aria-label="急救三步：第一步找出卡在哪一段，第二步照表做一個兩分鐘的動作，第三步不論做了多少都記一筆">
+        <rect x="10" y="20" width="160" height="120" style="fill:var(--m0)" class="stroke-ink" stroke-width="4"/>
+        <text x="90" y="68" text-anchor="middle" font-size="18" font-weight="900" class="on-color">① 找段落</text>
+        <text x="90" y="102" text-anchor="middle" font-size="14" class="on-color">回答 2–3 題</text>
+        <rect x="200" y="20" width="160" height="120" style="fill:var(--m1)" class="stroke-ink" stroke-width="4"/>
+        <text x="280" y="68" text-anchor="middle" font-size="18" font-weight="900" class="on-color">② 做 2 分鐘</text>
+        <text x="280" y="102" text-anchor="middle" font-size="14" class="on-color">照表上的動作</text>
+        <rect x="390" y="20" width="160" height="120" style="fill:var(--success)" class="stroke-ink" stroke-width="4"/>
+        <text x="470" y="68" text-anchor="middle" font-size="18" font-weight="900" class="on-color">③ 記一筆</text>
+        <text x="470" y="102" text-anchor="middle" font-size="14" class="on-color">做多少都算數</text>
+        <g class="stroke-ink" stroke-width="4" fill="none"><path d="M170 80 H192 M360 80 H382"/></g>
+        <polygon points="200,80 190,74 190,86" class="fill-ink"/><polygon points="390,80 380,74 380,86" class="fill-ink"/>
+      </svg>`, caption: '整頁只有三步；第 ② 步做完想繼續就繼續，停下也算成功。' },
+      { type: 'heading', id: 'step1', text: '第 1 步：找出卡在哪一段' },
+      { type: 'widget', name: 'stuckcheck', props: { title: '回答 2–3 題' } },
+      { type: 'heading', id: 'step2', text: '第 2 步：照卡住的段落做' },
+      { type: 'table', head: ['卡在', '現在就做', '對應的課'], rows: [
+        ['想不清楚', '寫下一個動詞開頭、看得到的動作；不知道就「去問、去找、去查」', '3-1、3-2'],
+        ['開不了頭', '把第一步縮到 2 分鐘；計時 5 分鐘試做，時間到可以停', '1-1、1-4'],
+        ['分心了', '問「我現在在做什麼？」，放下手上的東西，做清單上的下一步', '5-1'],
+        ['中途斷掉', '讀上次的麵包屑；沒有的話，先寫「做到哪、下一步」', '5-2'],
+        ['根本忘了', '寫一條「如果…就…」，提醒裡寫第一步', '1-2、2-2'],
+        ['很討厭、很焦慮', '找出討厭的來源，退回到「現在的 2 分鐘」', '6-1、6-3'],
+        ['覺得自己很糟', '改寫：哪一環漏接？加一個檢查站', '6-2'],
+      ] },
+      { type: 'svg', svg: `<svg viewBox="0 0 560 220" role="img" aria-label="急救三問：我卡在哪一段；下一步夠小嗎；提示有沒有放在要做的那一刻看得到的地方">
+        <rect x="10" y="10" width="170" height="200" style="fill:var(--m8)" class="stroke-ink" stroke-width="4"/>
+        <text x="95" y="56" text-anchor="middle" font-size="16" font-weight="900" class="on-color">① 卡在哪一段？</text>
+        <text x="95" y="120" text-anchor="middle" font-size="14" class="on-color">想不清楚、開不了頭</text>
+        <text x="95" y="146" text-anchor="middle" font-size="14" class="on-color">中途斷掉、忘了</text>
+        <rect x="195" y="10" width="170" height="200" style="fill:var(--m8)" class="stroke-ink" stroke-width="4"/>
+        <text x="280" y="56" text-anchor="middle" font-size="16" font-weight="900" class="on-color">② 下一步夠小嗎？</text>
+        <text x="280" y="120" text-anchor="middle" font-size="14" class="on-color">2 分鐘內</text>
+        <text x="280" y="146" text-anchor="middle" font-size="14" class="on-color">能開始嗎？</text>
+        <rect x="380" y="10" width="170" height="200" style="fill:var(--m8)" class="stroke-ink" stroke-width="4"/>
+        <text x="465" y="56" text-anchor="middle" font-size="16" font-weight="900" class="on-color">③ 提示在外面？</text>
+        <text x="465" y="120" text-anchor="middle" font-size="14" class="on-color">要做的那一刻</text>
+        <text x="465" y="146" text-anchor="middle" font-size="14" class="on-color">看得到嗎？</text>
+      </svg>`, caption: '整門課的主軸：卡住時先問這三個問題。' },
+      { type: 'heading', id: 'step3', text: '第 3 步：做完之後' },
+      { type: 'callout', variant: 'keypoints', title: '不論做了多少', body: ['1. 做到的就算數：在收件匣或清單上記一筆。', '2. 留一行麵包屑，讓下次接得上。', '3. 這次是哪一環漏接？記下來，週五回顧時處理。'] },
+      { type: 'callout', variant: 'danger', title: '什麼時候需要專業協助', body: ['如果卡住的感覺持續影響工作、睡眠或關係，或出現持續低落、傷害自己的念頭，請找精神科或身心科；在台灣可撥 **1925** 安心專線（24 小時）。'] },
+    ],
+  },
+
+  '8-3': {
+    layout: 'reference',
+    minutes: 8,
+    sources: ['safren-2010', 'solanto-2010', 'sheeran-2025', 'anthropic-terms-2025', 'openai-data', 'mohw-1925'],
+    blocks: [
+      '這一頁把整門課壓成一張地圖：每個模組最重要的一個動作、卡住時回頭看哪一課，以及哪些內容會過時。可以截圖存起來，每週回顧時看一眼。',
+      { type: 'heading', id: 'map-structure', text: '全書架構' },
+      { type: 'svg', svg: `<svg viewBox="0 0 560 330" role="img" aria-label="全書九個模組：模組零起點、模組一啟動、模組二時間、模組三拆解、模組四規劃、模組五回來、模組六情緒、模組七職場、模組八系統">
+        ${[['0', '起點', '為什麼不是你懶'], ['1', '啟動', '開始動手'], ['2', '時間', '讓時間看得見'], ['3', '拆解', '模糊變下一步'], ['4', '規劃', '一天與一週'], ['5', '回來', '中斷後接得回去'], ['6', '情緒', '任務的一部分'], ['7', '職場', '會議、專案、AI'], ['8', '系統', '組裝與急救']].map(([n, a, b], i) => `<rect x="${10 + (i % 3) * 185}" y="${10 + Math.floor(i / 3) * 107}" width="170" height="95" style="fill:var(--m${n})" class="stroke-ink" stroke-width="4"/><text x="${95 + (i % 3) * 185}" y="${50 + Math.floor(i / 3) * 107}" text-anchor="middle" font-size="16" font-weight="900" class="on-color">模組 ${n}｜${a}</text><text x="${95 + (i % 3) * 185}" y="${78 + Math.floor(i / 3) * 107}" text-anchor="middle" font-size="14" class="on-color">${b}</text>`).join('')}
+      </svg>`, caption: '照順序讀；之後卡住時，直接跳到對應的模組。' },
+      { type: 'svg', svg: `<svg viewBox="0 0 560 200" role="img" aria-label="三層：知道，模組零，為什麼卡住；做到，模組一二三五六，在那一刻做出來；持續，模組四七八，讓系統活下去">
+        <rect x="10" y="30" width="160" height="130" class="fill-surface stroke-ink" stroke-width="4"/>
+        <text x="90" y="72" text-anchor="middle" font-size="18" font-weight="900">知道</text>
+        <text x="90" y="104" text-anchor="middle" font-size="14">模組 0</text>
+        <text x="90" y="132" text-anchor="middle" font-size="14">為什麼卡住</text>
+        <rect x="200" y="30" width="160" height="130" style="fill:var(--m1)" class="stroke-ink" stroke-width="4"/>
+        <text x="280" y="72" text-anchor="middle" font-size="18" font-weight="900" class="on-color">做到</text>
+        <text x="280" y="104" text-anchor="middle" font-size="14" class="on-color">模組 1、2、3、5、6</text>
+        <text x="280" y="132" text-anchor="middle" font-size="14" class="on-color">在那一刻做出來</text>
+        <rect x="390" y="30" width="160" height="130" style="fill:var(--success)" class="stroke-ink" stroke-width="4"/>
+        <text x="470" y="72" text-anchor="middle" font-size="18" font-weight="900" class="on-color">持續</text>
+        <text x="470" y="104" text-anchor="middle" font-size="14" class="on-color">模組 4、7、8</text>
+        <text x="470" y="132" text-anchor="middle" font-size="14" class="on-color">讓系統活下去</text>
+        <g class="stroke-ink" stroke-width="4" fill="none"><path d="M170 95 H192 M360 95 H382"/></g>
+        <polygon points="200,95 190,89 190,101" class="fill-ink"/><polygon points="390,95 380,89 380,101" class="fill-ink"/>
+      </svg>`, caption: '這門課大部分的篇幅在「做到」：多知道一點幫助不大，要在要做的那一刻有支架。' },
+      { type: 'heading', id: 'map-actions', text: '每個模組最重要的一個行動' },
+      { type: 'table', head: ['模組', '最重要的一個行動', '卡住時回頭看'], rows: [
+        ['0 起點', '卡住時先問「卡在哪一段」，不問「我為什麼這麼懶」', '0-1、0-2'],
+        ['1 啟動', '把第一步縮到 2 分鐘，用「如果…就…」掛在情境上', '1-1、1-2'],
+        ['2 時間', '用自己的「預估 vs. 實際」紀錄排時間，乘上倍數', '2-1、2-3'],
+        ['3 拆解', '清單每一行都寫成動詞開頭、一次坐下做得完的下一步', '3-1、3-2'],
+        ['4 規劃', '每週固定回顧，第一步先記下做到的事', '4-3'],
+        ['5 回來', '離開一件事之前，留三行麵包屑', '5-2'],
+        ['6 情緒', '把「我很爛」改寫成「哪一環漏接」，加一個檢查站', '6-1、6-2'],
+        ['7 職場', '會議結束 5 分鐘內讓待辦落地；AI 做草稿、你做決定', '7-1、7-3'],
+        ['8 系統', '先跑最小可行系統，每週只改一處', '8-1、8-2'],
+      ] },
+      { type: 'heading', id: 'map-dated', text: '會過時的內容與更新方式' },
+      { type: 'table', head: ['內容', '為什麼會過時', '怎麼更新'], rows: [
+        ['AI 服務的資料與訓練設定（3-3、7-3）', '條款與設定名稱常改，例如 2025 年 Anthropic 改了個人方案的訓練選項', '每次在新服務貼資料前，先看一次隱私設定；每 3 個月重新查'],
+        ['研究證據（各課的證據框）', '新的整合分析會改變效果大小，例如 2025 年執行意圖的新分析比 2006 年保守', '每課頁尾有查證日期；看到新研究，以最新的整合分析為準'],
+        ['行事曆的縮短會議設定（7-1）', '介面改版會改名稱和位置', '在設定裡搜尋「會議」'],
+        ['求助資源（0-3、8-2）', '電話與服務時間可能調整', '撥打前看衛福部網站；緊急時直接撥 119'],
+      ] },
+      { type: 'heading', id: 'map-inventory', text: '你的系統現在有哪些零件' },
+      '這不是測驗，是盤點：勾起來的是已經在跑的零件，沒勾的就是下一次每週回顧可以加的那一招，一次只加一個。',
+      { type: 'widget', name: 'checklist', props: { key: 'map', items: [
+        '有一個固定的收件匣，而且每天會看',
+        '至少一條每天都在用的「如果…就…」',
+        '有自己的估時紀錄，算過一次倍數',
+        '每天選三件，各有時間盒',
+        '每週回顧排在行事曆上，也有 5 分鐘的最小版本',
+        '離開工作時會留麵包屑',
+        '卡住急救卡（8-2）存在手機或桌上',
+      ] } },
+      { type: 'callout', variant: 'keypoints', title: '怎麼用這一頁', body: ['1. 每週回顧時看一次「最重要的一個行動」，挑一個這週最需要的。', '2. 某個模組的行動一直做不到，就回頭讀表格裡對應的那一課。', '3. 每 3 個月看一次「會過時的內容」，更新你的設定。'] },
+    ],
+  },
+});
+</script>

@@ -1,0 +1,24 @@
+# 系統產生的垃圾檔
+.DS_Store
+._*
+Thumbs.db
+desktop.ini
+
+# 套件與建置暫存
+node_modules/
+*.log
+
+# 金鑰與個人設定
+.env
+.env.*
+.claude/settings.local.json
+.claude/scheduled_tasks.lock
+
+# 素材收件匣：下載的網頁、參考檔、原始素材放這裡，不進 Git
+_inbox/*
+!_inbox/README.md
+
+# 本機工具快取與設定
+.impeccable/
+.agents/
+.codex/

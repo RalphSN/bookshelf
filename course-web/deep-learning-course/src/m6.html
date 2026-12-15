@@ -1,0 +1,236 @@
+<script>
+/* ==========================================================================
+   模組 6：從 RNN 到 Transformer：為什麼需要 attention
+   ========================================================================== */
+defineTerms({
+  'RNN': { en: 'recurrent neural network', def: '一次讀一個 token，把讀過的內容壓進一個隱藏狀態 h，再帶著 h 讀下一個：hₜ＝tanh(W·xₜ＋U·hₜ₋₁＋b)。', example: '逐字讀一句話。', lesson: '6-1' },
+  '隱藏狀態': { en: 'hidden state', def: 'RNN 用來記住「到目前為止讀了什麼」的向量；每讀一個 token 就更新一次。', example: 'h₃ 包含前三個字的資訊。', lesson: '6-1' },
+  '長距離依賴': { en: 'long-range dependency', def: '句子裡相隔很遠的兩個字之間的關係，例如開頭的主詞決定結尾的動詞形式。', example: '「那些我昨天在市場遇到的人…都很友善」。', lesson: '6-2' },
+  'LSTM': { en: 'long short-term memory', def: '加了「閘門」的 RNN：用遺忘閘、輸入閘、輸出閘控制記憶要保留、寫入、輸出多少，比較能記住遠處的資訊。Hochreiter、Schmidhuber 1997。', example: '2010 年代翻譯、語音常用。', lesson: '6-2' },
+  '沿時間反向傳播': { en: 'backpropagation through time, BPTT', def: '把 RNN 在時間上展開成一排，再做一般的反向傳播；梯度每往回一步都乘上同一個遞迴權重。', example: '截斷的 BPTT 每 k 步停止往回傳。', lesson: '6-1' },
+  'FlashAttention': { en: 'FlashAttention', def: '把 attention 切成小塊在 GPU 快取裡算完、不存整個 n×n 分數矩陣的實作；結果不變，記憶體大幅下降。Dao 等 2022。', example: 'PyTorch 的 scaled_dot_product_attention 可以用到這類核心。', lesson: '6-3' },
+  '平行化': { en: 'parallelization', def: '很多計算同時做，不必等前一個做完；GPU 擅長這件事。', example: 'Transformer 訓練時整句一起算。', lesson: '6-3' },
+});
+
+
+const RNN_SVG = `<svg viewBox="0 0 560 230" role="img" aria-label="RNN 展開：同一個單元一個時間點讀一個字，隱藏狀態 h 從左傳到右，每一步都用同一組權重">
+  ${['我', '愛', '台', '北'].map((t, i) => `
+    <rect x="${30 + i * 130}" y="150" width="70" height="44" style="fill:var(--m0)" class="stroke-ink" stroke-width="3"/><text x="${65 + i * 130}" y="178" text-anchor="middle" font-size="16" font-weight="900" class="on-color">${t}</text>
+    <line x1="${65 + i * 130}" y1="150" x2="${65 + i * 130}" y2="116" class="stroke-ink" stroke-width="3"/>
+    <rect x="${30 + i * 130}" y="66" width="70" height="50" style="fill:var(--m2)" class="stroke-ink" stroke-width="3"/><text x="${65 + i * 130}" y="96" text-anchor="middle" font-size="15" font-weight="900" class="on-color">h${'₁₂₃₄'[i]}</text>
+    ${i < 3 ? `<line x1="${100 + i * 130}" y1="91" x2="${160 + i * 130}" y2="91" class="stroke-ink" stroke-width="3"/><path d="M${152 + i * 130} 83 L${164 + i * 130} 91 L${152 + i * 130} 99 Z" class="stroke-ink" style="fill:var(--ink)"/>` : ''}`).join('')}
+  <text x="280" y="40" text-anchor="middle" font-size="15" font-weight="900">每一步：新的 h ＝ tanh(W·字 ＋ U·舊的 h ＋ b)</text>
+  <text x="280" y="222" text-anchor="middle" font-size="13">四個格子是同一個單元在不同時間點；W、U 共用</text>
+</svg>`;
+
+defineLessons({
+  '6-1': {
+    goals: [
+      '寫出 RNN 一步的式子',
+      '用互動算出一串輸入的隱藏狀態',
+      '說出 RNN 為什麼一定要一步接一步算',
+    ],
+    analogy: {
+      text: ['聽人講話時，你邊聽邊在腦中更新一段「目前的理解」：聽到下一個字，就用它修改理解，然後忘掉字本身，只留下理解。', '[[RNN]] 就是這樣讀文字：一次一個 token，把它和上一步的[[隱藏狀態]]混在一起，算出新的隱藏狀態。整句讀完，最後的 h 就是它對整句話的「摘要」。'],
+      limit: ['你的理解可以很豐富，RNN 的 h 是一個固定長度的向量：一句話越長，要塞進同樣大小的空間，前面的細節就越容易被擠掉（6-2）。'],
+    },
+    model: { svg: RNN_SVG, caption: '同一個 RNN 單元，在時間上「展開」成一排；隱藏狀態一路往右傳。' },
+    define: [
+      { term: 'RNN', en: 'RNN', def: 'hₜ＝tanh(W·xₜ＋U·hₜ₋₁＋b)。', example: '一個一個讀。' },
+      { term: '隱藏狀態', en: 'hidden state', def: '到目前為止的摘要。', example: 'hₜ。' },
+      { term: '展開', en: 'unroll', def: '把時間上的迴圈畫成一排，方便做反向傳播。', example: '上圖。' },
+    ],
+    examples: {
+      blocks: [
+        { type: 'svg', svg: `<svg viewBox="0 0 560 180" role="img" aria-label="記憶淡掉：第一個字的資訊在隱藏狀態裡，隨著讀過更多字，比例越來越小">
+  ${[1, 0.76, 0.54, 0.41, 0.32, 0.25].map((h, i) => `<rect x="${30 + i * 85}" y="${130 - h * 100}" width="60" height="${h * 100}" style="fill:var(--m2)" class="stroke-ink" stroke-width="2"/><text x="${60 + i * 85}" y="150" text-anchor="middle" font-size="13">h${'₀₁₂₃₄₅'[i] === '₀' ? '₁' : '₁₂₃₄₅₆'[i]}</text>`).join('')}
+  <text x="280" y="174" text-anchor="middle" font-size="13">第一個字的影響，隨著時間慢慢淡掉（形狀示意，數字見上方拉桿）</text>
+</svg>`, caption: '固定大小的記憶，越後面的字越會蓋掉前面的。' },
+        { type: 'widget', name: 'knobs', props: { title: '一維的 RNN：輸入序列 [1, 0, 0, 0, 0]（實際計算）', sliders: [
+          { id: 'w', label: '輸入權重 W', min: -2, max: 2, step: 0.1, value: 1 },
+          { id: 'u', label: '遞迴權重 U（保留多少舊記憶）', min: -1.5, max: 1.5, step: 0.1, value: 0.8 },
+        ], compute: (v) => {
+          const xs = [1, 0, 0, 0, 0];
+          let h = 0;
+          const rows = xs.map((x, t) => { h = Math.tanh(v.w * x + v.u * h); return { label: `h${t + 1}（輸入 ${x}）`, value: h.toFixed(3), ratio: Math.abs(h) }; });
+          return { rows, note: '只有第一個字有輸入，後面都是 0：h 會隨著時間慢慢淡掉。U 越接近 0，忘得越快；U 接近 1，記得比較久。這就是 RNN 記憶的長短。' };
+        } } },
+        { type: 'table', head: ['', 'RNN', '全連接網路'], rows: [
+          ['輸入長度', '可以任意長，一次讀一個', '固定'],
+          ['權重', '每個時間點共用同一組 W、U', '每個位置各自一組'],
+          ['計算順序', '必須等上一步的 h 算完', '可以全部同時算'],
+        ] },
+        { type: 'code', lang: 'python', title: 'RNN 一步一步讀（示意，NumPy）', code: 'import numpy as np\nW = np.random.randn(16, 8) * 0.1   # 輸入 8 維 → 隱藏 16 維\nU = np.random.randn(16, 16) * 0.1\nb = np.zeros(16)\n\nh = np.zeros(16)\nfor x in sequence:                  # sequence 是一串 8 維向量\n    h = np.tanh(W @ x + U @ h + b)  # 一定要等上一個 h 算完\nsummary = h                         # 整句話的「摘要」' },
+        { type: 'heading', id: 'bptt', text: '深入：RNN 怎麼訓練：沿時間反向傳播' },
+        'RNN 展開成一排之後，就是一個深度等於序列長度的網路。訓練用[[沿時間反向傳播]]：梯度從最後一步一路往回傳，每經過一步都乘上同一個 U。',
+        '因為每一步乘的是同一個矩陣，梯度大小大約跟著 U 最大特徵值的 T 次方走：小於 1 就消失，大於 1 就爆炸（6-2）。一般深網路每層權重不同，還有機會互相抵消；RNN 沒有。',
+        '序列很長時常用截斷的 BPTT：每 k 步就停止往回傳梯度，但隱藏狀態照樣往後帶。省記憶體，代價是模型很難學到超過 k 步的依賴。',
+      ],
+    },
+    mistakes: [
+      { wrong: '以為 RNN 每個時間點有不同的權重。', why: '同一組 W、U 用在每一步。', right: '權重共享，所以可以處理任意長度。' },
+      { wrong: '以為 RNN 可以一次算完整句。', why: '每一步都要上一步的 h。', right: '必須依序算，這是它慢的原因（6-3）。' },
+      { wrong: '以為最後的 h 完整保存了整句話。', why: '固定大小的向量裝不下長句的所有細節。', right: '前面的資訊會被稀釋（6-2）。' },
+    ],
+    practice: [
+      { level: '深入思考', type: 'reveal', q: ['為什麼 RNN 的「權重共享」和 CNN 的「權重共享」是類似的想法？'], answer: [
+        'CNN 在空間上共享：同一個卷積核用在圖片每個位置。RNN 在時間上共享：同一組 W、U 用在每個時間點。',
+        '兩者都假設「同樣的規律可能出現在任何位置」，因此參數少、又能處理不同大小的輸入。',
+      ] },
+    ],
+    keypoints: [
+      'RNN：一次讀一個 token，hₜ＝tanh(Wxₜ＋Uhₜ₋₁＋b)。',
+      '同一組權重用在每個時間點，可以處理任意長度。',
+      '必須依序計算，無法整句一起算。',
+    ],
+    sources: ['lstm'],
+  },
+
+  '6-2': {
+    goals: [
+      '解釋 RNN 為什麼記不住遠處的資訊',
+      '說出 LSTM 的閘門在做什麼',
+      '說明 LSTM 改善了什麼、沒解決什麼',
+    ],
+    analogy: {
+      text: ['傳話遊戲：第一個人說的話，經過 30 個人之後幾乎面目全非。每個人都只聽前一個人，每傳一次就損失一點。', 'RNN 的資訊（和訓練時的梯度）也是這樣一步一步傳：每一步都乘上一些小於 1 的數，距離一遠就消失了，[[長距離依賴]]很難學。[[LSTM]] 加了一條「記憶帶」和三個閘門，讓重要的資訊可以幾乎不變地往後傳。'],
+      limit: ['LSTM 讓資訊能傳得比較遠，但還是要一步一步傳、一步一步算；序列很長時仍然吃力，也無法平行化（6-3）。'],
+    },
+    model: {
+      svg: `<svg viewBox="0 0 560 230" role="img" aria-label="LSTM 的記憶帶：一條橫貫的記憶 c，遺忘閘決定保留多少舊記憶，輸入閘決定寫入多少新資訊，輸出閘決定這一步輸出多少">
+        <line x1="20" y1="70" x2="540" y2="70" style="stroke:var(--m3)" stroke-width="10"/>
+        <text x="30" y="52" font-size="14" font-weight="900">記憶帶 c（可以幾乎不變地往後傳）</text>
+        ${[['遺忘閘', '保留多少舊記憶', 120, 'm7'], ['輸入閘', '寫入多少新資訊', 280, 'm2'], ['輸出閘', '這一步輸出多少', 440, 'm4']].map(([a, b, x, c]) => `<rect x="${x - 70}" y="110" width="140" height="70" style="fill:var(--${c})" class="stroke-ink" stroke-width="3"/><text x="${x}" y="140" text-anchor="middle" font-size="15" font-weight="900" class="on-color">${a}</text><text x="${x}" y="164" text-anchor="middle" font-size="13" class="on-color">${b}</text><line x1="${x}" y1="110" x2="${x}" y2="78" class="stroke-ink" stroke-width="3"/>`).join('')}
+        <text x="280" y="214" text-anchor="middle" font-size="13">每個閘門是一個 sigmoid（0～1），像水龍頭控制流量</text>
+      </svg>`,
+      caption: '遺忘閘接近 1 時，記憶幾乎原封不動往後傳：和殘差的直通路是相似的想法。',
+    },
+    define: [
+      { term: '長距離依賴', en: 'long-range dependency', def: '相隔很遠的字之間的關係。', example: '開頭的主詞與結尾的動詞。' },
+      { term: 'LSTM', en: 'LSTM', def: '有記憶帶與三個閘門的 RNN。', example: '1997。' },
+      { term: '閘門', en: 'gate', def: '用 sigmoid 輸出 0～1 控制流量。', example: '遺忘閘。' },
+    ],
+    examples: {
+      blocks: [
+        { type: 'widget', name: 'knobs', props: { title: '梯度往回傳 T 步剩多少（每步乘上同一個倍數，示意計算）', sliders: [
+          { id: 'T', label: '距離 T（幾個字之前）', min: 1, max: 100, step: 1, value: 20 },
+          { id: 'r', label: '一般 RNN 每步的倍數', min: 0.3, max: 1.2, step: 0.05, value: 0.7 },
+          { id: 'f', label: 'LSTM 遺忘閘（接近 1＝幾乎不忘）', min: 0.8, max: 1, step: 0.01, value: 0.98 },
+        ], compute: (v) => {
+          const rnn = v.r ** v.T; const lstm = v.f ** v.T;
+          const fmt = (x) => (x < 1e-4 || x > 1e4 ? x.toExponential(1) : x.toFixed(4));
+          return { rows: [
+            { label: '一般 RNN', value: fmt(rnn), ratio: Math.min(1, rnn) },
+            { label: 'LSTM 記憶帶', value: fmt(lstm), ratio: Math.min(1, lstm) },
+          ], note: '一般 RNN 的倍數小於 1 時很快消失、大於 1 時爆炸；LSTM 的記憶帶主要乘上遺忘閘，接近 1 時可以傳得遠很多。這是簡化的示意，真實的梯度還和其他項有關。' };
+        } } },
+        { type: 'table', head: ['', 'RNN', 'LSTM', 'Transformer（6-3）'], rows: [
+          ['記得遠處嗎', '很難', '好很多', '直接看得到'],
+          ['能平行訓練嗎', '不能', '不能', '能'],
+          ['年代', '1980 年代起', '1997', '2017'],
+        ] },
+        { type: 'svg', svg: `<svg viewBox="0 0 560 180" role="img" aria-label="長距離依賴的例子：那些我昨天在市場遇到的人都很友善，主詞那些人和後面的都很友善之間隔了很多字">
+          ${['那些', '我', '昨天', '在', '市場', '遇到', '的', '人', '都', '很', '友善'].map((t, i) => `<rect x="${10 + i * 49}" y="70" width="45" height="40" ${[0, 7, 8].includes(i) ? 'style="fill:var(--m4)"' : 'class="fill-surface"'} class="stroke-ink" stroke-width="2"/><text x="${32 + i * 49}" y="96" text-anchor="middle" font-size="13"${[0, 7, 8].includes(i) ? ' font-weight="900" class="on-color"' : ''}>${t}</text>`).join('')}
+          <path d="M32 70 Q220 10 424 70" fill="none" class="stroke-ink" stroke-width="3" stroke-dasharray="6 4"/>
+          <text x="280" y="148" text-anchor="middle" font-size="14">「都」要和遠處的「那些…人」對應</text>
+          <text x="280" y="172" text-anchor="middle" font-size="13">RNN 要把這個資訊一路傳過 7 步</text>
+        </svg>`, caption: '中文、英文都有很多這種關係；句子越長越難。' },
+        { type: 'heading', id: 'gru', text: '深入：GRU，以及 LSTM 的實務細節' },
+        'GRU（Cho 等 2014）把 LSTM 的三個閘門簡化成兩個（更新閘、重置閘），也沒有分開的記憶帶。權重組數從 4 組變 3 組，參數少約四分之一；很多任務上兩者表現接近，沒有一定誰比較好。',
+        '一個常見細節：把遺忘閘的偏差初始化成 1，讓模型一開始預設「記住」，訓練比較穩（Jozefowicz 等 2015 的大規模比較）。',
+        '翻譯時，LSTM 編碼器要把整句壓成一個固定長度的向量交給解碼器，句子一長品質就掉。Bahdanau 等 2014 的 attention 讓解碼器每一步都能回頭看編碼器的每個位置，這就是 6-3 的起點。',
+      ],
+    },
+    mistakes: [
+      { wrong: '以為 LSTM 完全解決了長距離問題。', why: '它改善很多，但仍要一步步傳，而且不能平行。', right: 'Transformer 用 attention 直接連接（6-3）。' },
+      { wrong: '以為閘門是人設定的開關。', why: '閘門的值是根據輸入算出來的，權重是訓練學的。', right: '模型自己學會什麼時候該記、該忘。' },
+      { wrong: '以為梯度只會消失不會爆炸。', why: '倍數大於 1 時會爆炸。', right: '常搭配梯度裁剪（4-4）。' },
+    ],
+    keypoints: [
+      'RNN 一步步傳，遠處的資訊與梯度會消失或爆炸。',
+      'LSTM 用記憶帶與閘門，讓資訊傳得遠很多。',
+      'LSTM 仍要依序計算，不能平行。',
+    ],
+    sources: ['lstm', 'bahdanau', 'gru', 'jozefowicz'],
+  },
+
+  '6-3': {
+    goals: [
+      '比較 RNN 與 attention 在「兩個字之間的距離」',
+      '說明 Transformer 為什麼能平行訓練',
+      '說出 attention 付出的代價',
+    ],
+    analogy: {
+      text: ['RNN 像傳話：第 1 個人的話要經過 99 個人才傳到第 100 個人。attention 像群組聊天：第 100 個人可以直接往上翻，看第 1 個人說了什麼。', 'Bahdanau 等（2014）先把 attention 加在 RNN 上做翻譯；Transformer（2017）乾脆把遞迴拿掉，只用 attention：任何兩個字之間都只差一步，而且整句可以[[平行化]]一起算。'],
+      limit: ['群組聊天每個人都要看全部訊息，人一多就很累：attention 的計算量隨長度的平方成長（第二部 7-2）。這是用計算換距離。'],
+    },
+    model: {
+      svg: `<svg viewBox="0 0 560 240" role="img" aria-label="距離對比：RNN 中第一個字到第六個字要經過五步；attention 中任何兩個字都直接相連，只差一步">
+        <text x="140" y="26" text-anchor="middle" font-size="15" font-weight="900">RNN：要傳 5 步</text>
+        ${[0, 1, 2, 3, 4, 5].map((i) => `<circle cx="${30 + i * 44}" cy="110" r="16" style="fill:var(--m2)" class="stroke-ink" stroke-width="2"/>${i < 5 ? `<line x1="${46 + i * 44}" y1="110" x2="${58 + i * 44}" y2="110" class="stroke-ink" stroke-width="3"/>` : ''}`).join('')}
+        <text x="420" y="26" text-anchor="middle" font-size="15" font-weight="900">attention：直接 1 步</text>
+        ${[0, 1, 2, 3, 4, 5].map((i) => { const a = (i / 6) * 2 * Math.PI; return `<circle cx="${(420 + 70 * Math.cos(a)).toFixed(0)}" cy="${(115 + 70 * Math.sin(a)).toFixed(0)}" r="16" style="fill:var(--m3)" class="stroke-ink" stroke-width="2"/>`; }).join('')}
+        ${[0, 1, 2, 3, 4, 5].flatMap((i) => [0, 1, 2, 3, 4, 5].filter((j) => j > i).map((j) => { const a = (i / 6) * 2 * Math.PI; const b = (j / 6) * 2 * Math.PI; return `<line x1="${(420 + 70 * Math.cos(a)).toFixed(0)}" y1="${(115 + 70 * Math.sin(a)).toFixed(0)}" x2="${(420 + 70 * Math.cos(b)).toFixed(0)}" y2="${(115 + 70 * Math.sin(b)).toFixed(0)}" class="stroke-ink" stroke-width="1.5"/>`; })).join('')}
+        <text x="140" y="220" text-anchor="middle" font-size="13">連線少，但距離遠</text>
+        <text x="420" y="220" text-anchor="middle" font-size="13">每對都連：距離 1，但連線 n² 條</text>
+      </svg>`,
+      caption: '生成文字時還要加因果遮罩（第二部 3-4），只看前面的字。',
+    },
+    define: [
+      { term: '平行化', en: 'parallelization', def: '很多計算同時做。', example: '整句一起算 attention。' },
+      { term: '路徑長度', en: 'path length', def: '兩個位置之間資訊要經過幾步。', example: 'RNN：n；attention：1。' },
+      { term: 'teacher forcing', en: 'teacher forcing', def: '訓練時把正確的前文直接給模型，整句的每個位置同時預測下一個字。', example: '第二部 5-1。' },
+    ],
+    examples: {
+      blocks: [
+        { type: 'table', head: ['情境', '分類', '為什麼'], rows: [
+          ['第 1 個字和第 100 個字之間要傳 99 步', 'RNN／LSTM 的特性', '依序傳遞。'],
+          ['訓練時整句的每個位置可以同時算', 'Transformer 的特性', '沒有依序相依（加因果遮罩即可）。'],
+          ['計算量隨長度的平方成長', 'Transformer 的特性', '每對都要算 attention。'],
+          ['記憶是一個固定大小的隱藏狀態', 'RNN／LSTM 的特性', 'h 的大小固定。'],
+          ['需要另外加位置資訊才知道順序', 'Transformer 的特性', 'attention 本身不分順序（第二部 2-3）。']
+        ] },
+        { type: 'table', head: ['', 'RNN／LSTM', 'Transformer'], rows: [
+          ['兩個字的最遠距離', 'n 步', '1 步'],
+          ['訓練時能否平行', '不能', '能（GPU 友善）'],
+          ['每層計算量', '約 n', '約 n²'],
+          ['順序資訊', '天生就有', '要加位置編碼'],
+        ], caption: '平行化讓 Transformer 能在大量 GPU 上訓練到很大的規模，這是它取代 RNN 的主因之一。' },
+        { type: 'svg', svg: `<svg viewBox="0 0 560 170" role="img" aria-label="時間線：2014 Bahdanau 在 RNN 上加 attention；2017 Transformer 只用 attention；之後的 GPT、Claude 等 LLM 都建在 Transformer 上">
+          <line x1="40" y1="80" x2="520" y2="80" class="stroke-ink" stroke-width="4"/>
+          ${[[90, '1997', 'LSTM'], [230, '2014', 'RNN＋attention'], [370, '2017', 'Transformer'], [480, '之後', 'LLM']].map(([x, y, n]) => `<circle cx="${x}" cy="80" r="9" style="fill:var(--m3)" class="stroke-ink" stroke-width="3"/><text x="${x}" y="58" text-anchor="middle" font-size="14" font-weight="900">${y}</text><text x="${x}" y="110" text-anchor="middle" font-size="13">${n}</text>`).join('')}
+          <text x="280" y="152" text-anchor="middle" font-size="13">第二部整卷講的就是最右邊這一格</text>
+        </svg>`, caption: '出處：Hochreiter、Schmidhuber 1997；Bahdanau 等 2014；Vaswani 等 2017。' },
+        { type: 'widget', name: 'knobs', props: { title: '序列長度 n 的代價（實際計算，一層一個 attention 頭）', sliders: [
+          { id: 'n', label: '序列長度 n', min: 128, max: 32768, step: 128, value: 1024 },
+        ], compute: (v) => {
+          const pairs = v.n * v.n;
+          const mb = (pairs * 4) / 1e6;
+          return { rows: [
+            { label: 'RNN：必須依序算的步數', value: v.n.toLocaleString('en-US'), ratio: v.n / 32768 },
+            { label: 'RNN：第 1 個字到最後一個字的路徑', value: `${(v.n - 1).toLocaleString('en-US')} 步`, ratio: (v.n - 1) / 32768 },
+            { label: 'attention：任兩個字的路徑', value: '1 步', ratio: 1 / 32768 },
+            { label: 'attention 分數矩陣的格數 n²', value: pairs.toLocaleString('en-US'), ratio: pairs / (32768 * 32768) },
+            { label: '分數矩陣存成 float32（MB）', value: mb.toFixed(1), ratio: mb / 4295 },
+          ], note: 'n＝1,024：分數矩陣 1,048,576 格，約 4.2 MB。拉到 32,768：約 4,295 MB，一層一頭就超過 4 GB，這是 FlashAttention 不把整個矩陣存下來的原因。' };
+        } } },
+        { type: 'heading', id: 'attn-now', text: '深入：n² 的代價，現在怎麼處理' },
+        '[[FlashAttention]]（Dao 等 2022）不改變 attention 的結果，也不減少乘法次數。它把計算切成小塊在 GPU 晶片上的快取記憶體裡做完，不把 n×n 的分數矩陣寫回顯示記憶體，記憶體從和 n² 成正比降到和 n 成正比，也因為少搬資料而變快。',
+        '乘法次數的 n² 還在，所以也有人回頭做遞迴：Mamba（Gu、Dao 2023）這類狀態空間模型像 RNN 一樣用固定大小的狀態，成本隨長度線性成長，訓練時又能用平行掃描（parallel scan）在 GPU 上平行算。現在也有把 attention 層和這類層混用的混合模型。',
+        '推論時 Transformer 也有自己的「記憶」：KV 快取，存每個讀過的 token 的 key 與 value（第二部 7-2）。差別是它隨長度變大，RNN 的 h 永遠固定大小，這正是兩種架構取捨的核心。',
+      ],
+    },
+    mistakes: [
+      { wrong: '以為 Transformer 處理長文完全沒有成本。', why: 'attention 的計算隨長度平方成長。', right: '長 context 很貴（第二部 7-2、第五部）。' },
+      { wrong: '以為 attention 是 Transformer 才有的發明。', why: '2014 年就加在 RNN 上用了。', right: 'Transformer 的創新是「只用 attention」。' },
+      { wrong: '以為 RNN 已經完全沒人用。', why: '某些即時、資源受限的場景仍有用途，也有新的遞迴架構在研究。', right: '依任務與資源選擇。' },
+    ],
+    keypoints: [
+      'RNN 距離遠、不能平行；attention 任兩點一步、可以平行。',
+      '代價是計算量隨長度平方成長。',
+      'Transformer＝老技巧（殘差、正規化、優化器）＋只用 attention。',
+    ],
+    sources: ['bahdanau', 'transformer', 'lstm', 'flashattention', 'mamba'],
+  },
+});
+</script>

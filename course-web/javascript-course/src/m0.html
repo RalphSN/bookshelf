@@ -1,0 +1,351 @@
+<script>
+/* ==========================================================================
+   模組 0：JavaScript 在哪裡跑
+   ========================================================================== */
+defineTerms({
+  'ECMAScript': { en: 'ECMAScript', def: 'JavaScript 的正式語言規格，由 Ecma International 的 TC39 委員會每年發布一版。', example: 'ECMAScript 2026 在 2026-06-30 通過，是第 17 版。' },
+  '引擎': { en: 'JavaScript engine', def: '讀懂並執行 JavaScript 的程式。它只懂語言本身，不懂畫面或檔案。', example: 'Chrome 與 Node.js 用 V8，Safari 用 JavaScriptCore，Firefox 用 SpiderMonkey。' },
+  '執行環境': { en: 'runtime', def: '把引擎包起來、再加上各種設備（API）的整個平台。', example: '瀏覽器、Node.js 都是執行環境。' },
+  'API': { en: 'application programming interface', def: '別人寫好、提供給你呼叫的功能。', example: '`document.querySelector`、`fs.readFile`、`fetch`。' },
+  'Node.js': { en: 'Node.js', def: '在瀏覽器以外執行 JavaScript 的執行環境，用 V8 引擎，另外提供讀檔、網路、行程等設備。', example: '`node 檔名.mjs` 執行一支程式。' },
+  'LTS': { en: 'long-term support', def: '長期支援版：會持續收到安全性修正好幾年，正式工作建議用這種版本。', example: '截至 2026-10-29，Node.js 26 是 Active LTS（2026-10-28 起），24 已轉為 Maintenance LTS。' },
+  'Console': { en: 'console', def: '開發者工具裡的「主控台」分頁，可以看 `console.log` 的輸出、錯誤，也能直接輸入程式執行。', example: 'Chrome 按 F12（macOS 是 ⌥⌘I）打開開發者工具，點 Console。' },
+  'ES 模組': { en: 'ES module, ESM', def: '用 `import`／`export` 組織的 JavaScript 檔案；預設是嚴格模式。', example: 'Node.js 把副檔名 `.mjs` 的檔案當成 ES 模組。' },
+  '呼叫堆疊': { en: 'call stack', def: '目前正在執行、還沒結束的函式，一層一層疊起來的清單。錯誤訊息下面那幾行 `at …` 就是它。', example: '`a()` 呼叫 `b()`，`b()` 裡出錯，堆疊會列出 `at b`、`at a`。' },
+});
+
+defineTerms({
+  'source map': { en: 'source map', def: '記錄「壓縮或編譯後的位置」對應到「原始碼哪一行」的檔案；開發者工具與 Node.js 靠它把錯誤位置翻回原始碼。', example: '`app.min.js:1:48213` 透過 source map 顯示成 `cart.ts:42:7`。' },
+  'WinterTC': { en: 'WinterTC (Ecma TC55)', def: 'Ecma 的第 55 號技術委員會，協調 Node.js、Deno、Cloudflare Workers 等非瀏覽器執行環境要共同提供哪些 Web API。', example: '2025-12 發布 ECMA-429「Minimum Common Web API」。' },
+});
+
+defineLessons({
+  '0-1': {
+    goals: [
+      '分清楚 ECMAScript、引擎、執行環境三者各負責什麼',
+      '把一個 API 歸類成「語言本身」「只有瀏覽器」「只有 Node.js」或「兩邊都有」',
+      '解釋為什麼同一段程式在瀏覽器能跑、在 Node.js 卻報錯',
+    ],
+    analogy: {
+      text: ['同一份滷肉飯食譜交給兩個朋友：一個在家裡的廚房，有瓦斯爐、烤箱、電鍋；一個在露營區，只有卡式爐。「切丁、拌炒、燉煮」兩個人都做得到；但食譜如果寫了「放進烤箱烤 10 分鐘」，露營的朋友就卡住了，不是他不會做菜，而是那間廚房沒有烤箱。'],
+      limit: ['真正的廚師會變通，引擎不會：規格怎麼寫，它就怎麼做，連你覺得「很怪」的行為都照規格來。另外，兩間廚房都有的設備（例如計時器）是各自做的，細節可能不同：`setTimeout` 在瀏覽器回傳一個數字，在 Node.js 回傳一個物件。'],
+    },
+    model: {
+      svg: `<svg viewBox="0 0 560 400" role="img" aria-label="三層架構：最上面是你寫的程式；中間是引擎，只懂 ECMAScript；下面分成兩個執行環境，左邊瀏覽器有 document、localStorage，右邊 Node.js 有 fs、process；兩邊都有 setTimeout、fetch">
+        <rect x="130" y="10" width="300" height="56" class="fill-surface stroke-ink" stroke-width="4"/>
+        <text x="280" y="46" text-anchor="middle" font-size="22" font-weight="900">你寫的程式（.js）</text>
+        <rect x="70" y="110" width="420" height="70" style="fill:var(--m0)" class="stroke-ink" stroke-width="4"/>
+        <text x="280" y="142" text-anchor="middle" font-size="22" font-weight="900" class="on-color">引擎（V8 等）</text>
+        <text x="280" y="168" text-anchor="middle" font-size="18" class="on-color">只懂 ECMAScript</text>
+        <rect x="10" y="230" width="255" height="150" style="fill:var(--m2)" class="stroke-ink" stroke-width="4"/>
+        <text x="137" y="264" text-anchor="middle" font-size="22" font-weight="900" class="on-color">瀏覽器</text>
+        <text x="30" y="302" font-size="18" class="on-color">document</text>
+        <text x="30" y="332" font-size="18" class="on-color">localStorage</text>
+        <text x="30" y="362" font-size="18" class="on-color">setTimeout、fetch</text>
+        <rect x="295" y="230" width="255" height="150" style="fill:var(--m3)" class="stroke-ink" stroke-width="4"/>
+        <text x="422" y="264" text-anchor="middle" font-size="22" font-weight="900" class="on-color">Node.js</text>
+        <text x="315" y="302" font-size="18" class="on-color">fs（讀寫檔案）</text>
+        <text x="315" y="332" font-size="18" class="on-color">process</text>
+        <text x="315" y="362" font-size="18" class="on-color">setTimeout、fetch</text>
+        <g class="stroke-ink" stroke-width="4"><path d="M280 66 V110 M200 180 V205 H137 V230 M360 180 V205 H422 V230"/></g>
+      </svg>`,
+      caption: '引擎在中間，只懂語言本身；需要畫面、檔案、計時、網路時，呼叫它所在的那個環境提供的 API。',
+      blocks: [
+        '[[ECMAScript]] 是規格，[[引擎]]照規格執行程式，[[執行環境]]把引擎包起來，再加上各種設備（[[API]]）。你寫的 TypeScript 編譯後也是 JavaScript，所以這一層一層的分工，在你的 TS 專案裡完全一樣。',
+        { type: 'table', caption: '常見的引擎與執行環境（截至 2026-10）', head: ['執行環境', '引擎', '只有它有的設備'], rows: [
+          ['Chrome、Edge', 'V8', '`document`、`window`、`localStorage`'],
+          ['Safari', 'JavaScriptCore', '同上'],
+          ['Firefox', 'SpiderMonkey', '同上'],
+          ['[[Node.js]]', 'V8', '`fs`、`process`、`node:test`'],
+        ] },
+      ],
+    },
+    define: [
+      { term: 'ECMAScript', en: 'ECMAScript', def: 'JavaScript 的語言規格。定義變數、函式、物件、Promise 這些語言本身的東西，不包含畫面、檔案、網路。', example: 'ECMAScript 2026（第 17 版）在 2026-06-30 通過。' },
+      { term: '引擎', en: 'JavaScript engine', def: '把程式碼解析、編譯、執行的程式。只懂 ECMAScript。', example: 'V8、JavaScriptCore、SpiderMonkey。' },
+      { term: '執行環境', en: 'runtime', def: '引擎＋一組設備（API）。程式能做什麼，取決於它在哪個執行環境。', example: '瀏覽器能改網頁，Node.js 能讀寫硬碟。' },
+    ],
+    examples: {
+      compare: [{
+        title: '同一行程式，兩個環境',
+        kind: '瀏覽器 vs Node.js',
+        code: true,
+        badLabel: '在 Node.js 執行',
+        goodLabel: '在瀏覽器執行',
+        bad: '{{1:document}}.title = "練習";\n// ReferenceError: document is not defined',
+        good: '{{1:document}}.title = "練習";\n// 分頁標題變成「練習」',
+        badResult: 'Node.js 沒有網頁，也就沒有 `document`。',
+        goodResult: '瀏覽器有 `document`，這行程式就能改分頁標題。',
+        why: ['`document` 是瀏覽器提供的設備，不是語言本身'],
+      }],
+      blocks: [
+        { type: 'widget', name: 'runner', props: {
+          title: '這個小框是瀏覽器環境',
+          code: "console.log(typeof document);\nconsole.log(typeof process);\nconsole.log(Math.max(3, 9, 4));",
+        } },
+        { type: 'svg', svg: `<svg viewBox="0 0 560 250" role="img" aria-label="同一段程式在兩個環境的結果：typeof document 在瀏覽器是 object、在 Node.js 是 undefined；typeof process 在瀏覽器是 undefined、在 Node.js 是 object；Math.max 兩邊都是 9">
+          <rect x="10" y="10" width="200" height="50" class="fill-surface stroke-ink" stroke-width="4"/>
+          <text x="110" y="42" text-anchor="middle" font-size="18" font-weight="900">程式</text>
+          <rect x="215" y="10" width="165" height="50" style="fill:var(--m2)" class="stroke-ink" stroke-width="4"/>
+          <text x="297" y="42" text-anchor="middle" font-size="18" font-weight="900" class="on-color">瀏覽器</text>
+          <rect x="385" y="10" width="165" height="50" style="fill:var(--m3)" class="stroke-ink" stroke-width="4"/>
+          <text x="467" y="42" text-anchor="middle" font-size="18" font-weight="900" class="on-color">Node.js</text>
+          <text x="20" y="102" font-size="17" class="mono">typeof document</text>
+          <text x="297" y="102" text-anchor="middle" font-size="17" class="mono">object</text>
+          <text x="467" y="102" text-anchor="middle" font-size="17" class="mono">undefined</text>
+          <text x="20" y="152" font-size="17" class="mono">typeof process</text>
+          <text x="297" y="152" text-anchor="middle" font-size="17" class="mono">undefined</text>
+          <text x="467" y="152" text-anchor="middle" font-size="17" class="mono">object</text>
+          <text x="20" y="202" font-size="17" class="mono">Math.max(3, 9, 4)</text>
+          <text x="297" y="202" text-anchor="middle" font-size="17" class="mono">9</text>
+          <text x="467" y="202" text-anchor="middle" font-size="17" class="mono">9</text>
+        </svg>`, caption: '語言本身的功能（Math.max）兩邊一樣；環境的設備（document、process）各有各的。Node.js 的結果是 2026-10-14 在 Node.js 22.13 實測。' },
+        { type: 'table', head: ['情境', '分類', '為什麼'], rows: [
+          ['`Array.prototype.map`', '語言本身', '處理陣列只靠引擎就做得到，寫在 ECMAScript 規格裡。'],
+          ['`document.querySelector`', '只有瀏覽器', '找網頁上的元素，需要有網頁，只有瀏覽器有。'],
+          ['`fs.readFile`', '只有 Node.js', '讀硬碟上的檔案，瀏覽器為了安全不允許，只有 Node.js 提供。'],
+          ['`JSON.parse`', '語言本身', '把文字解析成物件，是語言本身的功能。'],
+          ['`fetch`', '兩個環境都有', '發網路請求是環境的設備，不是語言本身；瀏覽器一直有，Node.js 18 起也內建。'],
+          ['`setTimeout`', '兩個環境都有', 'ECMAScript 裡沒有計時器；瀏覽器和 Node.js 各自實作了一個。']
+        ] },
+        { type: 'heading', id: 'deep-runtimes', text: '深入：「兩邊都有」的 API 是誰規定的' },
+        '`fetch`、`setTimeout`、`URL`、`TextEncoder` 不在 ECMAScript 裡，它們的規格來自 WHATWG 與 W3C 的 Web 標準。瀏覽器照這些規格做；Node.js、Deno、Bun 這些伺服器端執行環境則是「挑一部分來做」，所以同名 API 的細節可能不同（例如 0-1 比喻提到的 `setTimeout` 回傳值）。',
+        '為了讓同一段程式能在更多環境跑，Ecma 在 2025 年成立 [[WinterTC]]（TC55），並在 2025-12 發布 ECMA-429「Minimum Common Web API」，列出伺服器端環境應該共同提供的 Web API 子集。截至 2026-10，各環境的符合程度仍在補測試，不能假設「清單上有就一定一樣」。',
+        { type: 'table', caption: '常見執行環境與引擎（截至 2026-10）', head: ['執行環境', '引擎', '適合什麼'], rows: [
+          ['Node.js', 'V8', '伺服器、命令列工具、建置工具；生態系最大'],
+          ['Deno', 'V8', '預設沙盒權限、內建 TypeScript'],
+          ['Bun', 'JavaScriptCore', '啟動快、內建打包與測試'],
+          ['Cloudflare Workers 等邊緣平台', 'V8', '在 CDN 節點跑短小的請求處理；沒有 `fs`'],
+        ] },
+        '判斷環境時，問「這個功能在不在」而不是「這是哪個環境」：`typeof fetch === "function"` 比判斷瀏覽器名稱可靠。所有環境共通的全域物件寫 `globalThis`（ES2020），不要寫 `window` 或 `global`。',
+      ],
+    },
+    mistakes: [
+      { wrong: '以為瀏覽器能跑的程式，Node.js 一定也能跑。', why: '語法一樣，但只要用到 `document`、`window`、`localStorage`，在 Node.js 就會得到 `ReferenceError`。', right: '看到 `is not defined` 而名字沒打錯時，先問「這個環境有沒有這個設備」。' },
+      { wrong: '以為 `setTimeout`、`console.log` 是 JavaScript 語言的一部分。', why: 'ECMAScript 規格裡沒有計時器，也沒有 console；它們是環境提供的，只是兩邊都有。', right: '把「兩邊都有」和「語言本身」分開記：環境各自實作，細節可能不同。' },
+      { wrong: '以為規格一通過，新功能就能直接用。', why: '要等引擎實作、等使用者更新瀏覽器或 Node.js。例如 ES2026 的 `Math.sumPrecise`，截至 2026-10 Node.js 還沒有。', right: '用新功能前查支援表（9-2 新功能地圖）。' },
+    ],
+    practice: [
+      { level: '深入思考', type: 'reveal', q: ['你要寫一個函式 `detectRuntime()`，在瀏覽器回傳 `"browser"`、在 Node.js 回傳 `"node"`，而且在任何環境呼叫都不能拋出錯誤。為什麼不能直接寫 `if (window)`？要怎麼寫？'], answer: [
+        '在 Node.js 直接讀 `window` 會拋出 `ReferenceError`，整支程式就停了。',
+        '改用 `typeof`：`typeof window !== "undefined"` 對不存在的名字只會得到字串 `"undefined"`，不會報錯。Node.js 可以用 `typeof process !== "undefined" && typeof process.versions.node === "string"` 判斷。',
+      ] },
+    ],
+    keypoints: [
+      'ECMAScript 是規格，引擎照規格執行，執行環境再加上各種設備。',
+      'document、localStorage 只有瀏覽器有；fs、process 只有 Node.js 有；setTimeout、fetch 兩邊都有但各自實作。',
+      '新功能要等引擎實作與使用者更新，用之前先查支援表。',
+    ],
+    sources: ['ecma-2026', 'tc39-finished', 'mdn-js', 'wintertc'],
+  },
+
+  '0-2': {
+    goals: [
+      '安裝 Node.js LTS，並確認版本',
+      '在 Node.js 與瀏覽器 Console 各執行一次程式',
+      '知道 `.mjs` 代表 ES 模組',
+    ],
+    analogy: {
+      text: ['學開車有兩個地方可以練：駕訓班的場地（瀏覽器的 Console）隨時開門、不用準備，適合試一兩個動作；自己的車（Node.js）要先買、先領牌，但可以載東西上路，適合真的做事。'],
+      limit: ['駕訓班和自己的車操作方式差不多，但這兩個地方的「設備」不一樣（0-1）：Console 裡有 document，Node.js 裡有 fs。而且 Console 一按 Enter 就執行一行，Node.js 是一次執行整個檔案。'],
+    },
+    model: {
+      svg: `<svg viewBox="0 0 560 330" role="img" aria-label="兩條執行路線：左邊是瀏覽器，按 F12 打開開發者工具，點 Console，輸入一行按 Enter；右邊是 Node.js，把程式存成 l02.mjs，在終端機輸入 node l02.mjs，看到輸出">
+        <rect x="10" y="10" width="255" height="50" style="fill:var(--m2)" class="stroke-ink" stroke-width="4"/>
+        <text x="137" y="43" text-anchor="middle" font-size="20" font-weight="900" class="on-color">瀏覽器 Console</text>
+        <rect x="10" y="90" width="255" height="50" class="fill-surface stroke-ink" stroke-width="4"/>
+        <text x="137" y="122" text-anchor="middle" font-size="18">按 F12（⌥⌘I）</text>
+        <rect x="10" y="170" width="255" height="50" class="fill-surface stroke-ink" stroke-width="4"/>
+        <text x="137" y="202" text-anchor="middle" font-size="18">點 Console 分頁</text>
+        <rect x="10" y="250" width="255" height="50" class="fill-surface stroke-ink" stroke-width="4"/>
+        <text x="137" y="282" text-anchor="middle" font-size="18">打一行，按 Enter</text>
+        <rect x="295" y="10" width="255" height="50" style="fill:var(--m3)" class="stroke-ink" stroke-width="4"/>
+        <text x="422" y="43" text-anchor="middle" font-size="20" font-weight="900" class="on-color">Node.js</text>
+        <rect x="295" y="90" width="255" height="50" class="fill-surface stroke-ink" stroke-width="4"/>
+        <text x="422" y="122" text-anchor="middle" font-size="18">存成 l02.mjs</text>
+        <rect x="295" y="170" width="255" height="50" class="fill-surface stroke-ink" stroke-width="4"/>
+        <text x="422" y="202" text-anchor="middle" font-size="18" class="mono">node l02.mjs</text>
+        <rect x="295" y="250" width="255" height="50" class="fill-surface stroke-ink" stroke-width="4"/>
+        <text x="422" y="282" text-anchor="middle" font-size="18">看終端機的輸出</text>
+        <g class="stroke-ink" stroke-width="4"><path d="M137 60 V90 M137 140 V170 M137 220 V250 M422 60 V90 M422 140 V170 M422 220 V250"/></g>
+      </svg>`,
+      caption: '左邊適合試一兩行；右邊適合寫成檔案、重複執行。這門課的「試試看」小框，就是放在網頁裡的左邊那條路。',
+      blocks: [
+        '安裝 [[Node.js]] 時選 **[[LTS]]** 版本。截至 2026-10-29，Active LTS 是 Node.js 26（2026-10-28 起）；Node.js 24 從 2026-10-20 起轉為 Maintenance LTS，仍有安全性修正。兩個都可以用來上這門課，新安裝選 26。',
+        { type: 'widget', name: 'checklist', props: { key: 'setup', items: [
+          '到 nodejs.org 下載 LTS 安裝程式並安裝',
+          '打開終端機，輸入 `node --version`，看到 `v24` 或 `v26` 開頭的版本號',
+          '建一個資料夾放練習檔，例如 `js-lab`',
+          '在 Chrome 或 Safari 按 F12（macOS 是 ⌥⌘I）打開 [[Console]]',
+        ] } },
+      ],
+    },
+    define: [
+      { term: 'Node.js', en: 'Node.js', def: '在瀏覽器以外執行 JavaScript 的環境。', example: '`node l02.mjs` 執行一個檔案。' },
+      { term: 'LTS', en: 'long-term support', def: '長期支援版，會持續收到安全性修正，正式工作與學習都建議用它。', example: 'Node.js 26（2026-10-28 起為 Active LTS）。' },
+      { term: 'ES 模組', en: 'ES module', def: '用 import／export 組織的檔案。Node.js 看到 `.mjs` 副檔名就當成 ES 模組，而且是嚴格模式。', example: '這門課的範例都存成 `.mjs`。' },
+    ],
+    examples: {
+      compare: [{
+        title: '同一支程式，兩種存法',
+        kind: '.js vs .mjs',
+        code: true,
+        badLabel: 'hello.js（沒有其他設定時）',
+        goodLabel: 'hello.mjs',
+        bad: "import os from 'node:os';\nconsole.log(os.platform());\n// Node.js 要先{{1:猜}}這是哪種檔案",
+        good: "import os from 'node:os';\nconsole.log(os.platform());\n// {{1:不用猜}}，一定是 ES 模組",
+        badResult: '沒有 package.json 設定時，`.js` 預設是舊式的 CommonJS（7-1 會解釋）。較新的 Node.js 看到 `import` 會自動改用 ES 模組規則（2026-10-14 在 Node.js 22.13 實測可以執行），但舊版會直接報 `SyntaxError`。',
+        goodResult: '`.mjs` 在任何版本都一定是 ES 模組，行為最穩定。',
+        why: ['副檔名告訴 Node.js 用哪種規則讀這個檔案，不必讓它猜'],
+      }],
+      blocks: [
+        { type: 'code', lang: 'javascript', title: 'l02.mjs', code: "console.log('Hello, JavaScript');\nconsole.log(Math.max(3, 9, 4));" },
+        { type: 'code', lang: 'bash', title: '終端機', code: "node l02.mjs\n# Hello, JavaScript\n# 9" },
+        { type: 'widget', name: 'runner', props: {
+          title: '也可以直接在這裡跑',
+          code: "console.log('Hello, JavaScript');\nconsole.log(Math.max(3, 9, 4));\nconsole.log(`現在是 ${new Date().getFullYear()} 年`);",
+        } },
+        { type: 'svg', svg: `<svg viewBox="0 0 560 220" role="img" aria-label="Node.js 版本狀態：22 是 Maintenance LTS，維護到 2027-04；24 從 2026-10-20 起是 Maintenance LTS；26 從 2026-10-28 起是 Active LTS">
+          <rect x="10" y="20" width="170" height="70" style="fill:var(--neutral)" class="stroke-ink" stroke-width="4"/>
+          <text x="95" y="50" text-anchor="middle" font-size="22" font-weight="900" class="on-color">Node 22</text>
+          <text x="95" y="76" text-anchor="middle" font-size="16" class="on-color">維護到 2027-04</text>
+          <rect x="195" y="20" width="170" height="70" style="fill:var(--m3)" class="stroke-ink" stroke-width="4"/>
+          <text x="280" y="50" text-anchor="middle" font-size="22" font-weight="900" class="on-color">Node 24</text>
+          <text x="280" y="76" text-anchor="middle" font-size="16" class="on-color">維護中的 LTS</text>
+          <rect x="380" y="20" width="170" height="70" style="fill:var(--m0)" class="stroke-ink" stroke-width="4"/>
+          <text x="465" y="50" text-anchor="middle" font-size="22" font-weight="900" class="on-color">Node 26</text>
+          <text x="465" y="76" text-anchor="middle" font-size="16" class="on-color">目前的 LTS</text>
+          <rect x="10" y="130" width="540" height="70" class="fill-surface stroke-ink" stroke-width="4"/>
+          <text x="280" y="160" text-anchor="middle" font-size="18" font-weight="900">學這門課：24 或 26 都可以</text>
+          <text x="280" y="186" text-anchor="middle" font-size="16">本站範例在 Node.js 22.13 實測</text>
+        </svg>`, caption: '截至 2026-10-29 的 Node.js 版本狀態（來源：Node.js 官方版本頁）。' },
+        { type: 'heading', id: 'deep-release', text: '深入：Node.js 的版本節奏與切換版本' },
+        '到 Node.js 26 為止，偶數版是 LTS、奇數版只活 6 個月。官方版本頁寫明：**Node.js 27 起改成一年一版**，每個大版本先當 6 個月 Current、再 6 個月 Alpha，然後進入 LTS。所以「偶數才是 LTS」這個口訣之後不再成立，選版本一律看官方版本頁標的狀態。',
+        { type: 'table', caption: 'Node.js 版本狀態（2026-10-29 查證，來源：Node.js 官方版本頁）', head: ['版本', '狀態', '要注意'], rows: [
+          ['20', '已停止支援（2026-04）', '不再有安全性修正，應升級'],
+          ['22', 'Maintenance LTS', '只收重大修正，支援到 2027-04'],
+          ['24', 'Maintenance LTS（2026-10-20 起）', '可以繼續用，新專案改選 26'],
+          ['26', 'Active LTS（2026-10-28 起）', '目前建議的版本；內建 Temporal'],
+        ] },
+        '同時維護好幾個專案時，用版本管理工具切換：macOS 常用 `nvm` 或 `fnm`，Windows 用 `fnm` 或 `nvm-windows`。在專案根目錄放一個 `.nvmrc`（內容例如 `26`），團隊每個人切到同一版，避免「我電腦上可以跑」。',
+        '寫練習檔時可以用 `node --watch l02.mjs`：存檔就自動重跑，省掉一直按上鍵。它在 Node.js 22 起是穩定功能。',
+      ],
+    },
+    mistakes: [
+      { wrong: '在 Node.js 的程式裡寫 `alert("嗨")`，結果報錯。', why: '`alert` 是瀏覽器的設備（彈出視窗），Node.js 沒有畫面。', right: '在 Node.js 用 `console.log` 輸出到終端機。' },
+      { wrong: '在終端機直接輸入 `console.log("嗨")`。', why: '終端機看的是 shell 指令，不是 JavaScript；它會說找不到這個指令。', right: '把程式存成檔案再用 `node 檔名.mjs` 執行，或輸入 `node` 進入互動模式再打。' },
+      { wrong: '安裝了 Node.js 的 Current 版本（奇數或剛發布的版本）來做正式專案。', why: 'Current 版本更新快，支援期短，適合嘗鮮。', right: '學習與正式專案都選 LTS。' },
+    ],
+    keypoints: [
+      '學習與正式專案都安裝 Node.js 的 LTS 版本，用 `node --version` 確認。',
+      '試一兩行用 Console 或本站的「試試看」；寫成檔案用 `node 檔名.mjs` 執行。',
+      '`.mjs` 代表 ES 模組，`import` 可以直接用，而且是嚴格模式。',
+    ],
+    sources: ['node-releases', 'mdn-console', 'mdn-modules'],
+  },
+
+  '0-3': {
+    goals: [
+      '從錯誤訊息讀出種類、說明、位置三件事',
+      '說出程式出錯時，前面和後面的程式會不會執行',
+      '用 `console.log`、`console.table`、`console.error` 觀察程式',
+    ],
+    analogy: {
+      text: ['錯誤訊息像醫院的檢驗報告：最上面一行是診斷（哪一類問題），旁邊是說明（具體哪裡不對），下面是「在哪裡採的檢體」（哪個檔案、第幾行）。看不懂的人只看到一堆紅字，看得懂的人三秒就知道要去哪裡找。'],
+      limit: ['檢驗報告是醫生寫的，會挑重點；錯誤訊息是程式產生的，有時候「位置」指的是問題被發現的地方，不一定是問題真正的起點（例如變數在上面就被設錯了）。'],
+    },
+    model: {
+      svg: `<svg viewBox="0 0 560 300" role="img" aria-label="錯誤訊息解剖：第一部分是錯誤種類 ReferenceError，第二部分是說明 consol is not defined，第三部分是位置 l03.mjs 第 2 行第 1 個字元，第四部分是呼叫堆疊 at 開頭的幾行">
+        <rect x="10" y="10" width="540" height="110" style="fill:var(--code-bg)" class="stroke-ink" stroke-width="4"/>
+        <text x="30" y="50" font-size="18" class="mono" style="fill:var(--run-err)">ReferenceError: consol is not defined</text>
+        <text x="30" y="90" font-size="18" class="mono" style="fill:var(--code-ink)">at file:///…/l03.mjs:2:1</text>
+        <rect x="10" y="150" width="170" height="130" style="fill:var(--m1)" class="stroke-ink" stroke-width="4"/>
+        <text x="95" y="190" text-anchor="middle" font-size="20" font-weight="900" class="on-color">種類</text>
+        <text x="95" y="222" text-anchor="middle" font-size="16" class="on-color">哪一類問題</text>
+        <rect x="195" y="150" width="170" height="130" style="fill:var(--m0)" class="stroke-ink" stroke-width="4"/>
+        <text x="280" y="190" text-anchor="middle" font-size="20" font-weight="900" class="on-color">說明</text>
+        <text x="280" y="222" text-anchor="middle" font-size="16" class="on-color">具體哪裡不對</text>
+        <rect x="380" y="150" width="170" height="130" style="fill:var(--m2)" class="stroke-ink" stroke-width="4"/>
+        <text x="465" y="190" text-anchor="middle" font-size="20" font-weight="900" class="on-color">位置</text>
+        <text x="465" y="222" text-anchor="middle" font-size="16" class="on-color">檔名:行:字元</text>
+        <g class="stroke-ink" stroke-width="4"><path d="M95 120 V150 M280 120 V150 M465 120 V150"/></g>
+      </svg>`,
+      caption: '先看種類、再看說明、最後看位置。2:1 是「第 2 行、第 1 個字元」。',
+      blocks: [
+        '程式由上往下一行一行執行，**出錯就停在那一行**：上面已經執行的不會被收回，下面的沒有機會執行。錯誤訊息底下那幾行 `at …` 是[[呼叫堆疊]]，告訴你錯誤發生時，是哪些函式一層一層呼叫進來的。',
+        { type: 'table', caption: '最常見的四種錯誤', head: ['種類', '意思', '常見原因'], rows: [
+          ['`ReferenceError`', '用了一個不存在的名字', '打錯字、環境沒有這個設備（0-1）、宣告前就使用（2-2）'],
+          ['`TypeError`', '對錯的型別做了事', '對 `undefined` 讀屬性、呼叫不是函式的東西'],
+          ['`SyntaxError`', '語法寫錯，連執行都沒開始', '少了括號、引號沒關'],
+          ['`RangeError`', '數值超出允許範圍', '`new Array(-1)`、遞迴太深'],
+        ] },
+      ],
+    },
+    define: [
+      { term: '錯誤種類', en: 'error type', def: '錯誤物件的 `name`，告訴你是哪一類問題。', example: '`ReferenceError`、`TypeError`、`SyntaxError`。' },
+      { term: '呼叫堆疊', en: 'call stack', def: '出錯當下，正在執行、還沒結束的函式清單，由內到外列出。', example: '`at b (l03.mjs:5:9)` 下一行 `at a (l03.mjs:2:3)`：a 呼叫了 b，b 裡面出錯。' },
+      { term: 'console', en: 'console', def: '執行環境提供的除錯輸出工具。', example: '`console.log` 一般輸出、`console.error` 錯誤輸出、`console.table` 把陣列印成表格。' },
+    ],
+    examples: {
+      compare: [{
+        title: '執行到哪裡為止？',
+        kind: '出錯前 vs 出錯後',
+        code: true,
+        badLabel: '程式',
+        goodLabel: '實際輸出（Node.js 22.13）',
+        bad: "console.log('第 1 行');\n{{1:consol}}.log('第 2 行');\nconsole.log('第 3 行');",
+        good: "第 1 行\nReferenceError: {{1:consol}} is not defined\n    at file:///…/l03.mjs:2:1",
+        badResult: '第 2 行把 console 打成 consol。',
+        goodResult: '第 1 行印出來了；第 3 行沒有機會執行。',
+        why: ['錯誤說明裡會引用出問題的那個名字，直接拿它回去搜尋程式碼'],
+      }],
+      blocks: [
+        { type: 'widget', name: 'runner', props: {
+          title: '找出錯在哪裡',
+          code: "console.log('開始');\nconst scores = [80, 92, 75];\nconsole.log(Math.max(...scores));\nconsole.log(scores.lenght.toFixed(0));\nconsole.log('結束');",
+        } },
+        { type: 'svg', svg: `<svg viewBox="0 0 560 230" role="img" aria-label="三種 console 輸出：console.log 一般文字；console.error 紅色錯誤；console.table 把陣列印成有欄位的表格">
+          <rect x="10" y="10" width="170" height="200" class="fill-surface stroke-ink" stroke-width="4"/>
+          <text x="95" y="48" text-anchor="middle" font-size="18" font-weight="900" class="mono">log</text>
+          <text x="95" y="96" text-anchor="middle" font-size="16">一般輸出</text>
+          <text x="95" y="130" text-anchor="middle" font-size="16">看值是多少</text>
+          <rect x="195" y="10" width="170" height="200" style="fill:var(--danger-soft)" class="stroke-ink" stroke-width="4"/>
+          <text x="280" y="48" text-anchor="middle" font-size="18" font-weight="900" class="mono on-color">error</text>
+          <text x="280" y="96" text-anchor="middle" font-size="16" class="on-color">錯誤輸出</text>
+          <text x="280" y="130" text-anchor="middle" font-size="16" class="on-color">紅色、可篩選</text>
+          <rect x="380" y="10" width="170" height="200" style="fill:var(--m5)" class="stroke-ink" stroke-width="4"/>
+          <text x="465" y="48" text-anchor="middle" font-size="18" font-weight="900" class="mono on-color">table</text>
+          <text x="465" y="96" text-anchor="middle" font-size="16" class="on-color">陣列變表格</text>
+          <text x="465" y="130" text-anchor="middle" font-size="16" class="on-color">一眼比較欄位</text>
+        </svg>`, caption: '三個最常用的 console 方法。本站的小框把 table 簡化成一般輸出；要看表格，請在瀏覽器 Console 或 Node.js 試。' },
+        { type: 'heading', id: 'deep-stack', text: '深入：堆疊追蹤什麼時候不可靠' },
+        '堆疊追蹤是引擎「盡量」提供的資訊，不是語言規格的一部分。實務上有三種情況會讓它看起來怪怪的：',
+        { type: 'table', head: ['情況', '你會看到', '怎麼辦'], rows: [
+          ['呼叫太深', 'V8 預設只保留 10 層 `at …`', 'Node.js 加 `--stack-trace-limit=50`，或在程式開頭設 `Error.stackTraceLimit = 50`'],
+          ['非同步', '`await` 之後的錯誤會有 `at async 函式名`；但 `setTimeout`、事件的回呼看不到「是誰排的」', '在排程的地方加 log，或用開發者工具的 async 呼叫堆疊'],
+          ['程式被壓縮或編譯過', '位置變成 `app.min.js:1:48213`、TypeScript 的行號對不上', '產生 [[source map]]；Node.js 執行時加 `--enable-source-maps`'],
+        ] },
+        '還有一個原則：錯誤訊息指的是「問題被發現的地方」。像 `Cannot read properties of undefined (reading \'name\')`，真正的原因通常在更早的地方：某個值本來就不該是 undefined。從錯誤那一行往回追「這個值從哪裡來」，比在錯誤那一行加 `?.` 掩蓋問題更有用。',
+      ],
+    },
+    mistakes: [
+      { wrong: '看到紅字就從最下面那行開始讀。', why: '最下面通常是執行環境內部的程式（例如 `node:internal/…`），跟你的程式無關。', right: '從第一行的種類與說明開始，再找第一個指向你自己檔案的 `at`。' },
+      { wrong: '以為出錯時整支程式都沒執行。', why: '只有 `SyntaxError` 會在執行前就擋下；其他錯誤都是執行到那一行才發生，前面的已經做完了。', right: '看輸出停在哪裡，就知道錯誤發生在哪兩行之間。' },
+      { wrong: '除錯時到處加 `console.log`，修好後忘了刪。', why: '留下的除錯輸出會干擾正式環境的紀錄，也會洩漏資料。', right: '修好就刪；需要更深入時改用斷點（7-4）。' },
+    ],
+    practice: [
+      { level: '深入思考', type: 'reveal', q: ['一支程式只印出「開始」，接著出現 `RangeError: Invalid array length`。你會怎麼一步一步找到原因？'], answer: [
+        '1. 種類是 RangeError：某個數值超出允許範圍。說明提到 array length：有地方建立了長度不合法的陣列（例如負數或非整數）。',
+        '2. 看位置找到那一行，通常是 `new Array(n)` 或設定 `arr.length = n`。',
+        '3. 在那一行之前 `console.log(n)` 看 n 實際是多少，再往前追它怎麼算出來的。',
+      ] },
+    ],
+    keypoints: [
+      '錯誤訊息先看種類、再看說明、最後看「檔名:行:字元」。',
+      '程式執行到出錯那一行就停：前面的已經執行，後面的不會執行；只有 SyntaxError 會在一開始就擋下。',
+      'console.log 看值、console.error 印錯誤、console.table 把陣列印成表格；除錯完要刪掉。',
+    ],
+    sources: ['mdn-errors', 'mdn-console'],
+  },
+});
+</script>

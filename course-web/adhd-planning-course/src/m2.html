@@ -1,0 +1,272 @@
+<script>
+/* ==========================================================================
+   模組 2：讓時間看得見
+   ========================================================================== */
+defineTerms({
+  '計畫謬誤': { en: 'planning fallacy', def: 'Kahneman 與 Tversky 提出：人預估自己完成一件事要多久時，常常估太少，即使過去經驗告訴他會更久。', example: '每次都覺得「報告兩小時寫完」，每次都寫了五小時。' },
+  '時間盲': { en: 'time blindness', def: '對時間流逝、未來的截止日不太有感覺的狀態。這是描述 ADHD 常見經驗的說法，不是正式診斷名詞。', example: '以為只滑了 5 分鐘手機，其實過了 40 分鐘。' },
+  '時間盒': { en: 'timeboxing', def: '先決定給一件事多少時間，用看得見的計時器框住，時間到就停下來檢查。', example: '「回 email：25 分鐘」。' },
+  '校正倍數': { en: 'correction factor', def: '用自己的紀錄算出「實際時間 ÷ 預估時間」的典型值，之後的預估都乘上它。', example: '倍數 ×1.8：覺得要 1 小時的事，排 1 小時 50 分。' },
+  '外部觀點': { en: 'outside view', def: '預估時先看「同類的事過去通常花多久」，再調整這一次的特殊之處；相對於只看這一次計畫的內部觀點。', example: '「過去三份提案都寫了 3 小時以上，這次也先排 3 小時。」' },
+  '過度專注': { en: 'hyperfocus', def: '描述 ADHD 常見經驗的說法：對有興趣的事專注到忘了時間和身體需求；不是正式診斷名詞，研究還少。', example: '修一個 bug 修到晚上 9 點，才發現沒吃晚餐。' },
+  '緩衝': { en: 'buffer', def: '刻意留在計畫裡、沒有排事情的時間，用來吸收延誤和意外。', example: '兩個會議之間留 15 分鐘。' },
+});
+
+defineLessons({
+  '2-1': {
+    goals: [
+      '說出為什麼預估的時間常常不夠',
+      '分清楚「所有人都會的低估」和 ADHD 多出來的那一部分',
+      '開始記錄自己的「預估 vs. 實際」',
+    ],
+    analogy: {
+      text: ['開車時，路邊的里程牌讓你知道離目的地還有多遠。如果拿掉所有里程牌、儀表板也壞了，你只能憑感覺：常常以為「快到了」，其實還很遠。對時間沒感覺（[[時間盲]]）就像開在沒有里程牌的路上。'],
+      limit: ['開車可以裝一次導航就好；對時間的感覺沒辦法一次修好。所以接下來兩課要做的，是在需要的那一刻把「里程牌」放回去：看得見的計時器、你自己的估時倍數。'],
+    },
+    model: {
+      svg: `<svg viewBox="0 0 560 240" role="img" aria-label="預估與實際的落差：所有人都會低估，這是計畫謬誤；ADHD 的時間估計誤差再多一些；兩者加起來，預估的時間常常不夠">
+        <rect x="10" y="20" width="200" height="50" style="fill:var(--m2)" class="stroke-ink" stroke-width="4"/>
+        <text x="110" y="52" text-anchor="middle" font-size="16" font-weight="900" class="on-color">預估 1 小時</text>
+        <rect x="10" y="100" width="380" height="50" class="fill-surface stroke-ink" stroke-width="4"/>
+        <text x="200" y="132" text-anchor="middle" font-size="16" font-weight="900">實際：所有人都會低估</text>
+        <rect x="10" y="180" width="540" height="50" style="fill:var(--danger-soft)" class="stroke-ink" stroke-width="4"/>
+        <text x="280" y="212" text-anchor="middle" font-size="16" font-weight="900" class="on-color">再加上：ADHD 的時間估計誤差</text>
+      </svg>`,
+      caption: '示意圖，長度不是精確比例。重點是：預估不夠用，不是你一個人的問題，但你可能要多留一點。',
+      blocks: [
+        { type: 'callout', variant: 'tip', title: '證據：研究支持（時間知覺）／未查證（計畫謬誤在 ADHD 是否更嚴重）', body: ['2022 年的整合分析（55 篇）發現，ADHD 在時間估計上的誤差有小到中等程度的增加；成人的研究結果比較不一致。[[計畫謬誤]]是所有人都會有的低估。「ADHD 的計畫謬誤比一般人更嚴重」這次沒有查到直接研究，所以這門課不這樣說。'] },
+        '時間不夠用通常有兩個來源：**一開始就估太少**（計畫謬誤＋估計誤差），以及**做的過程中沒感覺時間在流逝**（時間盲）。2-2 處理後者，2-3 處理前者。',
+      ],
+    },
+    define: [
+      { term: '計畫謬誤', en: 'planning fallacy', def: '預估自己完成任務的時間時常常估太少。', example: '覺得週報 30 分鐘寫完，實際寫了 1 小時。' },
+      { term: '時間盲', en: 'time blindness', def: '對時間流逝和未來截止日沒什麼感覺（描述性說法）。', example: '以為才開始 10 分鐘，已經過了 1 小時。' },
+      { term: '預估 vs. 實際紀錄', en: 'estimate log', def: '每次做事前寫下預估、做完寫下實際，累積成你自己的資料。', example: '「回 email：預估 10 分、實際 25 分」。' },
+    ],
+    examples: {
+      compare: [{
+        title: '排明天的行程',
+        kind: '憑感覺 vs. 看紀錄',
+        badLabel: '憑感覺排',
+        goodLabel: '先看過去的紀錄',
+        bad: '「寫提案{{1:應該 2 小時}}，下午 2 點到 4 點，4 點開會。」',
+        good: '「上次寫提案{{1:實際花了 3.5 小時}}，這次排 1 點到 4 點半，會議改 5 點。」',
+        badResult: '3 點半才寫到一半，帶著沒寫完的焦慮去開會。',
+        goodResult: '時間大致夠，就算還是超過，也只超過一點點。',
+        why: ['用自己的紀錄，不用感覺'],
+      }],
+      blocks: [
+        { type: 'svg', svg: `<svg viewBox="0 0 560 220" role="img" aria-label="現在和之後的距離感：今天的事感覺很近很清楚，下週的事感覺模糊，一個月後的事幾乎感覺不到">
+          <rect x="10" y="20" width="200" height="180" style="fill:var(--m2)" class="stroke-ink" stroke-width="4"/>
+          <text x="110" y="70" text-anchor="middle" font-size="18" font-weight="900" class="on-color">今天</text>
+          <text x="110" y="120" text-anchor="middle" font-size="15" class="on-color">很清楚、很急</text>
+          <rect x="230" y="50" width="150" height="150" class="fill-surface stroke-ink" stroke-width="4"/>
+          <text x="305" y="100" text-anchor="middle" font-size="17" font-weight="900">下週</text>
+          <text x="305" y="140" text-anchor="middle" font-size="14">有點模糊</text>
+          <rect x="400" y="90" width="150" height="110" class="fill-surface stroke-ink" stroke-width="4"/>
+          <text x="475" y="130" text-anchor="middle" font-size="17" font-weight="900">一個月後</text>
+          <text x="475" y="170" text-anchor="middle" font-size="14">幾乎沒感覺</text>
+        </svg>`, caption: '這就是 0-2 的「距離」槓桿：越遠的事，現在越感覺不到。' },
+        { type: 'widget', name: 'estimator', props: {} },
+        { type: 'heading', id: 'deep-planning-fallacy', text: '深入：為什麼過去的經驗沒有教會我們' },
+        'Buehler、Griffin 與 Ross（1994）請大學生預估論文什麼時候寫完：平均預估 33.9 天，實際花了 55.5 天。只有約三成在自己預估的日期前完成，連「最壞情況」的預估也只有不到一半做到。',
+        '原因之一是預估時只想著「這一次」的計畫，把過去的延誤當成特例：「上次是因為生病」。改用[[外部觀點]]：先問「這類事情過去通常花多久」，再調整這一次的特殊之處。',
+        '時間知覺的研究結果也因作業而異，成人研究並不一致（見上方證據框）。所以不要拿任何平均數字當自己的倍數，你自己的紀錄才是最適合你的資料（2-3）。',
+      ],
+    },
+    mistakes: [
+      { wrong: '每次超時都告訴自己「下次會更快」。', why: '這正是計畫謬誤：忽略過去的經驗。', right: '看紀錄，用過去實際花的時間來排。' },
+      { wrong: '只記「預估」，不記「實際」。', why: '沒有實際時間就沒辦法校正。', right: '做完當下花 10 秒記下實際時間。' },
+      { wrong: '把估太少當成「我能力不好」。', why: '所有人都會低估；這是要用工具補的，不是要自責的。', right: '把它當資料，用來算倍數（2-3）。' },
+    ],
+    practice: [
+      { level: '深入思考', type: 'reveal', q: ['主管問你「這個功能幾天可以做完？」你直覺想說 3 天。用這一課的觀念，你可以怎麼回答，才不會又答應一個做不到的時間？'], answer: [
+        '先不要當場給數字：「我先看一下過去類似的任務花了多久，下午回覆你。」然後查自己的紀錄，用實際時間乘上校正倍數（2-3），再加緩衝。',
+        '如果一定要當場回答，可以給範圍：「大概 4 到 6 天，我下午再確認。」範圍比單一數字誠實，也比較不會變成壓力。',
+      ] },
+    ],
+    today: {
+      minutes: 2,
+      task: ['把今天做的一件事記進上面的估時紀錄：預估多久、實際多久。從今天起，每天記一筆就好。'],
+    },
+    keypoints: [
+      '所有人都會低估時間（計畫謬誤）；ADHD 的時間估計誤差可能再多一些。',
+      '時間不夠用有兩個來源：一開始估太少、做的時候沒感覺時間在流逝。',
+      '用自己的「預估 vs. 實際」紀錄排行程，不要用感覺。',
+    ],
+    sources: ['timeblind-2022', 'timeperc-2023', 'buehler-1994'],
+  },
+
+  '2-2': {
+    goals: [
+      '用看得見的計時器把時間放在外面',
+      '用時間盒替一件事框出開始和結束',
+      '把提醒放在「要做的那一刻」',
+    ],
+    analogy: {
+      text: ['煮泡麵時，你不會一直盯著時鐘算 3 分鐘，而是設一個計時器，然後放心去做別的。[[時間盒]]就是替每件事設一個看得見的計時器：時間交給它管，你只管做。'],
+      limit: ['泡麵 3 分鐘一到就一定要拿起來；工作的時間盒到了不一定要停，而是停下來看一下：做到哪了？要不要再給一盒？'],
+    },
+    model: {
+      svg: `<svg viewBox="0 0 560 230" role="img" aria-label="看不見的時間和看得見的時間：時間在腦中時，只能憑感覺，常常不知不覺過了很久；時間放在外面，例如倒數的色塊，一眼就知道還剩多少">
+        <rect x="10" y="10" width="265" height="210" style="fill:var(--danger-soft)" class="stroke-ink" stroke-width="4"/>
+        <text x="142" y="46" text-anchor="middle" font-size="18" font-weight="900" class="on-color">時間在腦中</text>
+        <text x="142" y="110" text-anchor="middle" font-size="15" class="on-color">憑感覺</text>
+        <text x="142" y="150" text-anchor="middle" font-size="14" class="on-color">不知不覺過了很久</text>
+        <rect x="285" y="10" width="265" height="210" style="fill:var(--success)" class="stroke-ink" stroke-width="4"/>
+        <text x="417" y="46" text-anchor="middle" font-size="18" font-weight="900" class="on-color">時間在外面</text>
+        <rect x="315" y="90" width="205" height="34" class="fill-surface stroke-ink" stroke-width="3"/>
+        <rect x="317" y="92" width="120" height="30" style="fill:var(--m2)"/>
+        <text x="417" y="170" text-anchor="middle" font-size="14" class="on-color">一眼就知道還剩多少</text>
+      </svg>`,
+      caption: '[[外在化]]時間：把「還剩多少」從腦中搬到眼前。',
+      blocks: [
+        { type: 'callout', variant: 'tip', title: '證據：理論＋治療手冊', body: ['把時間放在外面，來自 Barkley 模型的推論（行為被「現在」主導，所以要把未來與時間帶到現在看得見的地方），也是 ADHD 認知行為治療常用的做法。單獨效果沒有被分開測量。'] },
+        { type: 'widget', name: 'timebox', props: {} },
+      ],
+    },
+    define: [
+      { term: '時間盒', en: 'timeboxing', def: '先決定給多少時間，用計時器框住，到點停下來檢查。', example: '「整理發票：10 分鐘」。' },
+      { term: '看得見的計時器', en: 'visual timer', def: '能看到「剩下多少」的計時器，例如會變小的色塊或指針。', example: '這一課上面的倒數。' },
+      { term: '在要做的那一刻提醒', en: 'point-of-performance cue', def: '提醒出現的時間和地點，就是要行動的那一刻。', example: '提醒內容寫「打開報告檔」，而不是「報告」。' },
+    ],
+    examples: {
+      compare: [{
+        title: '提醒怎麼寫',
+        kind: '只有名稱 vs. 帶著第一步',
+        badLabel: '只有名稱',
+        goodLabel: '帶著第一步',
+        bad: '下午 3:00 提醒：「{{1:報告}}」',
+        good: '下午 3:00 提醒：「{{1:打開報告檔，寫第二段的三個數字}}」',
+        badResult: '看到「報告」兩個字，想到整件事，又滑掉提醒。',
+        goodResult: '提醒本身就是第一步，看到就能做。',
+        why: ['提醒要帶著第一步'],
+      }],
+      blocks: [
+        { type: 'svg', svg: `<svg viewBox="0 0 560 230" role="img" aria-label="一天的時間盒：上午九點到九點二十五回信，九點半到十一點寫提案，十一點到十一點十五留緩衝，下午固定一盒處理雜事">
+          <rect x="10" y="10" width="540" height="46" style="fill:var(--m2)" class="stroke-ink" stroke-width="4"/>
+          <text x="30" y="40" font-size="15" font-weight="900" class="on-color">09:00–09:25　回信（一盒）</text>
+          <rect x="10" y="66" width="540" height="46" style="fill:var(--m3)" class="stroke-ink" stroke-width="4"/>
+          <text x="30" y="96" font-size="15" font-weight="900" class="on-color">09:30–11:00　寫提案（三盒，中間站起來）</text>
+          <rect x="10" y="122" width="540" height="46" class="fill-surface stroke-ink" stroke-width="4"/>
+          <text x="30" y="152" font-size="15" font-weight="900">11:00–11:15　緩衝（不排事）</text>
+          <rect x="10" y="178" width="540" height="46" style="fill:var(--m4)" class="stroke-ink" stroke-width="4"/>
+          <text x="30" y="208" font-size="15" font-weight="900" class="on-color">14:00–14:25　雜事集中一盒</text>
+        </svg>`, caption: '每一盒都有開始、有結束；盒子之間留一點空。' },
+        { type: 'heading', id: 'deep-timebox-length', text: '深入：25 分鐘是規定，還是習慣？' },
+        '25 分鐘來自番茄鐘工作法（Pomodoro Technique），是 Francesco Cirillo 在 1980 年代用廚房計時器發展出來的個人做法，不是研究算出來的最佳長度。',
+        'Biwer 等人（2023）比較大學生自己決定休息和固定休息（讀 24 分、休 6 分）：自己決定的人讀得比較久、休息也比較長，但比較疲倦、分心，兩組完成的量差不多。2025 年另一個研究卻發現固定休息讓疲勞上升得比較快，所以長度沒有標準答案，用你的紀錄調。',
+        '對常出現[[過度專注]]的人，時間盒的「到點」反而最重要：那可能是幾小時裡唯一讓你抬頭的提示。到點不一定要停，但要做一次 5-1 的檢查：吃飯了嗎？這是我今天要做的事嗎？',
+      ],
+    },
+    mistakes: [
+      { wrong: '設一個 3 小時的時間盒，打算一次做完。', why: '盒子太大，又變回看不見盡頭的時間。', right: '用 25–50 分鐘一盒，盒子之間站起來動一下。' },
+      { wrong: '計時器放在手機裡，螢幕是關的。', why: '看不見就沒有外在化的效果。', right: '放在視線裡：桌上的計時器、螢幕角落的倒數。' },
+      { wrong: '時間到就覺得「失敗了，還沒做完」。', why: '時間盒的目的是讓你停下來檢查，不是要求做完。', right: '時間到：留一行麵包屑，決定要不要再給一盒。' },
+    ],
+    today: {
+      minutes: 3,
+      task: ['把明天的一個提醒改寫成「帶著第一步」的版本，並替明天最重要的一件事排一個 25 分鐘的時間盒。現在就把它放進行事曆。'],
+    },
+    keypoints: [
+      '把時間放在外面：用看得見「還剩多少」的計時器。',
+      '時間盒有開始也有結束；到點是檢查點，不是死線。',
+      '提醒要帶著第一步，而且出現在要做的那一刻。',
+    ],
+    sources: ['barkley-1997', 'safren-2010', 'biwer-2023'],
+  },
+
+  '2-3': {
+    goals: [
+      '用自己的紀錄算出估時校正倍數',
+      '把倍數用在下一次的預估',
+      '在計畫裡放進緩衝',
+    ],
+    analogy: {
+      text: ['如果你的體重計固定少 2 公斤，你不用換一台，只要每次看到數字加 2 就好。你的估時也是一台「固定偏差」的儀器：知道它通常差多少，就能每次自動修正。'],
+      limit: ['體重計的偏差是固定的；估時的偏差會因任務不同而不同。所以倍數要用同類型的任務算，而且要持續更新。'],
+    },
+    model: {
+      svg: `<svg viewBox="0 0 560 230" role="img" aria-label="校正倍數的算法：記錄每次的實際時間除以預估時間，取中位數，例如一點八；下次預估一小時的事，排一小時又五十分鐘">
+        <rect x="10" y="10" width="170" height="210" class="fill-surface stroke-ink" stroke-width="4"/>
+        <text x="95" y="50" text-anchor="middle" font-size="16" font-weight="900">① 記錄</text>
+        <text x="95" y="110" text-anchor="middle" font-size="14">實際 ÷ 預估</text>
+        <text x="95" y="140" text-anchor="middle" font-size="14">至少 3 筆</text>
+        <rect x="195" y="10" width="170" height="210" style="fill:var(--m2)" class="stroke-ink" stroke-width="4"/>
+        <text x="280" y="50" text-anchor="middle" font-size="16" font-weight="900" class="on-color">② 取中位數</text>
+        <text x="280" y="120" text-anchor="middle" font-size="24" font-weight="900" class="on-color">×1.8</text>
+        <rect x="380" y="10" width="170" height="210" style="fill:var(--success)" class="stroke-ink" stroke-width="4"/>
+        <text x="465" y="50" text-anchor="middle" font-size="16" font-weight="900" class="on-color">③ 下次乘上</text>
+        <text x="465" y="110" text-anchor="middle" font-size="14" class="on-color">覺得 60 分鐘</text>
+        <text x="465" y="140" text-anchor="middle" font-size="14" class="on-color">→ 排 110 分鐘</text>
+      </svg>`,
+      caption: '用中位數而不是平均：一次特別慘的紀錄不會把倍數拉得太誇張。',
+      blocks: [
+        { type: 'callout', variant: 'tip', title: '證據：依據計畫謬誤研究的推論', body: ['用過去實際時間校正預估，是針對[[計畫謬誤]]的常見建議（參考過去類似任務的實際結果）。在 ADHD 族群單獨測試這個方法的研究，這次沒有查到。'] },
+        { type: 'widget', name: 'estimator', props: {} },
+      ],
+    },
+    define: [
+      { term: '校正倍數', en: 'correction factor', def: '實際 ÷ 預估的中位數。', example: '×1.8 代表你通常需要預估的 1.8 倍。' },
+      { term: '中位數', en: 'median', def: '把數字排好後最中間的那一個，不容易被極端值拉走。', example: '1.2、1.8、4.0 的中位數是 1.8。' },
+      { term: '緩衝', en: 'buffer', def: '計畫裡刻意不排事的時間。', example: '兩件事之間留 15 分鐘。' },
+    ],
+    examples: {
+      compare: [{
+        title: '排下午的工作',
+        kind: '排滿 vs. 校正加緩衝',
+        badLabel: '照感覺排滿',
+        goodLabel: '乘上倍數，再留緩衝',
+        bad: '13:00 簡報（{{1:1 小時}}）、14:00 報表（1 小時）、15:00 開會',
+        good: '13:00 簡報（{{1:1 小時 50 分}}）、緩衝 10 分、15:00 開會、報表移到明天',
+        badResult: '簡報做到 14:40，報表沒做，開會遲到。',
+        goodResult: '做得完的事都做完了，沒做的事一開始就排到明天。',
+        why: ['乘上倍數後，排不下的事一開始就看得出來'],
+      }],
+      blocks: [
+        { type: 'svg', svg: `<svg viewBox="0 0 560 220" role="img" aria-label="緩衝放在哪裡：會議之間、截止日之前、一天的最後，三個地方各留一段空白">
+          <rect x="10" y="10" width="170" height="200" style="fill:var(--m2)" class="stroke-ink" stroke-width="4"/>
+          <text x="95" y="56" text-anchor="middle" font-size="16" font-weight="900" class="on-color">會議之間</text>
+          <text x="95" y="120" text-anchor="middle" font-size="14" class="on-color">10–15 分鐘</text>
+          <rect x="195" y="10" width="170" height="200" style="fill:var(--m2)" class="stroke-ink" stroke-width="4"/>
+          <text x="280" y="56" text-anchor="middle" font-size="16" font-weight="900" class="on-color">截止日之前</text>
+          <text x="280" y="120" text-anchor="middle" font-size="14" class="on-color">給自己早一天的</text>
+          <text x="280" y="146" text-anchor="middle" font-size="14" class="on-color">假截止日</text>
+          <rect x="380" y="10" width="170" height="200" style="fill:var(--m2)" class="stroke-ink" stroke-width="4"/>
+          <text x="465" y="56" text-anchor="middle" font-size="16" font-weight="900" class="on-color">一天的最後</text>
+          <text x="465" y="120" text-anchor="middle" font-size="14" class="on-color">30 分鐘不排事</text>
+        </svg>`, caption: '緩衝不是浪費，是讓計畫不會一碰就碎的地方。' },
+        { type: 'heading', id: 'deep-factor-limits', text: '深入：倍數什麼時候會失準' },
+        'Kruger 與 Evans（2004）發現，把任務拆成步驟再估，估計會變長、低估變少；後續研究結果不完全一致，結果越難預料的任務越有幫助。實務上，倍數和拆步驟（3-2）可以一起用：先拆、再乘。',
+        { type: 'table', head: ['情況', '為什麼會失準', '怎麼做'], rows: [
+          ['第一次做的新任務', '沒有同類的紀錄', '先拆步驟估，再多留緩衝；做完開始記錄'],
+          ['要等別人回覆的任務', '延誤來自等待，不是你做得慢', '把等待時間另外列，不乘倍數'],
+          ['紀錄少於 5 筆', '中位數還不穩定', '先用，每週回顧時更新'],
+        ] },
+        '大型工程也有同樣的問題：找一群類似專案的實際結果來估，叫參考類別預測（reference class forecasting）。你的估時紀錄就是個人版的參考類別，也就是 2-1 的[[外部觀點]]。',
+      ],
+    },
+    mistakes: [
+      { wrong: '算出倍數後，覺得「太誇張了」，偷偷打折。', why: '打折就回到計畫謬誤。', right: '先照倍數排一週，看實際結果再調。' },
+      { wrong: '所有任務共用一個倍數。', why: '寫東西和回信的偏差可能差很多。', right: '常做的幾類任務各記各的，或至少分「創作型」和「例行型」。' },
+      { wrong: '行程排得滿滿的，一點空都不留。', why: '任何一個延誤都會推倒後面所有的事。', right: '在會議之間、截止日之前、一天最後留緩衝。' },
+    ],
+    practice: [
+      { level: '深入思考', type: 'reveal', q: ['你的團隊總是延誤。用這一課的觀念，提出一個不用責怪任何人、可以在下次專案就開始用的做法。'], answer: [
+        '每個人在任務卡上同時記「預估」和「實際」；每月回顧一次，算出團隊在不同類型任務的倍數。下次估時直接乘上倍數，再在里程碑之前留緩衝。',
+        '這把延誤從「誰不夠努力」變成「我們的估計工具需要校正」，比較容易得到大家配合。',
+      ] },
+    ],
+    today: {
+      minutes: 3,
+      task: ['補齊估時紀錄到 3 筆，算出你的第一個校正倍數。用它重排明天的一件事，並在那件事後面留 15 分鐘緩衝。'],
+    },
+    keypoints: [
+      '校正倍數＝實際 ÷ 預估的中位數，用你自己的紀錄算。',
+      '下次預估乘上倍數；乘完排不下，就一開始拿掉一件。',
+      '在會議之間、截止日之前、一天最後放緩衝。',
+    ],
+    sources: ['timeblind-2022', 'timeperc-2023', 'kruger-2004'],
+  },
+});
+</script>

@@ -1,0 +1,367 @@
+<script>
+/* ==========================================================================
+   模組 5：本地部署實作，加上晶片與資料中心產業概況（台灣在其中的位置）
+   ========================================================================== */
+defineTerms({
+  '本地部署': { en: 'local deployment', def: '在自己的電腦或伺服器上跑開放權重的模型，不經過雲端 API。', example: '用 Ollama 在 Mac 上跑 8B 模型。', lesson: '5-1' },
+  'Ollama': { en: 'Ollama', def: '在 macOS、Windows、Linux 上下載與執行開放模型的工具，提供命令列與本機 API（localhost:11434），MIT 授權。', example: 'ollama run gemma4。', lesson: '5-1' },
+  'llama.cpp': { en: 'llama.cpp', def: '用 C/C++ 寫的開放模型推論引擎，支援 1.5～8 位元量化與 Apple Silicon，MIT 授權。', example: '讀取 GGUF 檔。', lesson: '5-1' },
+  '晶圓代工': { en: 'foundry', def: '替別人製造晶片的工廠；設計公司畫好電路，交給代工廠生產。', example: '台積電 2Q26 市占 72.5%。', lesson: '5-2' },
+  '先進封裝': { en: 'advanced packaging', def: '把 GPU 晶片和 HBM 等多顆晶片緊密封裝在一起的技術，AI 晶片高度依賴它。', example: '台積電的 CoWoS。', lesson: '5-2' },
+  'CoWoS': { en: 'Chip on Wafer on Substrate', def: '台積電的先進封裝技術：把 GPU 晶片和好幾疊 HBM 並排放在一片矽中介層上，再接到基板；晶片之間的連線又短又密。', example: 'H100、Blackwell、Rubin 都用這類封裝。', lesson: '5-2' },
+  'PUE': { en: 'Power Usage Effectiveness', def: '資料中心總用電 ÷ 機器本身用電；越接近 1 代表散熱等額外用電越少。', example: 'PUE 1.2：每 1 度給機器，另用 0.2 度在散熱等。', lesson: '5-3' },
+  '液冷': { en: 'liquid cooling', def: '用液體帶走晶片熱量的散熱方式；高功率 AI 機櫃越來越常用。', example: '直接貼在晶片上的冷板。', lesson: '5-3' },
+});
+
+
+const LOCAL_GPUS = [
+  { name: 'M4 Pro 64 GB', gb: 48, note: 'M4 Pro 最高 64 GB 統一記憶體、273 GB/s；預設約 75% 可給 GPU（第三方說法）。' },
+  { name: '消費級 24 GB', gb: 24, note: '24 GB 是消費級顯示卡常見的上限等級（示意）。' },
+  { name: '筆電 16 GB', gb: 10, note: '16 GB 記憶體的筆電，扣掉系統與其他程式，保守估 10 GB 可用（示意）。' },
+];
+
+const CHAIN_SVG = `<svg viewBox="0 0 560 240" role="img" aria-label="AI 晶片供應鏈：晶片設計、晶圓製造、先進封裝與 HBM、伺服器組裝、資料中心；台灣在製造、封裝與伺服器組裝特別集中">
+  ${[['晶片設計', 'GPU、加速器', 'm1', false], ['晶圓製造', '最先進製程', 'm0', true], ['先進封裝', 'GPU＋HBM', 'm0', true], ['伺服器組裝', '整機、機櫃', 'm0', true], ['資料中心', '電力、散熱', 'm4', false]].map(([a, b, c, tw], i) => `<rect x="${10 + i * 110}" y="50" width="100" height="100" style="fill:var(--${c})" class="stroke-ink" stroke-width="${tw ? 5 : 3}"/><text x="${60 + i * 110}" y="92" text-anchor="middle" font-size="14" font-weight="900" class="on-color">${a}</text><text x="${60 + i * 110}" y="118" text-anchor="middle" font-size="12" class="on-color">${b}</text>${i < 4 ? `<path d="M${110 + i * 110} 100 L${120 + i * 110} 100" class="stroke-ink" stroke-width="3"/>` : ''}`).join('')}
+  <rect x="120" y="170" width="320" height="40" fill="none" class="stroke-ink" stroke-width="3" stroke-dasharray="7 5"/>
+  <text x="280" y="196" text-anchor="middle" font-size="14" font-weight="900">粗框：台灣廠商特別集中的環節</text>
+  <text x="280" y="32" text-anchor="middle" font-size="15" font-weight="900">一顆 AI 晶片到資料中心</text>
+</svg>`;
+
+defineLessons({
+  '5-1': {
+    goals: [
+      '判斷你的電腦能跑多大的模型',
+      '用 Ollama 在本機跑一個模型並呼叫它的 API',
+      '說出本地部署的優點與限制',
+    ],
+    analogy: {
+      text: ['自己在家煮咖啡：前期要買機器，之後每杯幾乎不花錢、豆子不出門；去咖啡店買（雲端 API）不用設備，但每杯都要付錢，豆子也要交給別人。', '[[本地部署]]就是在家煮：用 [[Ollama]] 或 [[llama.cpp]] 下載開放權重的模型，資料不離開你的電腦。能跑多大的模型，取決於這一卷講的記憶體與頻寬。'],
+      limit: ['家裡的咖啡機品質有上限，本地能跑的開放模型通常比最強的雲端模型小、能力也有差距；而且維護、更新、安全都要自己負責。'],
+    },
+    model: {
+      svg: `<svg viewBox="0 0 560 230" role="img" aria-label="本地部署的流程：下載模型檔、載入記憶體、本機產生文字、透過 localhost API 給自己的程式用；資料不離開電腦">
+        ${[['下載模型', '量化過的權重檔', 'm2'], ['載入記憶體', '要放得下（2-1）', 'm3'], ['本機推論', '速度看頻寬（2-3）', 'm1'], ['本機 API', 'localhost:11434', 'm4']].map(([a, b, c], i) => `<rect x="${10 + i * 138}" y="50" width="128" height="90" style="fill:var(--${c})" class="stroke-ink" stroke-width="3"/><text x="${74 + i * 138}" y="88" text-anchor="middle" font-size="14" font-weight="900" class="on-color">${a}</text><text x="${74 + i * 138}" y="114" text-anchor="middle" font-size="12" class="on-color">${b}</text>${i < 3 ? `<path d="M${138 + i * 138} 95 L${148 + i * 138} 95" class="stroke-ink" stroke-width="3"/>` : ''}`).join('')}
+        <rect x="10" y="160" width="540" height="40" fill="none" class="stroke-ink" stroke-width="3" stroke-dasharray="7 5"/>
+        <text x="280" y="186" text-anchor="middle" font-size="14" font-weight="900">整個過程在你的電腦裡，資料不送到外部</text>
+      </svg>`,
+      caption: '下載模型時才需要網路；之後可以離線使用。',
+    },
+    define: [
+      { term: '本地部署', en: 'local deployment', def: '在自己的機器跑模型。', example: 'Ollama。' },
+      { term: 'Ollama', en: 'Ollama', def: '下載與執行開放模型的工具。', example: 'ollama run。' },
+      { term: '開放權重', en: 'open weights', def: '模型權重公開可下載；授權條件各不相同。', example: '使用前看授權。' },
+    ],
+    examples: {
+      blocks: [
+        { type: 'svg', svg: `<svg viewBox="0 0 560 180" role="img" aria-label="本地部署的兩個問題：放得下嗎看記憶體，跑多快看頻寬；以 M4 Pro 跑 8B 4 位元模型為例">
+  <rect x="20" y="30" width="250" height="110" style="fill:var(--m2)" class="stroke-ink" stroke-width="3"/>
+  <text x="145" y="62" text-anchor="middle" font-size="15" font-weight="900" class="on-color">放得下嗎？</text>
+  <text x="145" y="92" text-anchor="middle" font-size="13" class="on-color">8B × 0.5 ＝ 4 GB</text>
+  <text x="145" y="116" text-anchor="middle" font-size="13" class="on-color">48 GB 可用 → 放得下</text>
+  <rect x="290" y="30" width="250" height="110" style="fill:var(--m1)" class="stroke-ink" stroke-width="3"/>
+  <text x="415" y="62" text-anchor="middle" font-size="15" font-weight="900" class="on-color">跑多快？</text>
+  <text x="415" y="92" text-anchor="middle" font-size="13" class="on-color">273 GB/s ÷ 4 GB</text>
+  <text x="415" y="116" text-anchor="middle" font-size="13" class="on-color">上限約 68 token/s</text>
+  <text x="280" y="168" text-anchor="middle" font-size="13">模組 2 的兩個公式，就是本地部署的全部估算</text>
+</svg>`, caption: '先估算再下載，省下下載幾十 GB 才發現跑不動的時間。' },
+        { type: 'widget', name: 'memfit', props: { title: '你的電腦能跑多大的模型？（推論）', gpus: LOCAL_GPUS, params: 8, bits: 4, mode: 'infer', other: 2 } },
+        { type: 'tabs', tabs: [
+          { label: 'macOS', blocks: [
+            { type: 'code', lang: 'bash', title: '安裝與執行（終端機；需要網路下載，模型檔數 GB）', code: 'brew install ollama          # 或到 ollama.com 下載安裝程式\nollama serve &               # 啟動本機服務（安裝程式版會自動啟動）\nollama run gemma4            # 下載並開始對話；模型名稱以 Ollama 網站為準' },
+          ] },
+          { label: 'Windows', blocks: [
+            { type: 'code', lang: 'bash', title: '安裝與執行（PowerShell；先到 ollama.com 下載 Windows 安裝程式）', code: 'ollama run gemma4            # 下載並開始對話；模型名稱以 Ollama 網站為準\nollama list                  # 看已下載的模型' },
+          ] },
+        ] },
+        { type: 'code', lang: 'bash', title: '從自己的程式呼叫本機模型（Ollama 的 API，示意）', code: 'curl http://localhost:11434/api/chat -d \'{\n  "model": "gemma4",\n  "messages": [{ "role": "user", "content": "用一句話解釋 KV cache" }],\n  "stream": false\n}\'' },
+        { type: 'table', head: ['', '本地部署', '雲端 API'], rows: [
+          ['資料', '不離開電腦', '送到服務商（依其政策處理）'],
+          ['成本', '硬體一次投入，之後主要是電費', '依 token 計費'],
+          ['能力', '受限於能跑的模型大小', '可用最強的模型'],
+          ['維運', '自己更新、自己負責安全', '服務商負責'],
+        ] },
+        { type: 'heading', id: 'local-tools', text: '深入：工具怎麼選，以及兩個常踩的坑' },
+        { type: 'table', head: ['工具', '適合', '說明'], rows: [
+          ['[[Ollama]]', '個人電腦、想快速開始', '一行指令下載與執行，內建本機 API；底層用 llama.cpp 等引擎'],
+          ['[[llama.cpp]]', '想控制每個細節', '直接讀 GGUF，可選量化等級、context 長度、放幾層到 GPU'],
+          ['MLX', 'Apple Silicon 的 Mac', 'Apple 的機器學習框架，針對統一記憶體設計'],
+          ['vLLM 等伺服器框架', '多人同時使用的服務', '連續批次與 PagedAttention（2-4、3-3），以 NVIDIA GPU 為主'],
+        ] },
+        '第一個坑是 context 長度。把 context 從 8K 調到 128K，KV cache 會跟著長大十幾倍（2-4），原本放得下的模型可能突然放不下或變慢；先用需要的長度，不要直接開到最大。',
+        '第二個坑是安全。Ollama 預設只聽本機的 127.0.0.1:11434；把環境變數 OLLAMA_HOST 設成 0.0.0.0 會讓同一個網路的人都能用，這個 API 本身沒有帳號驗證，要開放就放在有驗證的反向代理後面。模型名稱與標籤（例如 gemma4 的不同大小）會更新，以 ollama.com/library 為準。',
+      ],
+    },
+    mistakes: [
+      { wrong: '只看放不放得下，不看速度。', why: '放得下但每秒只有幾個 token，可能不實用。', right: '同時算記憶體與頻寬。' },
+      { wrong: '以為開放權重就能隨意商用。', why: '每個模型的授權條件不同。', right: '使用前讀授權。' },
+      { wrong: '把本機 API 直接開放到網路上。', why: '任何人都能用你的機器，甚至攻擊它。', right: '只在本機或內網使用，需要時加上驗證（第一部 0-2 的安全原則）。' },
+    ],
+    practice: [
+      { level: '深入思考', type: 'reveal', q: ['公司法務部要用 AI 讀內部合約，但資料不能離開公司。本地部署和雲端 API 各有什麼考量？'], answer: [
+        '本地部署：資料不出公司，符合要求；但能跑的模型較小，長合約的理解力可能不足，還要自己維護。',
+        '雲端 API：能力強，但要確認服務商的資料處理條款、區域與合約是否符合公司規定。也可以混合：敏感的在本地，去識別化後的再用雲端。',
+      ] },
+    ],
+    keypoints: [
+      '能跑多大看記憶體，跑多快看頻寬。',
+      'Ollama／llama.cpp＋量化模型，是本地部署最常見的組合。',
+      '本地：資料不出門、成本固定；雲端：能力強、免維運。',
+    ],
+    sources: ['ollama', 'ollama-faq', 'ollama-gemma4', 'llamacpp', 'apple-m4pro'],
+  },
+
+  '5-2': {
+    goals: [
+      '說出 AI 晶片從設計到伺服器的主要環節',
+      '用數字說明晶圓代工的集中程度',
+      '說出 HBM 與先進封裝為什麼是瓶頸',
+    ],
+    analogy: {
+      text: ['一台高級跑車：引擎設計在一家公司，引擎在另一家工廠鑄造，再送到組裝廠和變速箱、輪胎裝在一起，最後交車。任何一個環節產能不夠，整台車就交不出來。', 'AI 晶片也是：設計公司畫電路 → [[晶圓代工]]廠製造 → [[先進封裝]]把 GPU 和 HBM 封在一起 → 伺服器廠組成整機 → 送進資料中心。台灣在製造、封裝、伺服器組裝都佔很大比重。'],
+      limit: ['跑車的零件可以找替代廠商，最先進的晶片製造與封裝能做的廠商非常少，所以這條供應鏈特別集中，也特別受地緣政治與產能影響。'],
+    },
+    model: { svg: CHAIN_SVG, caption: '簡化的供應鏈；還有設備、材料、電力等很多上游。' },
+    define: [
+      { term: '晶圓代工', en: 'foundry', def: '替設計公司製造晶片。', example: '台積電。' },
+      { term: '先進封裝', en: 'advanced packaging', def: '把多顆晶片緊密封在一起。', example: 'CoWoS。' },
+      { term: 'HBM', en: 'HBM', def: '堆疊的高頻寬記憶體。', example: 'SK hynix、三星、美光。' },
+    ],
+    examples: {
+      blocks: [
+        { type: 'table', head: ['2Q26 晶圓代工（TrendForce）', '營收', '市占'], rows: [
+          ['台積電', '約 402 億美元', '72.5%'],
+          ['三星', '約 32.6 億美元', '5.9%'],
+          ['中芯', '超過 30 億美元', '5.4%'],
+          ['前十大合計', '約 534.9 億美元', '—'],
+        ], caption: 'TrendForce 2026-09-09 發布。台積電一家的營收，大約是前十大合計的七成多。' },
+        { type: 'table', head: ['情境', '分類', '為什麼'], rows: [
+          ['設計 GPU 的電路與架構', '晶片設計', '例如 NVIDIA 是設計公司，不自己製造晶圓。'],
+          ['用最先進製程把電路做在晶圓上', '製造與封裝', '晶圓代工。'],
+          ['把 GPU 晶片和 HBM 封裝在同一個基板上', '製造與封裝', '先進封裝。'],
+          ['生產堆疊式的高頻寬記憶體', '記憶體', 'HBM 由少數記憶體廠供應。'],
+          ['把 8 張 GPU、網路、電源裝成整台伺服器與機櫃', '伺服器與資料中心', '伺服器組裝。']
+        ] },
+        { type: 'svg', svg: `<svg viewBox="0 0 560 180" role="img" aria-label="HBM 市占依來源與時間不同：SK hynix 約五成到六成，三星與美光分食其餘">
+          <text x="20" y="28" font-size="15" font-weight="900">HBM 營收市占（2026，依來源不同）</text>
+          <rect x="20" y="50" width="290" height="40" style="fill:var(--m2)" class="stroke-ink" stroke-width="3"/><text x="165" y="76" text-anchor="middle" font-size="14" font-weight="900" class="on-color">SK hynix 約 50～58%</text>
+          <rect x="310" y="50" width="230" height="40" class="fill-surface stroke-ink" stroke-width="3"/><text x="425" y="76" text-anchor="middle" font-size="14">Q2：三星 33%、美光 18%</text>
+          <text x="280" y="124" text-anchor="middle" font-size="13">Counterpoint：Q1 58%、Q2 50%；IDC（SK hynix SEC 文件）：Q1 56.4%</text>
+          <text x="280" y="152" text-anchor="middle" font-size="13">數字依研究機構與季度差很多，引用時要寫出處</text>
+        </svg>`, caption: 'HBM 的產能和先進封裝一樣，是 AI 晶片能出貨多少的關鍵。' },
+        { type: 'widget', name: 'knobs', props: { title: '能出貨幾顆 AI 晶片，由最窄的環節決定（示意計算）', sliders: [
+          { id: 'fab', label: '晶圓製造能做出的 GPU 晶片', min: 1, max: 30, step: 1, value: 10, unit: '萬顆／月' },
+          { id: 'pkg', label: '先進封裝產能', min: 1, max: 30, step: 1, value: 6, unit: '萬顆／月' },
+          { id: 'hbm', label: 'HBM 供應（夠裝幾顆 GPU）', min: 1, max: 30, step: 1, value: 8, unit: '萬顆份／月' },
+          { id: 'srv', label: '伺服器組裝與電源散熱零件', min: 1, max: 30, step: 1, value: 12, unit: '萬顆份／月' },
+        ], compute: (v) => {
+          const stages = [['晶圓製造', v.fab], ['先進封裝', v.pkg], ['HBM', v.hbm], ['伺服器組裝', v.srv]];
+          const ship = Math.min(...stages.map(([, x]) => x));
+          const top = Math.max(...stages.map(([, x]) => x));
+          const neck = stages.filter(([, x]) => x === ship).map(([n]) => n).join('、');
+          return { rows: [
+            ...stages.map(([n, x]) => ({ label: n, value: `${x} 萬`, ratio: x / top })),
+            { label: '實際能出貨', value: `${ship} 萬顆／月`, ratio: ship / top },
+            { label: '瓶頸', value: neck, ratio: ship / top },
+          ], note: '預設：先進封裝只有 6 萬，其他環節再多也只能出貨 6 萬顆。把晶圓製造拉到 20，出貨量不會變；把封裝拉高，瓶頸會移到 HBM（8 萬）。數字是示意，不代表真實產能。' };
+        } } },
+        { type: 'heading', id: 'packaging', text: '深入：為什麼封裝和 HBM 會變成瓶頸' },
+        'GPU 每秒要搬好幾 TB 的資料（模組 2），這麼多條線只能在極短的距離內接上，所以 HBM 必須緊貼在 GPU 旁邊。[[CoWoS]] 這類先進封裝把 GPU 和好幾疊 HBM 並排放在矽中介層上；晶片越做越大、HBM 越疊越多，每片晶圓能做的封裝數量就越少。',
+        { type: 'table', head: ['HBM 世代', '介面寬度', '每疊頻寬（規格上限）'], rows: [
+          ['HBM3', '1,024 位元', '約 0.8 TB/s'],
+          ['HBM4（JEDEC 2025-04 發布）', '2,048 位元', '最高約 2 TB/s'],
+        ], caption: 'HBM4 的數字來自 JEDEC 標準發布新聞稿；各家產品實際速度不同。Rubin 每顆 22 TB/s，是多疊 HBM4 加總的結果。' },
+        'HBM 是把很多層 DRAM 晶片疊起來、用垂直穿孔（TSV）連接，良率比一般 DRAM 難做，同樣的晶圓面積產出的容量也比較少。所以 HBM 擴產會排擠一般記憶體的產能，這是 AI 熱潮期間一般 DRAM 價格跟著波動的原因之一（🟡 產業普遍觀察）。',
+      ],
+    },
+    mistakes: [
+      { wrong: '以為 GPU 公司自己製造晶片。', why: '多數 AI 晶片設計公司把製造交給代工廠。', right: '分清設計、製造、封裝。' },
+      { wrong: '以為只要晶圓產能夠就能出貨。', why: 'HBM 與先進封裝也是瓶頸。', right: '整條供應鏈都要跟上。' },
+      { wrong: '引用市占數字不寫來源與時間。', why: '不同機構、不同季度差很多。', right: '寫清楚機構與期間。' },
+    ],
+    keypoints: [
+      '設計 → 晶圓製造 → 先進封裝＋HBM → 伺服器組裝 → 資料中心。',
+      '台積電 2Q26 晶圓代工市占 72.5%（TrendForce）。',
+      'HBM 與先進封裝也是出貨瓶頸。',
+    ],
+    sources: ['trendforce-2q26', 'hbm-share', 'jedec-hbm4'],
+  },
+
+  '5-3': {
+    goals: [
+      '估算一群 GPU 的用電',
+      '說出 PUE 的意思',
+      '用 IEA 的數字說明資料中心用電的規模與趨勢',
+    ],
+    analogy: {
+      text: ['一台大功率的電暖器，插上電就發熱；一千台放在同一個房間，不只電費驚人，還得開超強的冷氣把熱排出去。', 'GPU 也是：H100 最大功耗 700 W，上萬張放在一起就是幾十 MW 等級。算上散熱等額外用電（用 [[PUE]] 表示），資料中心的電力與冷卻，已經是 AI 擴張最大的限制之一；功率越來越高的機櫃也越來越常用[[液冷]]。'],
+      limit: ['電暖器的電全部變成熱，GPU 也是幾乎全部變成熱，所以「用多少電」和「要散多少熱」是同一件事；不同的是 GPU 的負載會變動，實際平均功耗通常低於最大值。'],
+    },
+    model: {
+      svg: `<svg viewBox="0 0 560 220" role="img" aria-label="資料中心用電：GPU 與伺服器的用電，加上散熱與供電損耗，總用電等於 IT 用電乘以 PUE">
+        <rect x="20" y="50" width="300" height="70" style="fill:var(--m1)" class="stroke-ink" stroke-width="3"/><text x="170" y="80" text-anchor="middle" font-size="15" font-weight="900" class="on-color">IT 用電</text><text x="170" y="104" text-anchor="middle" font-size="13" class="on-color">GPU、CPU、網路、儲存</text>
+        <rect x="320" y="50" width="100" height="70" style="fill:var(--m4)" class="stroke-ink" stroke-width="3"/><text x="370" y="80" text-anchor="middle" font-size="14" font-weight="900" class="on-color">散熱</text><text x="370" y="104" text-anchor="middle" font-size="12" class="on-color">供電損耗</text>
+        <text x="460" y="92" font-size="15" font-weight="900">＝ 總用電</text>
+        <text x="280" y="160" text-anchor="middle" font-size="16" font-weight="900" class="mono">總用電 ＝ IT 用電 × PUE</text>
+        <text x="280" y="192" text-anchor="middle" font-size="13">PUE 越接近 1 越省；例如 1.2 代表額外 20%（數字是示意）</text>
+      </svg>`,
+      caption: '每一度送進 GPU 的電，最後幾乎都變成熱，要再花電把它排掉。',
+    },
+    define: [
+      { term: 'PUE', en: 'PUE', def: '總用電 ÷ IT 用電。', example: '1.2。' },
+      { term: 'TDP', en: 'thermal design power', def: '晶片設計上的最大功耗。', example: 'H100 SXM 700 W。' },
+      { term: '液冷', en: 'liquid cooling', def: '用液體散熱。', example: '高密度 AI 機櫃。' },
+    ],
+    examples: {
+      blocks: [
+        { type: 'widget', name: 'knobs', props: { title: '一個 GPU 叢集的用電（實際計算；H100 最大 700 W）', sliders: [
+          { id: 'g', label: 'GPU 數量', min: 8, max: 100000, step: 8, value: 10000 },
+          { id: 'w', label: '每張 GPU 平均功耗', min: 100, max: 1500, step: 50, value: 700, unit: 'W' },
+          { id: 'other', label: '伺服器其他部分（CPU、網路）占 GPU 的比例', min: 10, max: 100, step: 5, value: 50, unit: '%' },
+          { id: 'pue', label: 'PUE（×100）', min: 105, max: 200, step: 5, value: 120 },
+        ], compute: (v) => {
+          const it = v.g * v.w * (1 + v.other / 100);
+          const total = it * (v.pue / 100);
+          const twh = (total * 24 * 365) / 1e12;
+          return { rows: [
+            { label: 'IT 用電', value: `${(it / 1e6).toFixed(1)} MW`, ratio: Math.min(1, it / 2e8) },
+            { label: '總用電（× PUE）', value: `${(total / 1e6).toFixed(1)} MW`, ratio: Math.min(1, total / 2e8) },
+            { label: '全年滿載用電', value: `${twh.toFixed(2)} TWh`, ratio: Math.min(1, twh / 2) },
+          ], note: '預設：1 萬張 700 W、其他部分 +50%、PUE 1.2：約 12.6 MW，全年滿載約 0.11 TWh。這是示意估算（其他部分與 PUE 的比例是假設值）。對照：IEA 估計全球資料中心 2025 年約 485 TWh。' };
+        } } },
+        { type: 'table', head: ['IEA 數字', '內容'], rows: [
+          ['全球資料中心用電（2024）', '約 415 TWh，約全球用電 1.5%（2025-04《Energy and AI》）'],
+          ['全球資料中心用電（2025）', '約 485 TWh，一年成長約 17%；同期全球用電只成長約 3%（2026-04 更新）'],
+          ['2030 年預估', '約 950 TWh，約是 2024 年的兩倍多（2026-04 更新；2025 年版是 945）'],
+          ['主要推力', 'AI 專用資料中心成長最快，2030 年用電預估約為現在的三倍'],
+        ], caption: '2026 年數字來自 IEA 新聞稿與多家媒體轉述（IEA 網頁本次 403 無法直接開啟，標為 🟡）；預估有很大的不確定性。' },
+        { type: 'svg', svg: `<svg viewBox="0 0 560 210" role="img" aria-label="全球資料中心用電：2024 年約 415 TWh、2025 年約 485 TWh、2030 年預估約 950 TWh 的長條對照">
+          <text x="20" y="30" font-size="15" font-weight="900">全球資料中心用電（IEA）</text>
+          <text x="20" y="74" font-size="14">2024</text><rect x="80" y="54" width="${415 / 2.2}" height="30" style="fill:var(--m4)" class="stroke-ink" stroke-width="2"/><text x="${90 + 415 / 2.2}" y="75" font-size="14" font-weight="900">約 415 TWh</text>
+          <text x="20" y="114" font-size="14">2025</text><rect x="80" y="94" width="${485 / 2.2}" height="30" style="fill:var(--m4)" class="stroke-ink" stroke-width="2"/><text x="${90 + 485 / 2.2}" y="115" font-size="14" font-weight="900">約 485 TWh</text>
+          <text x="20" y="154" font-size="14">2030</text><rect x="80" y="134" width="${950 / 2.2}" height="30" style="fill:var(--m7)" class="stroke-ink" stroke-width="2"/><text x="${70 + 950 / 2.2}" y="155" font-size="14" font-weight="900" text-anchor="end" class="on-color">預估約 950 TWh</text>
+          <text x="280" y="196" text-anchor="middle" font-size="13">2030 是預估值，實際取決於 AI 普及速度與效率提升</text>
+        </svg>`, caption: '電力已經和晶片一樣，是決定 AI 能擴張多快的關鍵資源。' },
+        { type: 'heading', id: 'rack-density', text: '深入：一個機櫃從十幾 kW 變成 120 kW' },
+        '傳統伺服器機櫃常見十幾 kW，用冷氣吹就散得掉。一個 GB200 NVL72 機櫃裝 72 顆 GPU，第三方估計約 120 kW；SemiAnalysis 指出每櫃遠超過 40 kW 時空氣就帶不走這麼多熱，必須改用直接貼在晶片上的[[液冷]]冷板。',
+        { type: 'table', head: ['限制', '為什麼卡住', '常見對策'], rows: [
+          ['電網接入', '新的大型負載要排隊等變電站與輸電線', '選在電力充足的地點、自建發電或簽長期購電合約'],
+          ['設備交期', 'IEA 2026 年點名燃氣渦輪機、變壓器供應吃緊', '提早採購、模組化電力設備'],
+          ['散熱與用水', '高密度機櫃要液冷，冷卻塔會蒸發用水', '閉迴路液冷、乾式冷卻（用水少但耗電較多）'],
+        ] },
+        '這裡有一個取捨：省水的乾式冷卻要多花電，省電的蒸發式冷卻要用水。所以 PUE 低不代表環境負擔一定低，業界另外用 WUE（每度電用多少公升水）一起看。',
+      ],
+    },
+    mistakes: [
+      { wrong: '只算 GPU 的功耗。', why: 'CPU、網路、散熱都要電。', right: 'IT 用電 × PUE。' },
+      { wrong: '把最大功耗當成平均用電。', why: '負載會變動。', right: '估算時寫清楚假設。' },
+      { wrong: '把預估值當成確定的事實。', why: 'IEA 自己也說不確定性很大。', right: '引用時寫「預估」與出處。' },
+    ],
+    keypoints: [
+      '總用電＝IT 用電 × PUE；GPU 的電幾乎全變成熱。',
+      'H100 最大 700 W；上萬張是幾十 MW 等級。',
+      'IEA：資料中心 2025 年約 485 TWh，2030 預估約 950 TWh。',
+    ],
+    sources: ['iea-energy-ai', 'iea-2026', 'nvidia-h100', 'gb200-rack'],
+  },
+});
+</script>
+
+<script>
+
+
+defineLessons({
+  '5-4': {
+    goals: [
+      '說出台灣廠商在 AI 硬體供應鏈的主要角色',
+      '用一頁地圖串起全書的估算：放得下嗎、跑多快、要多少錢、吃多少電',
+      '知道這一卷哪些數字會過時、去哪裡更新',
+    ],
+    analogy: {
+      text: ['一部電影的片尾名單：導演、編劇、攝影、剪接、配樂…觀眾記得的是導演，但少了任何一組，電影就拍不出來。', 'AI 的片尾名單裡，台灣出現在好幾個關鍵位置：[[晶圓代工]]（台積電）、[[先進封裝]]與封測、AI 伺服器組裝、電源與散熱零件，還有 IC 設計公司。這一課先把它們放在地圖上，再用一頁地圖把整卷串起來。'],
+      limit: ['片尾名單是固定的，產業位置會變：各國在擴建產能、供應鏈在分散；這一課的數字查證於 2026-10，之後要更新。'],
+    },
+    model: {
+      svg: `<svg viewBox="0 0 560 250" role="img" aria-label="台灣在 AI 硬體供應鏈的位置：晶圓代工、先進封裝與封測、AI 伺服器組裝、電源與散熱、IC 設計">
+        ${[['晶圓代工', '台積電', 'm0'], ['封裝與封測', '台積電（CoWoS）、日月光等', 'm1'], ['AI 伺服器組裝', '鴻海、廣達、緯創／緯穎、英業達、技嘉等', 'm3'], ['電源與散熱', '台達電等零組件廠', 'm4'], ['IC 設計', '聯發科等', 'm2']].map(([a, b, c], i) => `<rect x="20" y="${12 + i * 46}" width="160" height="40" style="fill:var(--${c})" class="stroke-ink" stroke-width="3"/><text x="100" y="${38 + i * 46}" text-anchor="middle" font-size="14" font-weight="900" class="on-color">${a}</text><text x="196" y="${38 + i * 46}" font-size="13">${b}</text>`).join('')}
+        <text x="280" y="244" text-anchor="middle" font-size="13">列出的是代表性廠商，不是完整名單（🟡）</text>
+      </svg>`,
+      caption: '台灣在 AI 晶片的「製造到裝機」這一段特別集中。',
+    },
+    define: [
+      { term: '晶圓代工', en: 'foundry', def: '替設計公司製造晶片。', example: '台積電 2Q26 市占 72.5%。' },
+      { term: 'ODM', en: 'original design manufacturer', def: '替品牌或雲端業者設計並製造整機的廠商。', example: 'AI 伺服器組裝廠。' },
+      { term: '產業估計', en: 'industry estimate', def: '研究機構或媒體依調查推估的數字，不是官方統計。', example: '「約九成 AI 伺服器」。' },
+    ],
+    examples: {
+      blocks: [
+        { type: 'table', head: ['說法', '數字', '性質'], rows: [
+          ['台積電晶圓代工市占（2Q26）', '72.5%', '研究機構季度統計（TrendForce）'],
+          ['台灣廠商組裝的 AI 伺服器比例', '約九成', '產業估計，多方轉述，口徑不一'],
+          ['HBM 市占（SK hynix）', '約 50～58%', '依機構與季度差很多'],
+        ], caption: '引用時要分清楚「統計」與「估計」，並寫出處與時間。' },
+        { type: 'table', head: ['環節', '台灣的角色', '對應課程'], rows: [
+          ['用最先進製程生產 GPU 晶片', '晶圓代工', '5-2'],
+          ['把 GPU 和 HBM 封裝在一起', '先進封裝與封測', '5-2'],
+          ['把 8 張 GPU、主機板、網路裝成整台機櫃交給雲端業者', 'ODM 伺服器組裝', '3-2'],
+          ['高功率機櫃的電源供應與液冷零件', '電源與散熱', '5-3'],
+        ] },
+        { type: 'heading', id: 'map', text: '全書一頁地圖' },
+        { type: 'table', head: ['模組', '核心問題', '最重要的一個觀念或行動', '速算公式'], rows: [
+          ['0 起點', '一個 token 背後有哪些硬體？', '先問三題：放得下嗎、跑多快、要多少錢', '推論 ≈ 2N FLOPs／token'],
+          ['1 GPU', '為什麼要 GPU？算得多快？', '用不含稀疏的峰值，再乘利用率', '時間 ≈ 2mnk ÷（峰值 × 利用率）'],
+          ['2 記憶體', '放得下嗎？為什麼產生文字慢？', '推論先看記憶體容量與頻寬，不是 TFLOPS', '權重 GB ≈ 十億參數 × 位元組；單人 decode ≲ 頻寬 ÷ 權重'],
+          ['3 訓練與推論', '訓練為什麼貴？推論怎麼省？', '訓練每參數約 16 位元組；推論靠批次攤平成本', '訓練 ≈ 6ND FLOPs'],
+          ['4 變小', '怎麼讓模型便宜？', '從小模型往大試，用自己的評估集決定量化等級', '4 位元 ≈ BF16 的 1/4（再多抓一成）'],
+          ['5 部署與產業', '能不能本地跑？晶片從哪來？', '本地先算容量與速度；引用產業數字寫出處與時間', '總用電 ＝ IT 用電 × PUE'],
+        ] },
+        { type: 'widget', name: 'knobs', props: { title: '全書估算器：看到一個模型，估出要什麼硬體（實際計算）', sliders: [
+          { id: 'n', label: '參數量（dense 模型）', min: 1, max: 1000, step: 1, value: 70, unit: '十億' },
+          { id: 'b', label: '推論時每個參數的位元', min: 4, max: 16, step: 4, value: 16 },
+          { id: 'gb', label: '每張卡的記憶體', min: 16, max: 288, step: 8, value: 80, unit: 'GB' },
+          { id: 'bw', label: '每張卡的頻寬', min: 0.2, max: 22, step: 0.05, value: 3.35, unit: 'TB/s' },
+        ], compute: (v) => {
+          const weights = (v.n * v.b) / 8;
+          const cards = Math.max(1, Math.ceil((weights * 1.1) / v.gb));
+          const tps = (v.bw * 1000 * cards) / weights;
+          const trainGb = v.n * 16;
+          const trainCards = Math.ceil(trainGb / v.gb);
+          return { rows: [
+            { label: '權重大小', value: `${weights.toFixed(1)} GB`, ratio: Math.min(1, weights / 2000) },
+            { label: '推論至少幾張卡（含一成預留）', value: `${cards} 張`, ratio: Math.min(1, cards / 32) },
+            { label: '單人 decode 上限（各卡頻寬相加）', value: `${tps.toFixed(1)} token/s`, ratio: Math.min(1, tps / 200) },
+            { label: '訓練的模型狀態（16 位元組／參數）', value: `${trainGb.toLocaleString('en-US')} GB`, ratio: Math.min(1, trainGb / 16000) },
+            { label: '訓練至少幾張卡（不含 activation）', value: `${trainCards} 張`, ratio: Math.min(1, trainCards / 200) },
+          ], note: '預設：70B、BF16、H100（80 GB、3.35 TB/s）。權重 140 GB，含一成預留至少 2 張卡；兩張卡頻寬相加，單人上限約 48 token/s（和 3-3 的估算一致）。同一個模型要訓練，光模型狀態就要 1,120 GB、至少 14 張卡。這些都是理想上限，沒算 KV cache（2-4）與通訊。' };
+        } } },
+        { type: 'svg', svg: `<svg viewBox="0 0 560 190" role="img" aria-label="整卷回顧：六層硬體，從晶圓與封裝到推論服務，每一層對應一個模組">
+          ${[['晶圓與封裝', '5-2'], ['GPU 晶片', '1'], ['記憶體', '2'], ['伺服器與互連', '3-2'], ['資料中心', '5-3'], ['推論服務', '3-3、4、5-1']].map(([a, b], i) => `<rect x="${10 + i * 92}" y="40" width="84" height="100" style="fill:var(--m${i})" class="stroke-ink" stroke-width="3"/><text x="${52 + i * 92}" y="82" text-anchor="middle" font-size="12" font-weight="900" class="on-color">${a}</text><text x="${52 + i * 92}" y="110" text-anchor="middle" font-size="12" class="on-color">${b}</text>`).join('')}
+          <text x="280" y="170" text-anchor="middle" font-size="13">回到首頁那張圖：每一層你都能估算了</text>
+        </svg>`, caption: '從下往上：晶片怎麼來、怎麼算、放在哪、怎麼一起算、吃多少電、最後怎麼服務你。' },
+        { type: 'heading', id: 'shifting', text: '深入：台灣的位置正在怎麼變' },
+        '先進製程正在往海外擴：台積電在美國亞利桑那、日本熊本已有量產廠，德國德勒斯登的廠在建。但最先進的製程與大部分 [[CoWoS]] 先進封裝仍集中在台灣，AI 伺服器的組裝則有一部分移到墨西哥、美國等靠近客戶的地方（🟡 產業報導）。',
+        '對台灣來說，取捨在於「分散風險」與「保住最難的那一段」：客戶要求供應鏈分散，廠商就把較成熟的環節搬出去，留下研發與最先進的量產。看產業新聞時，先問搬走的是哪一個環節、哪一代製程。',
+        { type: 'heading', id: 'expiry', text: '深入：這一卷哪些內容會過時' },
+        { type: 'table', head: ['內容', '多久會變', '怎麼更新'], rows: [
+          ['GPU 規格（容量、頻寬、算力）', '每年一代', 'NVIDIA 等廠商的官方規格頁與技術部落格；注意「含稀疏」與精度'],
+          ['API 價格與模型名稱（4-3）', '幾個月', '各家官方價格頁'],
+          ['本地模型名稱與標籤（5-1）', '幾個月', 'ollama.com/library、模型的官方模型卡'],
+          ['晶圓代工、HBM 市占（5-2）', '每季', 'TrendForce、Counterpoint 等季度報告，寫出機構與季度'],
+          ['資料中心用電（5-3）', '每年', 'IEA 年度報告與更新'],
+          ['2N、6ND、16 位元組、頻寬 ÷ 權重、roofline', '幾乎不變', '—'],
+        ], caption: '數字會變，估算的方法不會。下次建議查證日期：2027-01。' },
+      ],
+    },
+    mistakes: [
+      { wrong: '把產業估計當成精確統計。', why: '口徑與方法不同，數字差很多。', right: '寫出處、時間與性質。' },
+      { wrong: '以為台灣只有台積電。', why: '封測、伺服器組裝、零組件、IC 設計都有重要廠商。', right: '看整條供應鏈。' },
+      { wrong: '用最新規格表的大數字直接套公式。', why: '規格常標「含稀疏」或 FP4，和你實際用的精度不同。', right: '先換成你用的精度、不含稀疏，再估算（1-2、1-3）。' },
+    ],
+    keypoints: [
+      '台灣：晶圓代工、先進封裝與封測、AI 伺服器組裝、電源與散熱、IC 設計。',
+      '整卷的估算：放得下嗎、跑多快、要多少錢、吃多少電，各有一條速算公式。',
+      '規格、價格、市占、用電數字會過時；估算方法不會。',
+    ],
+    sources: ['trendforce-2q26', 'taiwan-servers', 'amcham-ai', 'hbm-share'],
+  },
+});
+</script>

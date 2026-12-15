@@ -1,0 +1,346 @@
+<script>
+/* ==========================================================================
+   模組 3：副作用與 ref
+   ========================================================================== */
+defineTerms({
+  '副作用': { en: 'side effect', def: '渲染以外、會影響外部世界的事：連線、訂閱、計時器、改 document.title、呼叫 API。', example: '`setInterval`、`fetch`、`addEventListener`' },
+  '純函式': { en: 'pure function', def: '同樣輸入永遠得到同樣輸出，而且不改外部任何東西。React 要求渲染是純的。', example: '`function Price({ n }) { return <b>{n * 1.05}</b> }`' },
+  'Effect': { en: 'Effect', def: '用 useEffect 宣告「畫面更新後要和外部系統同步」的程式碼。', example: '`useEffect(() => { document.title = title; }, [title]);`' },
+  '相依陣列': { en: 'dependency array', def: 'useEffect 的第二個參數，列出 Effect 用到的響應式值；其中任何一個改變，Effect 就重新執行。', example: '`[roomId, serverUrl]`' },
+  '清理函式': { en: 'cleanup function', def: 'Effect 回傳的函式；在下次執行前與元件卸載時呼叫，用來取消訂閱、停止計時器、中斷連線。', example: '`return () => conn.disconnect();`' },
+  'StrictMode': { en: 'StrictMode', def: '開發模式的檢查：故意把元件掛載、卸載、再掛載一次，幫你找出沒寫清理的 Effect。', example: '`<StrictMode><App /></StrictMode>`' },
+  'ref': { en: 'ref', def: '用 useRef 建立、跨渲染保留的盒子 `{ current }`；改它不會觸發重新渲染。', example: '`const timerId = useRef<number | null>(null);`' },
+  'DOM ref': { en: 'DOM ref', def: '把 ref 傳給 JSX 元素的 ref 屬性，React 會把對應的 DOM 節點放進 ref.current。', example: '`<input ref={inputRef} />`' },
+  'useEffectEvent': { en: 'useEffectEvent', def: 'React 19.2 起的 Hook：把 Effect 裡「需要讀最新值、但不該觸發重新同步」的邏輯包成 Effect Event。', example: '`const onConnected = useEffectEvent(() => notify(theme));`' },
+  '響應式值': { en: 'reactive value', def: '元件內宣告、可能隨渲染改變的值：props、state、以及由它們計算出的變數與函式。', example: 'Effect 用到的響應式值都要列進相依陣列。' },
+});
+
+defineLessons({
+  '3-1': {
+    goals: [
+      '分辨「渲染時計算」、「事件處理」與「Effect」',
+      '把不需要的 Effect 改成計算或事件處理',
+      '說出 Effect 真正的用途：和外部系統同步',
+    ],
+    analogy: {
+      text: ['Effect 像餐廳打烊後才做的「跟外面對帳」：對帳本來就是廚房以外的事。但很多人把「算今天賣了多少」（廚房裡就能算的）也拖到打烊後才做，還要再開一次店（重新渲染）把結果貼出來。'],
+      limit: ['對帳一天一次；Effect 卻可能每次渲染後都執行。用錯地方時，不只多一次渲染，還可能造成一連串的更新與閃爍。'],
+    },
+    model: {
+      svg: Fig.tree('程式該放哪裡：可以從 props 或 state 算出來的，渲染時計算；因為使用者做了某件事才發生的，放事件處理函式；因為元件出現在畫面上而需要和外部系統同步的，才放 Effect', { title: '這段程式為什麼要執行？' }, [
+        { title: '算得出來', lines: ['渲染時計算'], tone: 4 },
+        { title: '使用者做了某事', lines: ['事件處理函式'], tone: 3 },
+        { title: '元件出現在畫面上', lines: ['Effect', '和外部同步'], tone: 2 },
+      ]),
+      caption: '先問「為什麼要執行」，大部分答案不是 Effect。',
+      blocks: [
+        'React 要求渲染是[[純函式]]，[[副作用]]要放在事件處理函式或 [[Effect]]。官方文件最常被引用的一頁就是「你可能不需要 Effect」：衍生資料在渲染時計算；使用者操作造成的事放事件處理函式；只有「和 React 以外的系統同步」（連線、訂閱、DOM API、計時器）才需要 Effect。',
+        { type: 'table', caption: '常見的誤用與替代', head: ['想做的事', '常見的錯誤寫法', '應該'], rows: [
+          ['firstName + lastName 組成 fullName', 'Effect 裡 setFullName', '渲染時計算'],
+          ['清單篩選結果', 'Effect 裡 setFiltered', '渲染時計算（太慢再 useMemo）'],
+          ['點「購買」後送出訂單', 'Effect 監看 isBought', '在 onClick 裡呼叫 API'],
+          ['props 改變時重置 state', 'Effect 裡 setState', '給元件 key（1-2）'],
+          ['連線聊天室、訂閱事件', '—', '**這才是 Effect**'],
+        ] },
+      ],
+    },
+    define: [
+      { term: '純函式', en: 'pure rendering', def: '渲染時不修改外部變數、不呼叫 API、不改 DOM；只根據 props 與 state 回傳 JSX。', example: 'StrictMode 會呼叫兩次來幫你發現不純的渲染。' },
+      { term: 'Effect', en: 'useEffect', def: '在 React 把畫面更新到 DOM 之後執行；用於與外部系統同步。', example: '`useEffect(() => { … }, [deps])`' },
+      { term: '副作用', en: 'side effect', def: '渲染以外會改變外部狀態的操作。', example: '寫 localStorage、發請求、設定計時器。' },
+    ],
+    examples: {
+      compare: [{
+        title: '篩選後的清單',
+        kind: '多餘的 Effect vs 直接計算',
+        code: true,
+        badLabel: 'Effect + state',
+        goodLabel: '渲染時計算',
+        bad: 'const [visible, setVisible] = useState<Todo[]>([]);\n{{1:useEffect(() => {\n  setVisible(todos.filter((t) => !t.done));\n}, [todos]);}}',
+        good: '{{1:const visible = todos.filter((t) => !t.done);}}',
+        badResult: '先用舊的 visible 渲染一次，Effect 再觸發第二次渲染；程式更長、更慢。',
+        goodResult: '一次渲染就正確。',
+        why: ['計算很昂貴時才考慮 useMemo；React Compiler 會自動處理（4-4）'],
+      }],
+      blocks: [
+        { type: 'widget', name: 'csrun', props: {
+          code: 'function Form() {\n  const [first, setFirst] = useState("阿");\n  const [last, setLast] = useState("明");\n  const [full, setFull] = useState("");\n  useEffect(() => {\n    setFull(first + last);\n  }, [first, last]);\n  console.log("渲染，full =", full);\n  return <p>{full}</p>;\n}\n// 元件第一次出現',
+          output: '渲染，full = \n渲染，full = 阿明\n（第一次渲染時 full 還是空的；改成 const full = first + last 只需要 1 次）',
+        } },
+        { type: 'table', head: ['情境', '分類', '為什麼'], rows: [
+          ['依搜尋文字篩選商品', '渲染時計算', '從 state 算得出來。'],
+          ['使用者按「送出」後呼叫 API', '事件處理函式', '因為使用者的動作。'],
+          ['元件出現時連線到聊天室', 'Effect', '和外部系統同步。'],
+          ['計算購物車總價', '渲染時計算', '衍生資料。'],
+          ['把 document.title 設成目前頁面標題', 'Effect', '同步到 React 以外的 DOM。'],
+          ['加入購物車後顯示通知', '事件處理函式', '使用者的動作造成的。']
+        ] },
+        { type: 'svg', svg: Fig.vs('多餘 Effect 的代價：用 Effect 同步衍生 state 時，會先渲染錯的值，再渲染一次正確的值；直接計算只渲染一次，而且沒有中間的錯誤狀態', { title: 'Effect 同步', lines: ['渲染 1：舊值', '渲染 2：正確值'], tone: 5 }, { title: '直接計算', lines: ['渲染 1：正確值'], tone: 4 }), caption: '中間那次錯誤的渲染可能造成畫面閃爍。' },
+        { type: 'heading', id: 'deep-effect-chains', text: '深入：Effect 連鎖與只做一次的初始化' },
+        'Effect 連鎖是指 A 的 Effect 改 state、觸發 B 的 Effect 再改另一個 state。每一環多一次渲染，中間狀態還可能被使用者看到；把整串邏輯移進同一個事件處理函式，通常一次就算完。',
+        '整個 App 只該做一次的初始化（讀設定、檢查登入 token），不要放在 `useEffect(…, [])`：StrictMode 會執行兩次。放在模組頂層，或用一個模組變數記錄「已初始化」。依 props 抓資料仍是 Effect 的合理用途，但要處理競態（3-2），正式專案多半交給框架或 TanStack Query。',
+        { type: 'table', head: ['程式碼為什麼要執行', '放哪裡'], rows: [
+          ['使用者點了、輸入了', '事件處理函式'],
+          ['props 或 state 變了，要算出新值', '渲染時計算'],
+          ['元件在畫面上，要和外部系統保持一致', 'Effect'],
+          ['整個 App 只做一次', '模組頂層'],
+        ] },
+      ],
+    },
+    mistakes: [
+      { wrong: '用 Effect 把 props 或 state 轉換成另一個 state。', why: '多一次渲染，也容易不同步。', right: '渲染時計算。' },
+      { wrong: '用「旗標 state + Effect」處理使用者動作。', why: '繞路、難以追蹤，可能重複觸發。', right: '直接在事件處理函式裡做。' },
+      { wrong: '在渲染時呼叫 API 或改 localStorage。', why: '渲染可能執行多次，也可能被丟棄。', right: '事件處理函式或 Effect。' },
+    ],
+    keypoints: [
+      '先問「為什麼要執行」：算得出來→渲染時；使用者動作→事件處理；和外部同步→Effect。',
+      '不要用 Effect 把 state 轉成另一個 state。',
+      'props 改變要重置 state 時，用 key。',
+    ],
+    sources: ['react-no-effect'],
+  },
+
+  '3-2': {
+    goals: [
+      '寫出有相依陣列與清理函式的 Effect',
+      '說出 Effect 何時執行、何時清理',
+      '理解開發模式下 Effect 執行兩次的原因',
+    ],
+    analogy: {
+      text: ['Effect 像用 Bluetooth 連接耳機：元件出現時連線（Effect），換了一副耳機（相依值改變）要先斷開舊的（清理）再連新的，元件離開畫面時一定要斷線（卸載時清理）。'],
+      limit: ['真的耳機很少頻繁切換；Effect 在相依值改變時就會「斷開再連」，相依陣列寫錯會讓它太常或太少執行。'],
+    },
+    model: {
+      svg: Fig.stack('Effect 的生命週期：元件出現時執行 Effect 連線到 roomA；roomId 改成 roomB 時先執行清理斷開 roomA，再執行 Effect 連到 roomB；元件離開畫面時執行清理斷開 roomB', [
+        { title: '出現：連線 roomA', tone: 4 },
+        { title: 'roomId 改變：清理（斷開 A）', tone: 5 },
+        { title: '再執行：連線 roomB', tone: 4 },
+        { title: '離開畫面：清理（斷開 B）', tone: 5 },
+      ]),
+      caption: '每一次「連線」都配對一次「斷線」。',
+      blocks: [
+        '[[Effect]] 在畫面更新後執行。[[相依陣列]]列出 Effect 用到的所有[[響應式值]]：空陣列表示只在出現時執行；省略則每次渲染後都執行。',
+        '回傳[[清理函式]]，在下次執行前與卸載時呼叫。開發模式的 [[StrictMode]] 會刻意執行「連線→斷線→連線」，讓沒寫清理的 bug 立刻現形。',
+        { type: 'code', lang: 'tsx', title: 'ChatRoom.tsx', code: 'import { useEffect, useState } from "react";\n\nexport function ChatRoom({ roomId }: { roomId: string }) {\n  const [messages, setMessages] = useState<string[]>([]);\n\n  useEffect(() => {\n    const conn = createConnection(roomId);\n    conn.on("message", (m: string) => setMessages((list) => [...list, m]));\n    conn.connect();\n    return () => {\n      conn.disconnect();\n      setMessages([]);\n    };\n  }, [roomId]);\n\n  return <ul>{messages.map((m, i) => <li key={i}>{m}</li>)}</ul>;\n}' },
+      ],
+    },
+    define: [
+      { term: '相依陣列', en: 'dependencies', def: '`[a, b]`：React 用 Object.is 比較每一項；lint 規則 react-hooks/exhaustive-deps 會檢查是否漏列。', example: '`useEffect(fn, [])` 只在掛載時執行。' },
+      { term: '清理函式', en: 'cleanup', def: 'Effect 回傳的函式；取消計時器、移除監聽、中斷請求。', example: '`return () => clearInterval(id);`' },
+      { term: 'StrictMode', en: 'StrictMode', def: '只在開發模式：重複渲染與重複執行 Effect，以找出不純的程式與缺少的清理；正式版不會。', example: '開發時 Effect 跑兩次是正常的。' },
+    ],
+    examples: {
+      compare: [{
+        title: '每秒更新的時鐘',
+        kind: '沒清理 vs 有清理',
+        code: true,
+        badLabel: '沒有清理函式',
+        goodLabel: '回傳清理函式',
+        bad: 'useEffect(() => {\n  setInterval(() => setNow(new Date()), 1000);\n}, []);',
+        good: 'useEffect(() => {\n  const id = setInterval(() => setNow(new Date()), 1000);\n  {{1:return () => clearInterval(id);}}\n}, []);',
+        badResult: '開發模式會有兩個計時器；元件離開畫面後計時器還在跑，記憶體洩漏。',
+        goodResult: '每次掛載一個計時器，卸載時清掉。',
+        why: ['開啟了什麼，清理函式就關掉什麼'],
+      }],
+      blocks: [
+        { type: 'widget', name: 'csrun', props: {
+          code: 'function Logger({ id }: { id: number }) {\n  useEffect(() => {\n    console.log("開始", id);\n    return () => console.log("清理", id);\n  }, [id]);\n  return null;\n}\n// 正式版：id 從 1 變成 2，然後元件被移除',
+          output: '開始 1\n清理 1\n開始 2\n清理 2\n（開發模式的 StrictMode 會在最前面多一組「開始 1、清理 1」）',
+        } },
+        { type: 'table', head: ['情境', '分類', '為什麼'], rows: [
+          ['頁面出現時向分析服務記錄一次「瀏覽」', '`[]`：只在出現時', '只需要一次（StrictMode 開發時會兩次）。'],
+          ['依 roomId 連線聊天室', '`[a, b]`：a 或 b 改變時', 'roomId 改變要重連。'],
+          ['每次渲染後把捲動位置記錄下來（很少需要）', '省略：每次渲染後', '省略相依陣列，但通常是錯誤設計。'],
+          ['依 query 抓取搜尋結果', '`[a, b]`：a 或 b 改變時', 'query 改變要重新抓。']
+        ] },
+        { type: 'svg', svg: Fig.vs('相依陣列不要說謊：Effect 用到 roomId 卻寫空陣列，roomId 改變時不會重連，連到舊房間；列出 roomId，改變時正確地斷開再連線', { title: '`[]`（漏列 roomId）', lines: ['換房間不重連', '連到舊房間'], tone: 5 }, { title: '`[roomId]`', lines: ['換房間時', '斷開再連'], tone: 4 }), caption: '想讓 Effect 少執行，要改程式結構（例如 3-4 的 useEffectEvent），不是刪掉相依項。' },
+        { type: 'heading', id: 'deep-effect-timing', text: '深入：Effect 的執行時機與 useLayoutEffect' },
+        'useEffect 通常在瀏覽器畫出畫面之後才執行，所以 Effect 裡改 state 造成的變化，使用者可能先看到舊畫面一瞬間。要在畫面出現前量測版面（例如提示框該放在按鈕上方還是下方），用 useLayoutEffect：它在 DOM 更新後、瀏覽器繪製前同步執行。',
+        'useLayoutEffect 會擋住繪製，用多了畫面會卡，而且伺服器渲染時不執行。相依陣列用 Object.is 比較：物件或函式每次渲染都是新的，放進相依陣列會讓 Effect 每次都跑，解法是在 Effect 裡面建立物件，或只依賴原始值（`roomId`，而不是 `options`）。',
+        { type: 'table', head: ['Hook', '執行時機', '用途'], rows: [
+          ['useEffect', '繪製之後（通常）', '連線、訂閱、記錄'],
+          ['useLayoutEffect', 'DOM 更新後、繪製之前', '量測版面、避免閃爍'],
+          ['useInsertionEffect', '版面效果之前', '只給 CSS-in-JS 函式庫插入樣式'],
+        ] },
+      ],
+    },
+    mistakes: [
+      { wrong: '開了計時器、監聽、連線，卻沒有清理函式。', why: '卸載後仍在執行，開發模式會重複。', right: '回傳清理函式。' },
+      { wrong: '為了讓 Effect 只跑一次，刪掉相依項。', why: '用到的值改變時 Effect 不會更新，讀到舊值。', right: '列出所有相依；不該觸發同步的讀取用 useEffectEvent（3-4）。' },
+      { wrong: '看到開發模式 Effect 跑兩次，就加旗標阻止。', why: '那是 StrictMode 刻意幫你找缺少的清理。', right: '寫好清理函式，讓「連線→斷線→連線」的結果正確。' },
+    ],
+    practice: [
+      { level: '深入思考', type: 'reveal', q: ['在 Effect 裡 fetch 資料，使用者快速切換三個分類時，畫面可能顯示第一個分類的結果（競態條件）。怎麼用清理函式避免？'], answer: [
+        '在 Effect 裡用 `let ignore = false;` 或 AbortController；清理函式設 `ignore = true` 或 `controller.abort()`；回應回來時若已被忽略就不 setState。',
+        '這樣只有最後一個分類的回應會寫入 state。實務上更建議用資料抓取函式庫或框架（5-3），它們已處理好快取與競態。',
+      ] },
+    ],
+    keypoints: [
+      'Effect 在畫面更新後執行，用來和外部系統同步。',
+      '相依陣列列出所有用到的響應式值，不要說謊。',
+      '開啟的東西要在清理函式關掉；開發模式執行兩次是刻意的。',
+    ],
+    sources: ['react-sync-effects'],
+  },
+
+  '3-3': {
+    goals: [
+      '用 useRef 保存不影響畫面的值',
+      '用 ref 存取 DOM 元素（聚焦、捲動、量測）',
+      '分辨 ref 與 state 的使用時機',
+    ],
+    analogy: {
+      text: ['ref 像抽屜裡的筆記本：你可以隨時寫、隨時看，但寫了不會有人來重新佈置房間（不會重新渲染）。state 像牆上的公告：改了大家都會注意到，畫面也會跟著更新。'],
+      limit: ['筆記本的內容在渲染時讀可能是過期的或還沒寫好；渲染時不要讀寫 ref.current（DOM ref 在渲染時也還沒接上）。'],
+    },
+    model: {
+      svg: Fig.vs('ref 與 state：state 改變會重新渲染、適合畫面要顯示的資料；ref 改變不會重新渲染、適合計時器 id、DOM 節點、前一次的值等', { title: 'state', lines: ['改了會重新渲染', '畫面要顯示的'], tone: 3 }, { title: 'ref', lines: ['改了不重新渲染', '計時器 id、DOM 節點'], tone: 4 }),
+      caption: '問自己：這個值改了，畫面需要跟著變嗎？',
+      blocks: [
+        '[[ref]] 是跨渲染保留的 `{ current }` 盒子。最常見的用途是 [[DOM ref]]：聚焦輸入框、捲動到某個位置、量測尺寸、整合第三方函式庫。React 19 起元件可以直接把 ref 當成一般 prop 接收，不需要 forwardRef。',
+        { type: 'code', lang: 'tsx', title: 'Search.tsx', code: 'import { useRef } from "react";\n\nfunction SearchInput({ ref }: { ref: React.Ref<HTMLInputElement> }) {\n  return <input ref={ref} placeholder="搜尋…" />;   // React 19：ref 是一般 prop\n}\n\nexport function Search() {\n  const inputRef = useRef<HTMLInputElement>(null);\n  const timerRef = useRef<number | null>(null);\n\n  function handleFocus() {\n    inputRef.current?.focus();\n  }\n\n  function startTimer() {\n    timerRef.current = window.setTimeout(() => console.log("時間到"), 3000);\n  }\n\n  return (\n    <>\n      <SearchInput ref={inputRef} />\n      <button onClick={handleFocus}>聚焦搜尋框</button>\n      <button onClick={startTimer}>3 秒提醒</button>\n    </>\n  );\n}' },
+      ],
+    },
+    define: [
+      { term: 'useRef', en: 'useRef', def: '`const r = useRef(初始值)`；回傳同一個物件直到元件卸載；改 `r.current` 不會重新渲染。', example: '`const countRef = useRef(0);`' },
+      { term: 'DOM ref', en: 'ref attribute', def: '`<input ref={inputRef} />`；掛載後 inputRef.current 是那個 DOM 節點，卸載時設回 null。', example: '`inputRef.current?.scrollIntoView()`' },
+      { term: 'ref 當 prop', en: 'ref as a prop', def: 'React 19 起函式元件可以直接在 props 收 ref；forwardRef 將逐步淘汰。', example: '`function Input({ ref, ...rest })`' },
+    ],
+    examples: {
+      compare: [{
+        title: '記錄按了幾次，但畫面不顯示',
+        kind: 'state vs ref',
+        code: true,
+        badLabel: '用 state',
+        goodLabel: '用 ref',
+        bad: 'const [clicks, setClicks] = useState(0);\nfunction handle() {\n  setClicks(clicks + 1);   // 每次都重新渲染\n  analytics.track(clicks);\n}',
+        good: '{{1:const clicks = useRef(0);}}\nfunction handle() {\n  {{1:clicks.current += 1;}}   // 不重新渲染\n  analytics.track(clicks.current);\n}',
+        badResult: '每次點擊都白白重新渲染，而且 track 送出的是舊值。',
+        goodResult: '不影響畫面的資料不觸發渲染，讀到的是最新值。',
+        why: ['畫面不顯示的值放 ref'],
+      }],
+      blocks: [
+        { type: 'widget', name: 'csrun', props: {
+          code: 'function Counter() {\n  const ref = useRef(0);\n  return (\n    <button onClick={() => { ref.current += 1; console.log(ref.current); }}>\n      按了 {ref.current} 次\n    </button>\n  );\n}\n// 點三下',
+          output: '主控台：1、2、3\n按鈕仍顯示：按了 0 次\n（ref 改變不會重新渲染；要顯示就用 state）',
+        } },
+        { type: 'table', head: ['情境', '分類', '為什麼'], rows: [
+          ['畫面上顯示的計數', 'state', '要顯示就要渲染。'],
+          ['setInterval 回傳的 id', 'ref', '只在清除時用，不需要顯示。'],
+          ['輸入框的 DOM 節點', 'ref', '用來呼叫 focus。'],
+          ['對話框是否開啟', 'state', '影響畫面。'],
+          ['上一次的捲動位置（只用來比較）', 'ref', '不顯示。']
+        ] },
+        { type: 'svg', svg: Fig.stack('DOM ref 何時有值：渲染時 ref.current 還是 null；React 更新 DOM 後把節點放進 ref.current；之後在事件處理函式或 Effect 裡才能使用', [
+          { title: '渲染中：current 是 null', tone: 5 },
+          { title: 'React 更新 DOM，接上 ref', tone: 3 },
+          { title: '事件處理、Effect：可以使用', tone: 4 },
+        ]), caption: '不要在渲染時讀 DOM ref。' },
+        { type: 'heading', id: 'deep-ref-callback', text: '深入：ref callback 與 React 19 的清理函式' },
+        'ref 屬性也可以傳函式（ref callback）：節點掛上時被呼叫，收到 DOM 節點。React 19 起它可以回傳清理函式，節點移除時呼叫，適合清單裡每一項各自要觀察的情況。',
+        { type: 'code', lang: 'tsx', title: 'ref callback（React 19）', code: '<li\n  ref={(node) => {\n    const observer = new ResizeObserver(() => measure(node));\n    observer.observe(node);\n    return () => observer.disconnect();   // 節點移除時呼叫\n  }}\n>' },
+        '有了清理函式，TypeScript 不再允許 ref callback 隱含回傳其他值：`ref={(n) => (inputEl = n)}` 要改成 `ref={(n) => { inputEl = n; }}`。只想對外公開幾個方法（focus、reset）而不是整個節點時，用 useImperativeHandle，元件庫常用，日常應用很少需要。',
+      ],
+    },
+    mistakes: [
+      { wrong: '用 ref 存要顯示在畫面上的值。', why: '改了不會重新渲染，畫面不更新。', right: '用 state。' },
+      { wrong: '在渲染時讀寫 ref.current。', why: '渲染要是純的；DOM ref 此時也還是 null。', right: '在事件處理函式或 Effect 裡用。' },
+      { wrong: '用 ref 取得 DOM 後直接改 innerHTML 或刪除 React 管理的節點。', why: '和 React 的更新衝突。', right: '只做 React 沒提供的操作：focus、scroll、量測、整合第三方函式庫。' },
+    ],
+    practice: [
+      { level: '深入思考', type: 'reveal', q: ['要整合一個第三方地圖函式庫（它自己操作 DOM），怎麼用 ref 與 Effect 搭配？'], answer: [
+        '用 ref 取得一個容器 div；在 Effect 裡 `const map = new MapLib(containerRef.current)`，清理函式呼叫 `map.destroy()`。',
+        'React 只負責那個空容器，裡面交給地圖函式庫；props 改變（例如中心座標）時，用另一個 Effect 呼叫 `map.setCenter()` 同步。',
+      ] },
+    ],
+    keypoints: [
+      'ref 跨渲染保留，改了不會重新渲染；畫面要顯示的用 state。',
+      'DOM ref 用來 focus、捲動、量測、整合第三方函式庫。',
+      'React 19 起 ref 是一般 prop；不要在渲染時讀寫 ref。',
+    ],
+    sources: ['react-refs', 'react-19'],
+  },
+
+  '3-4': {
+    goals: [
+      '辨認「Effect 裡需要最新值、但不該重新同步」的情況',
+      '用 useEffectEvent 把這部分抽出來',
+      '知道 useEffectEvent 的使用限制',
+    ],
+    analogy: {
+      text: ['連線聊天室時，「要連哪個房間」決定要不要重連；「連上後通知要用什麼主題色」只是當下讀一下設定。換主題色時不應該斷線重連。useEffectEvent 就是把「讀一下最新設定」從「決定要不要重連」裡分出來。'],
+      limit: ['被分出去的部分不再觸發同步，所以只能放「不該觸發重新同步」的邏輯；把真正的依賴（例如 roomId）也塞進去，就會連錯房間。'],
+    },
+    model: {
+      svg: Fig.vs('區分兩種值：roomId 決定要連哪裡，改變時要重新連線，留在相依陣列；theme 只是連上時讀一下，改變時不該重連，放進 useEffectEvent', { title: '響應式依賴', lines: ['roomId', '改變 → 重新連線'], tone: 3 }, { title: 'Effect Event', lines: ['theme', '讀最新值，不重連'], tone: 4 }),
+      caption: 'useEffectEvent 是 React 19.2 起的穩定 API。',
+      blocks: [
+        '有時 Effect 裡的某段邏輯需要讀最新的 props 或 state，但那個值改變時不應該讓 Effect 重新執行。把這段包成 [[useEffectEvent]]，它永遠看到最新的值，而且不需要列進相依陣列。只能在 Effect 裡呼叫，不能傳給子元件或在渲染時呼叫。',
+        { type: 'code', lang: 'tsx', title: 'ChatRoom.tsx（React 19.2+）', code: 'import { useEffect, useEffectEvent } from "react";\n\nfunction ChatRoom({ roomId, theme }: { roomId: string; theme: "light" | "dark" }) {\n  const onConnected = useEffectEvent(() => {\n    showNotification(`已連上 ${roomId}`, theme);   // 讀到最新的 theme\n  });\n\n  useEffect(() => {\n    const conn = createConnection(roomId);\n    conn.on("connected", () => onConnected());\n    conn.connect();\n    return () => conn.disconnect();\n  }, [roomId]);   // theme 不在這裡：換主題不會重連\n\n  return <h1>歡迎來到 {roomId}</h1>;\n}' },
+      ],
+    },
+    define: [
+      { term: 'useEffectEvent', en: 'useEffectEvent', def: '回傳一個函式，呼叫時總是使用最新的 props 與 state；本身不是響應式依賴。', example: '`const onTick = useEffectEvent(() => setCount(count + step));`' },
+      { term: '響應式值', en: 'reactive values', def: 'props、state 與從它們計算出的值；Effect 用到就要列入相依。', example: '模組頂層的常數不是響應式值。' },
+      { term: 'Effect Event 的限制', en: 'rules', def: '只在 Effect（或其他 Effect Event）裡呼叫；不傳給其他元件或 Hook；不在渲染時呼叫。', example: 'lint 規則會檢查。' },
+    ],
+    examples: {
+      compare: [{
+        title: '每秒依 step 增加計數',
+        kind: '依賴過多 vs 拆開',
+        code: true,
+        badLabel: 'step 在相依陣列',
+        goodLabel: 'useEffectEvent',
+        bad: 'useEffect(() => {\n  const id = setInterval(() => setCount((c) => c + step), 1000);\n  return () => clearInterval(id);\n}, [{{1:step}}]);',
+        good: 'const onTick = {{1:useEffectEvent}}(() => setCount((c) => c + step));\nuseEffect(() => {\n  const id = setInterval(() => onTick(), 1000);\n  return () => clearInterval(id);\n}, []);',
+        badResult: '每次改 step，計時器就被清除重建，節奏被打斷。',
+        goodResult: '計時器只建立一次，每次 tick 都讀到最新的 step。',
+        why: ['「要讀最新值，但不該重新同步」→ useEffectEvent'],
+      }],
+      blocks: [
+        { type: 'widget', name: 'csrun', props: {
+          code: 'function Page({ url, cartCount }: { url: string; cartCount: number }) {\n  const onVisit = useEffectEvent((visitedUrl: string) => {\n    logVisit(visitedUrl, cartCount);\n  });\n  useEffect(() => {\n    onVisit(url);\n  }, [url]);\n  return null;\n}\n// url 不變，cartCount 從 1 變成 2',
+          title: 'cartCount 改變時會不會再記錄一次', output: '（沒有輸出：url 沒變，Effect 不會重新執行）\n只有 url 改變才代表新的瀏覽；下次 url 改變時，logVisit 會讀到當時最新的 cartCount',
+        } },
+        { type: 'table', head: ['情境', '分類', '為什麼'], rows: [
+          ['聊天室 roomId', '留在相依陣列', '改變時必須重新連線。'],
+          ['連線成功通知要用的主題色', '放進 useEffectEvent', '只是讀一下，不該重連。'],
+          ['要訂閱的股票代號', '留在相依陣列', '改變時要重新訂閱。'],
+          ['記錄日誌時附帶的使用者暱稱', '放進 useEffectEvent', '暱稱改變不代表要重新訂閱。']
+        ] },
+        { type: 'svg', svg: Fig.stack('判斷流程：Effect 用到某個值；問這個值改變時是否應該重新同步；是就列入相依陣列；否就把讀取它的邏輯移到 useEffectEvent', [
+          { title: 'Effect 用到某個值', tone: 1 },
+          { title: '它改變時，應該重新同步嗎？', tone: 2 },
+          { title: '是 → 列入相依陣列', tone: 3 },
+          { title: '否 → 移到 useEffectEvent', tone: 4 },
+        ]), caption: '不要用「刪掉相依項」或 eslint-disable 解決。' },
+        { type: 'heading', id: 'deep-effect-event-history', text: '深入：useEffectEvent 為什麼花了三年' },
+        '這個想法 2022 年以 useEvent 的 RFC 提出，後來改名、縮小範圍成「只能在 Effect 裡呼叫」，2025-10 隨 React 19.2 穩定。範圍縮小的原因：若能傳給子元件，「永遠讀最新值」會讓畫面不再只由 props 與 state 決定。',
+        '它讀到的最新值是最近一次提交到畫面的值，不是渲染中的值，所以不能在渲染時呼叫。新版 eslint-plugin-react-hooks 認得它：不會要求列進相依陣列，傳出去時會報錯。',
+        { type: 'table', head: ['舊做法', '問題', '現在'], rows: [
+          ['eslint-disable 漏列相依', '藏住讀到舊值的 bug', 'useEffectEvent'],
+          ['useRef 存最新值，渲染時寫 ref.current', '違反「渲染時不寫 ref」；並行渲染可能存到被丟棄的值', 'useEffectEvent'],
+          ['把值也列進相依，容忍重連', '多餘的斷線重連', '分清楚哪些值決定「同步什麼」'],
+        ] },
+      ],
+    },
+    mistakes: [
+      { wrong: '用 `// eslint-disable-next-line` 關掉相依陣列警告。', why: '把讀到舊值的 bug 藏起來。', right: '依情況移到 useEffectEvent。' },
+      { wrong: '把 Effect Event 傳給子元件當 onClick。', why: '違反規則；它只該在 Effect 裡呼叫。', right: '一般事件處理用普通函式。' },
+      { wrong: '把真正的依賴（roomId）也包進 useEffectEvent。', why: '房間改變時不會重連。', right: '決定「同步什麼」的值留在相依陣列。' },
+    ],
+    practice: [
+      { level: '深入思考', type: 'reveal', q: ['在 useEffectEvent 出現之前，大家常用 ref 存最新值來解決同樣的問題。兩種做法比較起來如何？'], answer: [
+        '舊做法：`const themeRef = useRef(theme); themeRef.current = theme;`，Effect 裡讀 themeRef.current。能用，但要手動同步、在渲染時寫 ref 也違反規則。',
+        'useEffectEvent 是官方提供的同一個模式：自動拿到最新值、意圖清楚、有 lint 規則保護，2025-10 起在 React 19.2 是穩定 API。',
+      ] },
+    ],
+    keypoints: [
+      'Effect 用到的值分兩種：決定同步什麼的（留在相依）、只是讀一下的（useEffectEvent）。',
+      'useEffectEvent 永遠讀到最新值，而且不用列入相依陣列。',
+      '它只能在 Effect 裡呼叫；React 19.2 起穩定。',
+    ],
+    sources: ['react-effect-event', 'react-192'],
+  },
+});
+</script>

@@ -1,0 +1,243 @@
+
+<script>
+/* ==========================================================================
+   模組 1：為什麼換格式有效
+   ========================================================================== */
+defineTerms({
+  '輸出格式': { en: 'output format', def: 'AI 回答的呈現形式：一段文字、一張圖、一個網頁或一支影片。內容可以一樣，格式決定讀者要花多少力氣理解。' },
+  '工作記憶': { en: 'working memory', def: '腦袋暫時記住、同時處理資訊的空間，容量很小。讀長文時，要一邊讀一邊把前面的內容記在這裡拼成全貌。' },
+  '組塊': { en: 'chunk', def: '工作記憶裡的一個單位：可以是一個字、一個詞，或一整組已經熟悉的資訊。熟悉的東西能打包成一塊，所以專家記得比較多。', example: 'Cowan（2001）估計成人一次大約 4 個組塊。' },
+  '攤提': { en: 'amortization', def: '把一次性的製作成本，分攤到之後每一次使用上。用的次數越多，每次分到的成本越低。' },
+});
+
+defineLessons({
+  '1-1': {
+    goals: [
+      '說出為什麼「文字是線性的」會讓複雜概念難懂',
+      '判斷一個主題適合文字，還是適合圖、網頁或影片',
+      '理解卡帕西說的：人的角色正往「監督與理解」移動',
+    ],
+    analogy: {
+      text: ['讀一段長長的文字，像**用手電筒在黑暗的房間裡找路**：一次只照亮一小塊，你得自己記住剛剛看過哪裡，才拼得出整個房間的樣子。一張圖則像**直接開燈**：整個房間一次看完。'],
+      limit: ['開燈不一定比較好。房間很小（概念很簡單）時，手電筒就夠了；而且燈也可能照錯地方：圖上的錯誤比文字裡的更難發現（3-1）。'],
+    },
+    model: {
+      svg: `<svg viewBox="0 0 560 330" role="img" aria-label="文字與圖的比較：左邊是文字，資訊排成一條線，讀者要一段一段讀，在腦中拼出 A 連到 B 再連到 C 的結構；右邊是圖，A、B、C 和箭頭同時出現，一眼看到全貌">
+        <text x="140" y="30" text-anchor="middle" font-size="20" font-weight="900">文字：一條線</text>
+        <g font-size="16">
+          <rect x="10" y="48" width="260" height="34" class="fill-surface stroke-ink" stroke-width="2"/><text x="22" y="71">第 1 句：A 會產生資料…</text>
+          <rect x="10" y="90" width="260" height="34" class="fill-surface stroke-ink" stroke-width="2"/><text x="22" y="113">第 2 句：B 接收 A 的…</text>
+          <rect x="10" y="132" width="260" height="34" class="fill-surface stroke-ink" stroke-width="2"/><text x="22" y="155">第 3 句：C 再把結果…</text>
+          <rect x="10" y="174" width="260" height="34" class="fill-surface stroke-ink" stroke-width="2"/><text x="22" y="197">第 4 句：另外，A 也…</text>
+        </g>
+        <rect x="10" y="228" width="260" height="90" style="fill:var(--warning)" class="stroke-ink" stroke-width="3"/>
+        <text x="140" y="262" text-anchor="middle" font-size="17" font-weight="900" class="on-color">讀者自己在腦中拼圖</text>
+        <text x="140" y="292" text-anchor="middle" font-size="15" class="on-color">A → B → C？還是 A → C？</text>
+        <text x="420" y="30" text-anchor="middle" font-size="20" font-weight="900">圖：一次看全貌</text>
+        <rect x="300" y="48" width="250" height="270" class="fill-surface stroke-ink" stroke-width="3"/>
+        <g font-size="22" font-weight="900" text-anchor="middle">
+          <rect x="325" y="80" width="64" height="50" class="f2 stroke-ink" stroke-width="3"/><text x="357" y="113" class="on-color">A</text>
+          <rect x="460" y="80" width="64" height="50" class="f2 stroke-ink" stroke-width="3"/><text x="492" y="113" class="on-color">B</text>
+          <rect x="392" y="220" width="64" height="50" class="f2 stroke-ink" stroke-width="3"/><text x="424" y="253" class="on-color">C</text>
+        </g>
+        <g class="stroke-ink" stroke-width="3" fill="none"><path d="M389 105 H460 M492 130 L440 220 M357 130 L408 220"/></g>
+        <g class="fill-ink"><path d="M452 99 L462 105 L452 111Z"/><path d="M446 210 L438 222 L436 207Z"/><path d="M398 212 L410 222 L410 207Z"/></g>
+      </svg>`,
+      caption: '同樣的資訊。左邊要靠讀者的工作記憶慢慢拼，右邊直接把結構畫出來。',
+      blocks: [
+        '原文的關鍵句：**文字是線性的，讀者必須一邊閱讀，一邊在腦中拼出完整架構。** 主題裡只要有流程、層級或元件之間的關係，這個拼圖的工作就落在讀者身上。',
+        '換輸出格式，等於把拼圖的工作交回給 AI：讓它把結構直接畫出來、做成可以操作的網頁，或拍成一步一步播放的影片。',
+        { type: 'table', head: ['情境', '分類', '為什麼'], rows: [
+          ['「Python 的 `print` 是什麼意思？」', '文字就夠', '單一、簡單的概念，一兩句就講完。'],
+          ['「網頁從輸入網址到顯示出來，中間經過哪些步驟？」', '換成圖或互動更好', '有流程方向、多個元件，畫成流程圖一眼看完。'],
+          ['「公司的組織架構是怎麼分的？」', '換成圖或互動更好', '有層級關係，樹狀圖比文字清楚。'],
+          ['「這個英文單字怎麼翻譯？」', '文字就夠', '沒有結構可言。'],
+          ['「利率變動對房貸月付金的影響」', '換成圖或互動更好', '有可以調整的參數，互動網頁拉一拉就懂（2-3）。']
+        ] },
+      ],
+    },
+    define: [
+      { term: '輸出格式', en: 'output format', def: 'AI 回答的呈現形式。卡帕西的主張是：與其改措辭，不如直接指定格式。', example: '「用一張圖解釋」「用 HTML 輸出」。' },
+      { term: '監督與理解', en: 'oversight and understanding', def: '卡帕西認為，AI 能自主完成越來越多執行工作後，人的主要角色會變成監督 AI 做的事，並理解它。', example: '你不必自己畫圖、寫網頁，但要看得懂、判斷得出對錯。' },
+    ],
+    examples: {
+      compare: [{
+        title: '同一個問題，兩種問法',
+        kind: '提示詞對照',
+        badLabel: '只問內容',
+        goodLabel: '連格式一起指定',
+        bad: '請解釋 DNS 是怎麼運作的',
+        good: '請{{1:用一張圖}}解釋 DNS 是怎麼運作的，{{2:標出瀏覽器、DNS 伺服器、網站伺服器}}和{{3:查詢的流程方向}}，每個標籤不超過 10 個字。',
+        badResult: '多半得到五六段文字，你要自己在腦中畫出誰問誰、問了幾次。',
+        why: ['指定格式：不要長篇文字', '列出圖上一定要有的元件', '要求畫出方向，結構才清楚'],
+      }],
+      blocks: [
+        { type: 'svg', svg: `<svg viewBox="0 0 560 250" role="img" aria-label="成本翻轉圖：過去，客製化的互動網頁或影片要花幾天製作，只用一次不划算；現在 AI 幾分鐘就能做出來，只用一次也值得">
+          <g font-size="18">
+            <rect x="10" y="10" width="265" height="230" class="fill-surface stroke-ink" stroke-width="4"/>
+            <text x="142" y="44" text-anchor="middle" font-weight="900">過去</text>
+            <text x="30" y="90">做一個解說網頁：幾天</text>
+            <text x="30" y="126">只用一次？</text>
+            <text x="30" y="162" font-weight="900">不值得</text>
+            <rect x="285" y="10" width="265" height="230" class="f3 stroke-ink" stroke-width="4"/>
+            <text x="417" y="44" text-anchor="middle" font-weight="900" class="on-color">現在</text>
+            <text x="305" y="90" class="on-color">請 AI 做：幾分鐘</text>
+            <text x="305" y="126" class="on-color">只用一次？</text>
+            <text x="305" y="162" font-weight="900" class="on-color">也值得</text>
+          </g>
+        </svg>`, caption: '原文：當 AI 生成內容和程式碼的成本持續降低，只用一次的互動網頁或解說影片，也開始值得交給 AI 製作。' },
+        { type: 'heading', id: 'deep-why-diagram', text: '深入：圖為什麼「有時」比較好' },
+        '認知科學有一篇經典論文，標題就叫〈Why a diagram is (sometimes) worth ten thousand words〉（Larkin 與 Simon，1987）。他們的解釋是：圖把相關的資訊放在相鄰的位置，讀者用眼睛找就好，不必在腦中搜尋。重點在標題裡的 sometimes：兩種表示法資訊量一樣時，圖省的是「找」與「拼」的力氣，不是資訊本身。',
+        '拼圖為什麼吃力？[[工作記憶]]一次大約只能抓住 4 個[[組塊]]（Cowan，2001）。主題的元件一多，元件之間「可能的關係」會比元件數長得更快；下面的拉桿可以看到這個成長。',
+        { type: 'widget', name: 'knobs', props: { title: '元件變多時，讀文字要同時記住幾件事（實際計算）', sliders: [
+          { id: 'n', label: '主題裡的元件數', min: 2, max: 12, step: 1, value: 5, unit: '個' },
+          { id: 'p', label: '其中真的有關係的比例', min: 10, max: 100, step: 10, value: 40, unit: '%' },
+        ], compute: (v) => {
+          const pairs = v.n * (v.n - 1) / 2;
+          const rel = Math.round(pairs * v.p / 100);
+          const load = v.n + rel;
+          return { rows: [
+            { label: '可能的兩兩關係', value: `${pairs} 條`, ratio: pairs / 66 },
+            { label: '實際要描述的關係', value: `${rel} 條`, ratio: rel / 66 },
+            { label: '讀文字時要記住的事', value: `${load} 件（工作記憶約 4 個組塊）`, ratio: load / 78 },
+          ], note: `${v.n} 個元件、${v.p}% 有關係：可能的關係 ${pairs} 條，實際 ${rel} 條。讀文字時要同時記住 ${v.n} 個元件加 ${rel} 條關係，共 ${load} 件事${load > 4 ? '，超過工作記憶的容量，讀者只好回頭重讀' : '，還在工作記憶的容量內，文字就夠'}。圖把這些事攤在紙上，讀者不用全記在腦中。` };
+        } } },
+        { type: 'table', caption: '文字和圖各自擅長的事', head: ['內容', '文字比較好', '圖比較好'], rows: [
+          ['條件與例外（「除非」「如果不」）', '✓ 一句話就講清楚', '要另外畫分支，容易變亂'],
+          ['論證、因果推理', '✓ 線性順序剛好是推理順序', '箭頭只說「有關」，說不出「為什麼」'],
+          ['流程、層級、空間位置', '要讀者自己拼', '✓ 一眼看到全貌'],
+          ['精確定義、可搜尋、可複製', '✓', '圖片裡的字不能搜尋'],
+        ] },
+        '所以線性不全是缺點。主題本身是一條推理鏈時，文字的順序就是讀者該走的路；主題是一張網時，才換成圖。',
+      ],
+    },
+    mistakes: [
+      { wrong: '回答看不懂，就一直要求 AI「再解釋清楚一點」。', why: '格式沒變，AI 通常只是換句話說，或寫得更長。', right: '直接指定格式：「用一張圖」「用 HTML 互動網頁」。' },
+      { wrong: '所有問題都要求做成圖或網頁。', why: '簡單的問題文字就夠，而且越豐富的格式越難核對。', right: '先問「這個主題有沒有結構」，有才換格式。' },
+      { wrong: '以為 AI 做得出來，自己就不用懂。', why: '原文說人的角色是「監督與理解」：判斷 AI 做得對不對，還是你的工作。', right: '拿到圖、網頁、影片後，挑重點對照文字版確認（3-1）。' },
+    ],
+    practice: [
+      { level: '深入思考', type: 'reveal', q: ['你要向新同事解釋公司的請假流程：員工申請 → 找代理人 → 主管核准 → 人資登記；請超過 3 天要多一關部門經理，病假則可以事後補單。這個主題該用文字還是圖？如果用圖，哪一部分圖反而畫不好？'], answer: [
+        '推理：主流程有方向、有 4 個角色，屬於「流程」，適合流程圖（1-2 的第 2 級）。「超過 3 天」是一個分支，畫成菱形判斷框還算清楚。',
+        '畫不好的是「病假可以事後補單」：它改變的是時間順序，不是多一個步驟，硬畫進去會讓箭頭交錯。比較好的做法是圖畫主流程，例外用一兩句文字寫在圖下方。',
+        '常見的錯誤想法：以為「有結構就全部畫成圖」。條件與例外正是文字擅長的部分，圖文搭配比純圖清楚。',
+      ] },
+    ],
+    keypoints: [
+      '文字是線性的，讀者要自己拼出結構；圖、網頁、影片直接呈現全貌。',
+      '主題有流程、層級或元件關係時，就值得換格式。',
+      'AI 讓「只用一次的客製化解說」變得划算；人負責監督與理解。',
+    ],
+    sources: ['bnext', 'x-post', 'larkin-simon', 'cowan'],
+  },
+
+  '1-2': {
+    goals: [
+      '依序說出卡帕西的 4 級輸出格式',
+      '理解「But even better」：每往上一級，更好懂、也更費工',
+      '依主題和時間，挑出合適的那一級',
+    ],
+    analogy: {
+      text: ['4 種格式像**解釋路線的 4 種方式**：寫一段清楚的文字指引 → 畫一張地圖 → 給你一個可以縮放、點擊的導航 App → 拍一支從頭走到尾的導覽影片。一級比一級好懂。'],
+      limit: ['導覽影片最好懂，但拍一支最費工，路一改又要重拍。實際上不一定要爬到最上面：簡單的路，一段文字就夠。'],
+    },
+    model: {
+      svg: `<svg viewBox="0 0 560 320" role="img" aria-label="四級階梯：第 1 級規範文字最低，第 2 級一張圖，第 3 級互動網頁，第 4 級解說影片最高；每級之間標著 But even better；左下到右上箭頭寫著更好懂，但也更費工">
+        <g font-size="17" font-weight="900">
+          <rect x="10" y="230" width="125" height="80" class="f1 stroke-ink" stroke-width="3"/><text x="72" y="266" text-anchor="middle" class="on-color">1 規範文字</text><text x="72" y="292" text-anchor="middle" class="on-color" font-size="13">ASD-STE100</text>
+          <rect x="145" y="170" width="125" height="140" class="f2 stroke-ink" stroke-width="3"/><text x="207" y="206" text-anchor="middle" class="on-color">2 一張圖</text><text x="207" y="232" text-anchor="middle" class="on-color" font-size="13">圖表、Mermaid</text>
+          <rect x="280" y="110" width="125" height="200" class="f3 stroke-ink" stroke-width="3"/><text x="342" y="146" text-anchor="middle" class="on-color">3 互動網頁</text><text x="342" y="172" text-anchor="middle" class="on-color" font-size="13">HTML</text>
+          <rect x="415" y="50" width="135" height="260" class="f4 stroke-ink" stroke-width="3"/><text x="482" y="86" text-anchor="middle" class="on-color">4 解說影片</text><text x="482" y="112" text-anchor="middle" class="on-color" font-size="13">Manim</text>
+        </g>
+        <g font-size="12" font-weight="700" text-anchor="middle"><text x="140" y="160">But even better</text><text x="275" y="100">But even better</text><text x="410" y="40">But even better</text></g>
+        <text x="10" y="30" font-size="16" font-weight="900">越往上：越好懂、越費工</text>
+      </svg>`,
+      caption: '卡帕西介紹完前三級，每次都補一句「But even better」，帶出下一級。',
+      blocks: [
+        { type: 'table', caption: '4 級比較', head: ['', '1 規範文字', '2 一張圖', '3 互動網頁', '4 解說影片'], rows: [
+          ['要準備什麼', '不用', '不用', '瀏覽器就能開', '能執行程式的 AI agent 環境'],
+          ['花的時間', '最少', '少', '中', '最多（要渲染）'],
+          ['適合', '任何問題的第一步', '有結構的主題', '有可調參數的主題', '值得反覆看的主題'],
+          ['核對難度', '最容易', '中', '中', '最難'],
+          ['本書單元', '2-1', '2-2', '2-3', '2-4'],
+        ] },
+      ],
+    },
+    define: [
+      { term: 'But even better', en: 'But even better', def: '卡帕西在貼文裡的轉折句，意思是「不過還有更好的」。他用它把 4 種格式串成一道逐級上升的階梯。' },
+      { term: 'AI agent', en: 'AI agent', def: '能自己執行程式、讀寫檔案、看結果再決定下一步的 AI 工具。做解說影片需要它，因為要實際執行程式並渲染畫面。', example: 'Claude Code、Codex。' },
+    ],
+    examples: {
+      compare: [{
+        title: '同一個主題，往上爬一級',
+        kind: '提示詞對照',
+        badLabel: '第 1 級',
+        goodLabel: '第 3 級',
+        bad: '請用ASD-STE100的原則，以中文解釋{{1:複利}}。',
+        good: '請用HTML做一個單頁互動網頁解釋{{1:複利}}。要有可以點開的段落說明，以及一個{{2:可以調整參數、即時看到結果變化}}的互動元件。所有程式碼放在同一個檔案裡。',
+        badResult: '得到一段短而清楚的文字，但「本金、利率、年數怎麼影響結果」還是要自己想像。',
+        why: ['主題一樣', '複利有參數可以調：拉一拉利率，看結果怎麼變，比讀十句話都快'],
+      }],
+      blocks: [
+        { type: 'svg', svg: `<svg viewBox="0 0 560 260" role="img" aria-label="選擇流程：先問有沒有結構，沒有就用第 1 級；有結構再問有沒有可以調的參數，沒有用第 2 級圖，有就用第 3 級網頁；最後問值不值得反覆看並且有執行環境，是的話用第 4 級影片">
+          <g font-size="16">
+            <rect x="10" y="10" width="220" height="50" class="fill-surface stroke-ink" stroke-width="3"/><text x="120" y="41" text-anchor="middle" font-weight="900">有流程或結構嗎？</text>
+            <rect x="330" y="10" width="220" height="50" class="f1 stroke-ink" stroke-width="3"/><text x="440" y="41" text-anchor="middle" class="on-color" font-weight="900">沒有 → 1 規範文字</text>
+            <rect x="10" y="100" width="220" height="50" class="fill-surface stroke-ink" stroke-width="3"/><text x="120" y="131" text-anchor="middle" font-weight="900">有可以調的參數嗎？</text>
+            <rect x="330" y="100" width="220" height="50" class="f2 stroke-ink" stroke-width="3"/><text x="440" y="131" text-anchor="middle" class="on-color" font-weight="900">沒有 → 2 一張圖</text>
+            <rect x="10" y="190" width="220" height="60" class="f3 stroke-ink" stroke-width="3"/><text x="120" y="216" text-anchor="middle" class="on-color" font-weight="900">有 → 3 互動網頁</text><text x="120" y="240" text-anchor="middle" class="on-color" font-size="13">值得反覆看再升 4 級</text>
+            <rect x="330" y="190" width="220" height="60" class="f4 stroke-ink" stroke-width="3"/><text x="440" y="216" text-anchor="middle" class="on-color" font-weight="900">4 解說影片</text><text x="440" y="240" text-anchor="middle" class="on-color" font-size="13">要有執行環境</text>
+          </g>
+          <g class="stroke-ink" stroke-width="3"><path d="M230 35 H330 M120 60 V100 M230 125 H330 M120 150 V190 M230 220 H330"/></g>
+        </svg>`, caption: '不一定要爬到最高。依主題和你願意花的時間停在合適的那一級。' },
+        { type: 'heading', id: 'deep-amortize', text: '深入：哪一級划算，看「會被看幾次」' },
+        '每往上一級，製作和核對的時間變多，但每次觀看省下的理解時間也變多。這是[[攤提]]問題：只看一次，最便宜的那級通常最划算；看的人越多，上面幾級的製作成本被分得越薄。',
+        { type: 'widget', name: 'knobs', props: { title: '四級的總時間＝製作與核對＋每次觀看的理解時間 × 次數（示意假設）', sliders: [
+          { id: 'views', label: '會被看幾次（人次）', min: 1, max: 100, step: 1, value: 1, unit: '次' },
+          { id: 'base', label: '讀純文字版要花', min: 5, max: 60, step: 5, value: 20, unit: '分鐘' },
+        ], compute: (v) => {
+          const cost = [2, 10, 30, 120];
+          const frac = [0.8, 0.5, 0.4, 0.3];
+          const names = ['1 規範文字', '2 一張圖', '3 互動網頁', '4 解說影片'];
+          const totals = cost.map((c, i) => c + v.views * frac[i] * v.base);
+          const plain = v.views * v.base;
+          const max = Math.max(plain, ...totals);
+          const best = totals.indexOf(Math.min(...totals));
+          return { rows: [
+            ...names.map((n, i) => ({ label: n, value: `${Math.round(totals[i])} 分鐘`, ratio: totals[i] / max })),
+            { label: '一般長文回答', value: `${Math.round(plain)} 分鐘`, ratio: plain / max },
+          ], note: `看 ${v.views} 次、純文字要讀 ${v.base} 分鐘時，總時間最少的是「${names[best]}」（${Math.round(totals[best])} 分鐘）。假設：製作與核對依序 2、10、30、120 分鐘，理解時間依序是純文字的 80%、50%、40%、30%；數字是示意，不是實測。` };
+        } } },
+        '預設只看 1 次時，第 1 級最省時間；把次數拉到 40，第 3 級勝出；拉到 100，影片才划算。這也解釋原文為什麼說影片要「留給值得反覆看的主題」。',
+        { type: 'heading', id: 'deep-not-monotonic', text: '深入：越高級不保證越好懂' },
+        'Tversky 等人（2002）回顧了大量「動畫 vs 靜態圖」的研究，發現許多實驗裡動畫並沒有比資訊量相同的靜態圖更好懂。原因之一是動畫的畫面一閃就過，讀者來不及比較前後；靜態圖可以停下來、來回看。',
+        { type: 'table', caption: '每一級的限制', head: ['級', '什麼時候不適用'], rows: [
+          ['1 規範文字', '主題本身是一張網（很多元件互相連）時，再短的句子也要讀者自己拼。'],
+          ['2 一張圖', '要表達條件、例外、因果推理時，箭頭說不清楚（見 1-1 的深入段落）。'],
+          ['3 互動網頁', '沒有真正可調的參數時，互動只是裝飾；讀者會一直拉卻沒學到東西。'],
+          ['4 解說影片', '讀者需要停下來比較、查數字時；影片的節奏由作者決定，不由讀者決定。'],
+        ] },
+      ],
+    },
+    mistakes: [
+      { wrong: '每個問題都直接跳到第 4 級做影片。', why: '影片要準備執行環境、花時間渲染，錯誤也最難發現。', right: '從第 1 級開始；真的值得反覆看的主題才做影片。' },
+      { wrong: '以為「But even better」代表前面幾級都沒用。', why: '那是卡帕西介紹的順序，不是淘汰。第 1 級最快、最容易核對。', right: '把 4 級當成工具箱，依情況選用。' },
+      { wrong: '用一般的聊天介面要求「做一支影片」，結果只拿到程式碼。', why: '影片要實際執行程式並渲染，一般聊天介面不一定做得到。', right: '在 Claude Code、Codex 這類 AI agent 工具裡做（2-4）。' },
+    ],
+    practice: [
+      { level: '深入思考', type: 'reveal', q: ['公司每年有 40 位新人要學「報帳流程」：申請 → 主管簽核 → 會計審單 → 出納付款，金額超過 5 萬要多一關財務長。你只有一個下午可以準備。你會停在哪一級？理由要同時考慮觀看次數、主題結構和核對成本。'], answer: [
+        '推理一（次數）：每年 40 人、還會年年重複用，屬於「反覆看」。用上面的拉桿把次數拉到 40，第 3 級的總時間最少，影片也接近。',
+        '推理二（結構）：報帳是流程加一個金額分支，沒有可以連續調整的參數（金額只決定走不走那一關），互動網頁的拉桿派不上用場。',
+        '推理三（核對與時間）：一個下午做影片還要核對每一幕，風險高；流程圖可以在半小時內核對完每條箭頭。',
+        '結論：做第 2 級的流程圖，加一句文字說明 5 萬元的例外；之後有空再升級。常見的錯誤想法是「看的人多就直接做影片」，忽略了主題結構和準備時間。',
+      ] },
+    ],
+    keypoints: [
+      '4 級：規範文字 → 一張圖 → 互動網頁 → 解說影片。',
+      '每往上一級：更好懂、更有互動，也更費工、更難核對。',
+      '從第 1 級開始；依主題和時間決定要不要往上爬。',
+    ],
+    sources: ['bnext', 'x-post', 'tversky'],
+  },
+});
+</script>

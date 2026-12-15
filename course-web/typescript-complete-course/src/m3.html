@@ -1,0 +1,345 @@
+<script>
+/* ==========================================================================
+   模組 3：泛型與工具型別
+   ========================================================================== */
+defineTerms({
+  '泛型': { en: 'generics', def: '把型別當成參數：同一份程式碼可以用在不同型別上，而且保留輸入與輸出之間的型別關係。', example: '`function first<T>(xs: T[]): T | undefined`' },
+  '型別參數': { en: 'type parameter', def: '泛型裡代表「某個型別」的名字，慣例是 T、U、K、V。', example: '`<T>`' },
+  '約束': { en: 'constraint', def: '用 `extends` 限制型別參數必須具備的條件。', example: '`<T extends { id: number }>`' },
+  'keyof': { en: 'keyof', def: '取出物件型別所有屬性名稱組成的聯合型別。', example: '`keyof { a: 1; b: 2 }` 是 `"a" | "b"`。' },
+  '索引存取型別': { en: 'indexed access type', def: '`T[K]`：取出型別 T 的屬性 K 的型別。', example: '`User["name"]` 是 string。' },
+  '工具型別': { en: 'utility types', def: 'TypeScript 內建、用來改造型別的泛型，例如 Partial、Pick、Omit、Record。', example: '`Partial<User>`' },
+  'Partial': { en: 'Partial<T>', def: '把所有屬性變成可選。', example: '更新資料時只傳有變的欄位。' },
+  'Pick': { en: 'Pick<T, K>', def: '只保留指定的屬性。', example: '`Pick<User, "id" | "name">`' },
+  'Omit': { en: 'Omit<T, K>', def: '移除指定的屬性。', example: '`Omit<User, "password">`' },
+  'Record': { en: 'Record<K, V>', def: '鍵是 K、值是 V 的物件型別。', example: '`Record<"tw" | "jp", number>`' },
+  'satisfies': { en: 'satisfies operator', def: '檢查值是否符合某個型別，但保留值本身更精確的推斷型別。', example: '`const cfg = { port: 80 } satisfies Config;`' },
+  'as const': { en: 'const assertion', def: '讓字面值推斷成最精確的唯讀型別：字串保留字面型別、陣列變成唯讀 tuple。', example: '`const dirs = ["up", "down"] as const;`' },
+});
+
+defineLessons({
+  '3-1': {
+    goals: [
+      '寫一個泛型函式並說出它比 any 好在哪',
+      '讓 TypeScript 從引數推斷型別參數',
+      '寫一個泛型型別（例如 ApiResponse<T>）',
+    ],
+    analogy: {
+      text: ['泛型像有標籤欄的保鮮盒：盒子設計只有一種，裝進去時貼上「咖哩」，拿出來時就知道是咖哩。any 像沒有標籤的盒子：拿出來時誰也不知道裡面是什麼。'],
+      limit: ['保鮮盒的標籤是你手寫的；泛型的標籤大多由 TypeScript 從你放進去的東西自動推斷，不用每次寫 `<string>`。'],
+    },
+    model: {
+      svg: Fig.row('泛型保留型別關係：first<T> 收到 string 陣列時 T 是 string，回傳 string；收到 User 陣列時 T 是 User，回傳 User；用 any 時回傳 any，關係消失', [
+        { title: 'first(["a"])', lines: ['T = string', '回傳 string'], tone: 3 },
+        { title: 'first([user])', lines: ['T = User', '回傳 User'], tone: 4 },
+        { title: '用 any 寫', lines: ['回傳 any', '關係消失'], tone: 5 },
+      ], { arrows: false }),
+      caption: '泛型的價值：「輸出的型別跟著輸入走」。',
+      blocks: [
+        '[[泛型]]用[[型別參數]] `<T>` 表示「呼叫時才決定的型別」。大多數時候 TypeScript 會從引數推斷 T，不用自己寫。型別也能泛型：`ApiResponse<T>`、`Array<T>`、`Promise<T>` 都是。',
+        { type: 'code', lang: 'typescript', title: 'generic.ts', code: 'function first<T>(items: readonly T[]): T | undefined {\n  return items[0];\n}\n\nconst a = first(["x", "y"]);   // string | undefined\nconst b = first([1, 2, 3]);    // number | undefined\n\ntype ApiResponse<T> = {\n  ok: boolean;\n  data: T;\n  fetchedAt: string;\n};\n\ntype UserList = ApiResponse<{ id: number; name: string }[]>;' },
+      ],
+    },
+    define: [
+      { term: '泛型', en: 'generic function', def: '函式名稱後寫 `<T>`，參數與回傳值都能使用 T。', example: '`function wrap<T>(x: T): { value: T }`' },
+      { term: '型別參數推斷', en: 'type argument inference', def: '呼叫時省略 `<…>`，由引數推出型別參數。', example: '`useState(0)` 推斷為 number。' },
+      { term: '泛型型別', en: 'generic type', def: '`type Box<T> = { value: T }`、`interface List<T>`。', example: '`Map<string, number>`' },
+    ],
+    examples: {
+      compare: [{
+        title: '包裝 API 回應',
+        kind: 'any vs 泛型',
+        code: true,
+        badLabel: 'data: any',
+        goodLabel: 'data: T',
+        bad: 'type Response = { ok: boolean; data: any };\nfunction getData(r: Response) { return r.data; }\nconst n = getData(res).nmae;   // 不報錯',
+        good: 'type Response<{{1:T}}> = { ok: boolean; data: {{1:T}} };\nfunction getData<T>(r: Response<T>): T { return r.data; }\nconst n = getData(userRes).nmae;   // TS2551',
+        badResult: '打錯字、型別不符都不會被發現。',
+        goodResult: '每種回應保留自己的資料型別。',
+        why: ['看到 any 的地方，先想想能不能用泛型'],
+      }],
+      blocks: [
+        { type: 'widget', name: 'csrun', props: {
+          code: 'function pair<A, B>(a: A, b: B): [A, B] {\n  return [a, b];\n}\n\nconst p = pair("年齡", 30);\n// 編輯器顯示 p 的型別是？',
+          output: 'const p: [string, number]',
+        } },
+        { type: 'table', head: ['情境', '分類', '為什麼'], rows: [
+          ['回傳陣列最後一個元素的函式', '適合泛型', '輸出型別跟著輸入陣列的元素型別。'],
+          ['計算兩個數字平均的函式', '一般型別就好', '永遠是 number。'],
+          ['API 回應的外層包裝 `{ ok, data }`', '適合泛型', 'data 的型別依 API 而不同。'],
+          ['把字串轉成大寫的函式', '一般型別就好', '永遠是 string。']
+        ] },
+        { type: 'svg', svg: Fig.stack('泛型推斷的過程：呼叫 first(["a", "b"])；TypeScript 比對參數型別 T[] 與引數 string[]；推出 T 是 string；回傳型別 T | undefined 變成 string | undefined', [
+          { title: '呼叫 first(["a", "b"])' },
+          { title: '比對 T[] 與 string[]', tone: 3 },
+          { title: '推出 T = string', tone: 2 },
+          { title: '回傳 string | undefined', tone: 4 },
+        ]), caption: '推斷不出來或推錯時，才自己寫 `first<string>(…)`。' },
+        { type: 'heading', id: 'deep-inference-tools', text: '深入：推斷的候選與控制推斷的工具' },
+        '同一個 T 出現在多個參數時，TypeScript 會收集候選再挑一個：`function same<T>(a: T, b: T)` 呼叫 `same(1, "x")` 時 T 推成 number，第二個引數報 TS2345，而不是自動變成 `number | string`。',
+        { type: 'table', head: ['工具', '版本', '用途'], rows: [
+          ['`<const T>`', 'TS 5.0', '像 as const 一樣推出最精確的字面型別，呼叫端不用自己加 as const'],
+          ['`NoInfer<T>`', 'TS 5.4', '指定某個參數「不參與推斷」，例如預設值不該把 T 擴大'],
+          ['`<T = unknown>`', '—', '型別參數的預設值，推不出來時使用'],
+        ] },
+        '什麼時候不用泛型：型別參數只出現一次、或函式對所有輸入做完全相同的事又不回傳它，用 unknown 或具體型別更好讀。',
+      ],
+    },
+    mistakes: [
+      { wrong: '泛型參數只出現一次：`function log<T>(x: T): void`。', why: 'T 沒有連結任何其他型別，等於 unknown，泛型沒有意義。', right: '改成 `(x: unknown): void`。' },
+      { wrong: '每次呼叫都手寫型別參數 `first<string>(names)`。', why: '推斷做得到，手寫只是重複。', right: '交給推斷，推不出來時才寫。' },
+      { wrong: '泛型函式裡 `return {} as T`。', why: '騙過檢查器，呼叫端拿到的不是真正的 T。', right: '讓呼叫端傳入需要的值或工廠函式。' },
+    ],
+    keypoints: [
+      '泛型讓輸出型別跟著輸入型別走，是 any 的正確替代。',
+      '型別參數大多由引數推斷，不用手寫。',
+      '泛型參數至少要出現兩次（連結輸入與輸出）才有意義。',
+    ],
+    sources: ['ts-generics', 'ts-50', 'ts-54'],
+  },
+
+  '3-2': {
+    goals: [
+      '用 extends 約束型別參數',
+      '用 keyof 與 T[K] 寫出安全的屬性存取',
+      '寫一個只接受物件實際屬性名的函式',
+    ],
+    analogy: {
+      text: ['約束像餐廳的「需穿著正式服裝」：什麼人都可以來（泛型），但一定要穿西裝（有某個屬性），服務生才能幫你掛外套。keyof 像衣帽間的號碼牌清單：只能領清單上有的號碼。'],
+      limit: ['衣帽間的號碼是固定的；keyof 會跟著型別改變，型別加了新屬性，可以用的鍵也自動增加。'],
+    },
+    model: {
+      svg: Fig.row('getProp 的型別關係：T 是物件 User；K extends keyof T 只能是 "id" 或 "name"；回傳型別 T[K] 依 K 決定，傳 "id" 得到 number、傳 "name" 得到 string', [
+        { title: 'T = User', lines: ['`{ id: number;`', '`name: string }`'], tone: 1 },
+        { title: 'K extends keyof T', lines: ['`"id" | "name"`'], tone: 3 },
+        { title: '回傳 T[K]', lines: ['"id" → number', '"name" → string'], tone: 4 },
+      ]),
+      caption: '`getProp(user, "nmae")` 會在編譯時被擋下。',
+      blocks: [
+        '[[約束]] `T extends X` 要求 T 至少具備 X 的結構，函式裡就能安全使用 X 的屬性。[[keyof]] 取出屬性名稱聯合，[[索引存取型別]] `T[K]` 取出屬性型別，兩者合用可以寫出完全型別安全的屬性存取。',
+        { type: 'code', lang: 'typescript', title: 'keyof.ts', code: 'function getProp<T, K extends keyof T>(obj: T, key: K): T[K] {\n  return obj[key];\n}\n\nconst user = { id: 1, name: "阿明" };\nconst id = getProp(user, "id");       // number\nconst name = getProp(user, "name");   // string\n// getProp(user, "email");            // TS2345\n\nfunction longest<T extends { length: number }>(a: T, b: T): T {\n  return a.length >= b.length ? a : b;\n}\nlongest("abc", "de");      // OK\nlongest([1, 2], [3]);      // OK\n// longest(10, 20);        // TS2345：number 沒有 length' },
+      ],
+    },
+    define: [
+      { term: '約束', en: 'generic constraint', def: '`<T extends 型別>`；不符合的引數在呼叫時報錯。', example: '`<T extends object>`、`<K extends string>`' },
+      { term: 'keyof', en: 'keyof', def: '`keyof T`：T 的所有鍵（字串、數字、symbol 的字面型別聯合）。', example: '`keyof string[]` 包含 number 與 "length"、"map" 等。' },
+      { term: '索引存取型別', en: 'T[K]', def: '取出屬性型別；K 可以是聯合，結果也會是聯合。', example: '`User["id" | "name"]` 是 `number | string`。' },
+    ],
+    examples: {
+      compare: [{
+        title: '依欄位名稱排序',
+        kind: '字串 vs keyof',
+        code: true,
+        badLabel: 'key: string',
+        goodLabel: 'key: keyof T',
+        bad: 'function sortBy<T>(items: T[], key: string) {\n  return [...items].sort((a, b) => a[key] > b[key] ? 1 : -1);\n}',
+        good: 'function sortBy<T>(items: T[], key: {{1:keyof T}}) {\n  return [...items].sort((a, b) => a[key] > b[key] ? 1 : -1);\n}\nsortBy(users, "nmae");   // TS2345',
+        badResult: 'TS7053：string 不能拿來索引 T；改成 any 又會讓打錯的欄位名通過。',
+        goodResult: '只能傳實際存在的欄位名，還有自動完成。',
+        why: ['「傳入屬性名稱」的 API 一律用 keyof'],
+      }],
+      blocks: [
+        { type: 'widget', name: 'csrun', props: {
+          code: 'type Product = { id: number; title: string; price: number };\ntype Keys = keyof Product;\ntype PriceType = Product["price"];\ntype IdOrTitle = Product["id" | "title"];\n\n// 這三個型別分別是？',
+          output: 'type Keys = "id" | "title" | "price"\ntype PriceType = number\ntype IdOrTitle = number | string',
+        } },
+        { type: 'table', head: ['情境', '分類', '為什麼'], rows: [
+          ['`"hello"`', '符合 T extends { length: number }', 'string 有 length。'],
+          ['`[1, 2, 3]`', '符合 T extends { length: number }', '陣列有 length。'],
+          ['`42`', '不符合', 'number 沒有 length。'],
+          ['`{ length: 5, name: "x" }`', '符合 T extends { length: number }', '結構符合：有 number 型別的 length。'],
+          ['`{ size: 5 }`', '不符合', '沒有 length。']
+        ] },
+        { type: 'svg', svg: Fig.vs('約束的雙向作用：對呼叫端，限制只能傳符合條件的型別；對函式內部，保證可以使用約束中的屬性', { title: '對呼叫端', lines: ['只能傳有 length 的', '`longest(1, 2)` 報錯'], tone: 3 }, { title: '對函式內部', lines: ['可以安心用', '`a.length`'], tone: 4 }), caption: '約束既是限制，也是保證。' },
+        { type: 'heading', id: 'deep-keyof-edges', text: '深入：Object.keys 為什麼不是 keyof T' },
+        '`Object.keys(user)` 的型別是 `string[]`，不是 `(keyof User)[]`。原因是結構型別：型別說是 User 的物件，執行時可能多帶其他屬性（1-3），回傳 keyof User 會是謊言。',
+        { type: 'table', head: ['情況', 'keyof 的結果', '注意'], rows: [
+          ['`keyof (A | B)`', '只有 A、B 共有的鍵', '聯合只能確定共同的部分'],
+          ['`keyof { [k: string]: X }`', '`string | number`', '因為 obj[1] 會被轉成 obj["1"]'],
+          ['寫入 `obj[k] = v`，k 是 `keyof T` 聯合', 'v 要符合所有屬性型別的交集', '用 `<K extends keyof T>(k: K, v: T[K])` 才安全'],
+        ] },
+        '確定物件沒有額外屬性時，可以寫 `(Object.keys(o) as (keyof typeof o)[])`，但這是斷言，要自己負責。',
+      ],
+    },
+    mistakes: [
+      { wrong: '泛型函式裡直接存取 `x.length`，沒有約束。', why: 'TS2339：T 不一定有 length。', right: '`<T extends { length: number }>`。' },
+      { wrong: '用 `obj[key as any]` 繞過索引錯誤。', why: '打錯的鍵名不會被發現。', right: '把 key 的型別寫成 `keyof T`。' },
+      { wrong: '以為 `keyof` 只會給字串。', why: '陣列、有索引簽章的型別會包含 number。', right: '只要字串鍵時寫 `Extract<keyof T, string>` 或 `keyof T & string`。' },
+    ],
+    practice: [
+      { level: '深入思考', type: 'reveal', q: ['表單函式庫常有 `register("email")` 這種 API，打錯欄位名會在編譯時報錯。它大概是怎麼用這課的工具做到的？'], answer: [
+        '表單元件帶一個泛型 `TForm`（表單資料型別），`register` 的參數型別是 `keyof TForm`（巢狀欄位時用樣板字面型別產生 "address.city" 這種路徑，4-4）。',
+        '所以只能傳存在的欄位名，回傳的值型別也能用 `TForm[K]` 精確推出。',
+      ] },
+    ],
+    keypoints: [
+      '`T extends X` 限制呼叫端，也讓函式內部能用 X 的屬性。',
+      '`keyof T` 是屬性名稱聯合，`T[K]` 是屬性型別。',
+      '「傳入屬性名稱」的參數一律用 `K extends keyof T`。',
+    ],
+    sources: ['ts-generics', 'ts-keyof', 'ts-indexed'],
+  },
+
+  '3-3': {
+    goals: [
+      '使用 Partial、Required、Readonly',
+      '用 Pick、Omit 從既有型別衍生新型別',
+      '用 Record 與 ReturnType 減少重複定義',
+    ],
+    analogy: {
+      text: ['工具型別像影印機的功能鍵：「全部改成選填」（Partial）、「只印這幾欄」（Pick）、「遮掉密碼欄」（Omit）。原本的表格只有一份，需要不同版本時按一下就產生，不用重畫。'],
+      limit: ['影印出來的就固定了；工具型別是「活的」，原型別加一個欄位，所有衍生出來的型別自動更新，這正是它的價值。'],
+    },
+    model: {
+      svg: Fig.tree('從 User 衍生其他型別：Partial<User> 全部可選，用於更新；Pick<User, "id" | "name"> 只留 id 與 name，用於列表；Omit<User, "password"> 去掉密碼，用於回傳給前端', { title: 'User', lines: ['id、name、email、password'], tone: 2 }, [
+        { title: 'Partial<User>', lines: ['全部可選', '用於更新'], tone: 1 },
+        { title: 'Pick<…, "id"|"name">', lines: ['只留兩欄', '用於列表'], tone: 3 },
+        { title: 'Omit<…, "password">', lines: ['去掉密碼', '回傳前端'], tone: 4 },
+      ]),
+      caption: '單一來源：只維護 User，其他都從它衍生。',
+      blocks: [
+        '[[工具型別]]是內建的泛型。最常用：[[Partial]]、Required、Readonly、[[Pick]]、[[Omit]]、[[Record]]、ReturnType、Parameters、Awaited、NonNullable。它們都是用映射型別與條件型別寫成的（模組 4 會拆開來看）。',
+        { type: 'code', lang: 'typescript', title: 'utility.ts', code: 'interface User {\n  id: number;\n  name: string;\n  email: string;\n  password: string;\n}\n\ntype UserPatch = Partial<Omit<User, "id">>;\ntype PublicUser = Omit<User, "password">;\ntype UserRow = Pick<User, "id" | "name">;\ntype PriceTable = Record<"tw" | "jp" | "us", number>;\n\nfunction updateUser(id: number, patch: UserPatch) { /* … */ }\nupdateUser(1, { name: "小華" });   // 只傳要改的欄位\n\nfunction makeUser() { return { id: 1, name: "阿明" }; }\ntype Made = ReturnType<typeof makeUser>;   // { id: number; name: string }' },
+      ],
+    },
+    define: [
+      { term: 'Partial', en: 'Partial<T>', def: '所有屬性加上 `?`；反向是 Required<T>。', example: '`Partial<Config>` 適合「覆寫部分設定」。' },
+      { term: 'Omit', en: 'Omit<T, K>', def: '去掉指定鍵；K 不檢查是否真的存在（打錯不會報錯）。', example: '`Omit<User, "password">`' },
+      { term: 'Record', en: 'Record<K, V>', def: '`{ [P in K]: V }`；K 是字面聯合時，每個鍵都必須有值。', example: '`Record<Status, string>` 可確保每種狀態都有標籤。' },
+    ],
+    examples: {
+      compare: [{
+        title: '定義「建立使用者」的輸入型別',
+        kind: '重複定義 vs 衍生',
+        code: true,
+        badLabel: '另外寫一份',
+        goodLabel: '從 User 衍生',
+        bad: 'interface User { id: number; name: string; email: string }\ninterface CreateUserInput { name: string; email: string }',
+        good: 'interface User { id: number; name: string; email: string }\ntype CreateUserInput = {{1:Omit<User, "id">}};',
+        badResult: 'User 加了 phone，CreateUserInput 忘了加，兩邊不同步。',
+        goodResult: 'User 一改，輸入型別自動跟著變。',
+        why: ['型別也要避免重複：從單一來源衍生'],
+      }],
+      blocks: [
+        { type: 'widget', name: 'csrun', props: {
+          code: 'type Status = "draft" | "published" | "archived";\nconst labels: Record<Status, string> = {\n  draft: "草稿",\n  published: "已發布",\n};',
+          output: "!app.ts:2:7 - error TS2741: Property 'archived' is missing in type '{ draft: string; published: string; }' but required in type 'Record<Status, string>'.",
+        } },
+        { type: 'table', head: ['情境', '分類', '為什麼'], rows: [
+          ['PATCH API：只傳要修改的欄位', 'Partial', '全部變可選。'],
+          ['回傳給前端時去掉 passwordHash', 'Omit', '去掉特定欄位。'],
+          ['下拉選單只需要 id 和 label', 'Pick', '只保留需要的欄位。'],
+          ['每種語言對應一段翻譯文字', 'Record', '鍵是語言代碼聯合。']
+        ] },
+        { type: 'svg', svg: Fig.vs('Pick 與 Omit 的差別：Pick 列出要保留的鍵，鍵打錯會報錯；Omit 列出要移除的鍵，鍵打錯不會報錯，要小心', { title: 'Pick<T, K>', lines: ['列出要留的', '打錯會報錯'], tone: 4 }, { title: 'Omit<T, K>', lines: ['列出要去掉的', '打錯不報錯'], tone: 2 }), caption: 'Omit 的 K 只要求是 string，所以 `Omit<User, "pasword">` 不會提醒你拼錯。' },
+        { type: 'heading', id: 'deep-utility-edges', text: '深入：工具型別的兩個陷阱' },
+        '第一，工具型別都是「淺」的：`Partial<User>` 只讓第一層可選，`address.city` 仍是必填；`Readonly` 也一樣。需要深層版本時要自己寫遞迴型別，或確認是不是真的需要。',
+        '第二，`Omit` 對聯合不會分配：`Omit<Cat | Dog, "id">` 只留下兩者共有的屬性，可辨識聯合的差異欄位全部消失。要保留時用分配版本：',
+        { type: 'code', lang: 'typescript', title: 'distributive-omit.ts', code: 'type DistributiveOmit<T, K extends PropertyKey> =\n  T extends unknown ? Omit<T, K> : never;\n\ntype Shape = { kind: "circle"; r: number; id: string } | { kind: "square"; size: number; id: string };\ntype NewShape = DistributiveOmit<Shape, "id">;   // 兩個成員都保留 r／size' },
+        { type: 'table', head: ['其他常用工具型別', '用途'], rows: [
+          ['`Parameters<F>`', '取出函式參數的 tuple，包裝函式時沿用原參數'],
+          ['`InstanceType<typeof C>`', '從類別建構子取出實例型別'],
+          ['`Awaited<T>`', '拆開（巢狀的）Promise'],
+          ['`NoInfer<T>`', '阻止推斷（TS 5.4）'],
+        ] },
+      ],
+    },
+    mistakes: [
+      { wrong: '為每個 API 手寫一份幾乎一樣的型別。', why: '欄位一多就不同步。', right: '從核心型別用 Pick、Omit、Partial 衍生。' },
+      { wrong: '`Omit<User, "pasword">` 拼錯沒發現。', why: 'Omit 不檢查鍵是否存在。', right: '仔細檢查，或自訂 `StrictOmit<T, K extends keyof T>`。' },
+      { wrong: '用 `Record<string, V>` 表示「固定幾個鍵」。', why: '任何字串鍵都可以，讀取時也不提醒鍵可能不存在。', right: '鍵是固定集合時用字面聯合：`Record<"a" | "b", V>`。' },
+    ],
+    keypoints: [
+      '從核心型別用 Partial、Pick、Omit、Record 衍生，避免重複定義。',
+      'Record 搭配字面聯合可以確保每個鍵都有值。',
+      'Omit 不檢查鍵名拼寫；ReturnType 從函式推出型別。',
+    ],
+    sources: ['ts-utility'],
+  },
+
+  '3-4': {
+    goals: [
+      '用 as const 取得最精確的字面型別',
+      '用 satisfies 檢查物件又不失去推斷',
+      '分辨型別註記、as、satisfies 三者',
+    ],
+    analogy: {
+      text: ['型別註記像穿上制服：所有人看起來都一樣（型別變成註記的那個），個人特色不見了。satisfies 像門口的服裝檢查：確認你符合規定就放行，但你還是穿著自己的衣服（保留精確型別）。as 像對保全說「我是員工」，他就不檢查了。'],
+      limit: ['服裝檢查員看不到你包包裡的東西；satisfies 也只在編譯時檢查程式碼裡寫死的值，從檔案或 API 讀進來的設定一樣要在執行時驗證（6-2）。'],
+    },
+    model: {
+      svg: Fig.row('三種寫法的比較：型別註記 const c: Config 會檢查，但變數型別變成 Config、失去精確性；as Config 不檢查、直接相信；satisfies Config 會檢查，而且保留推斷出的精確型別', [
+        { title: ': Config', lines: ['會檢查', '型別變寬'], tone: 3 },
+        { title: 'as Config', lines: ['不檢查', '直接相信'], tone: 5 },
+        { title: 'satisfies Config', lines: ['會檢查', '保留精確型別'], tone: 4 },
+      ], { arrows: false }),
+      caption: '設定物件、對照表：用 satisfies。',
+      blocks: [
+        '[[as const]] 讓字面值變成唯讀、最精確的型別，常用來從陣列產生聯合型別。[[satisfies]]（TS 4.9 起）檢查值符合某個型別，但變數保留自己推斷出的型別。兩者常一起用。',
+        { type: 'code', lang: 'typescript', title: 'satisfies.ts', code: 'const ROLES = ["admin", "editor", "viewer"] as const;\ntype Role = (typeof ROLES)[number];   // "admin" | "editor" | "viewer"\n\ntype Theme = Record<string, `#${string}`>;\n\nconst theme = {\n  primary: "#0071e3",\n  danger: "#d70015",\n} satisfies Theme;\n\ntheme.primary;        // OK，而且型別是 "#0071e3"\n// theme.secondary;   // TS2339：知道沒有這個鍵\n\nconst bad = { primary: "blue" } satisfies Theme;   // TS2322：不是 # 開頭' },
+      ],
+    },
+    define: [
+      { term: 'as const', en: 'const assertion', def: '字串、數字保留字面型別；陣列變成 readonly tuple；物件屬性變成 readonly。', example: '`const point = { x: 1, y: 2 } as const;`' },
+      { term: 'satisfies', en: 'satisfies', def: '`值 satisfies 型別`：不符合時報錯；運算式的型別仍是值本身推斷出的型別。', example: '`export default { … } satisfies Config;`' },
+      { term: '型別斷言', en: 'as', def: '告訴檢查器把值當成某型別；只能在「可能相容」的型別之間，不做執行時檢查。', example: '`input as HTMLInputElement`' },
+    ],
+    examples: {
+      compare: [{
+        title: '路由對照表',
+        kind: '型別註記 vs satisfies',
+        code: true,
+        badLabel: ': Record<string, string>',
+        goodLabel: 'satisfies',
+        bad: 'const routes: Record<string, string> = {\n  home: "/",\n  about: "/about",\n};\nroutes.abuot;   // 不報錯，型別是 string',
+        good: 'const routes = {\n  home: "/",\n  about: "/about",\n} {{1:satisfies Record<string, string>}};\nroutes.abuot;   // TS2551：Did you mean \'about\'?',
+        badResult: '註記讓型別變寬，任何鍵都被接受。',
+        goodResult: '檢查值都是字串，同時記得只有 home 與 about。',
+        why: ['想「檢查」又想「保留精確型別」時用 satisfies'],
+      }],
+      blocks: [
+        { type: 'widget', name: 'csrun', props: {
+          code: 'const a = ["red", "green"];\nconst b = ["red", "green"] as const;\n\ntype A = (typeof a)[number];\ntype B = (typeof b)[number];\n// A 和 B 分別是？',
+          output: 'type A = string\ntype B = "red" | "green"',
+        } },
+        { type: 'table', head: ['情境', '分類', '為什麼'], rows: [
+          ['設定檔物件：要檢查格式，又要保留每個鍵的精確型別', 'satisfies', '檢查 + 保留推斷。'],
+          ['從陣列 ["S", "M", "L"] 產生聯合型別', 'as const', '保留字面型別。'],
+          ['函式參數 `user: User`', '型別註記', '參數只能用註記。'],
+          ['變數之後會被重新指定成其他 User', '型別註記', '需要的就是寬一點的 User 型別。']
+        ] },
+        { type: 'svg', svg: Fig.stack('從常數陣列產生型別的步驟：寫常數陣列並加上 as const；用 typeof 取得陣列的型別；用 [number] 取出元素型別，得到字面聯合；執行時也能用這個陣列做下拉選單', [
+          { title: '1. const SIZES = ["S", "M", "L"] as const', tone: 1 },
+          { title: '2. typeof SIZES → readonly ["S", "M", "L"]', tone: 3 },
+          { title: '3. (typeof SIZES)[number] → "S" | "M" | "L"', tone: 4 },
+        ]), caption: '值與型別只寫一次：執行時用陣列，編譯時用聯合型別。' },
+        { type: 'heading', id: 'deep-satisfies-edges', text: '深入：satisfies 的細節與不該用的時候' },
+        'satisfies 也會做多餘屬性檢查，所以設定物件打錯鍵名一樣會被抓到。它會把目標型別當成「上下文」，所以 `theme.primary` 能保留 `"#0071e3"` 這種字面型別；加上 `as const satisfies Theme` 則連屬性都變唯讀。',
+        { type: 'table', head: ['需求', '用', '原因'], rows: [
+          ['變數之後會重新指定成其他值', '型別註記', 'satisfies 推出的型別太窄，重新指定時會報錯'],
+          ['函式庫匯出的公開常數', '型別註記', '.d.ts 裡的型別穩定，不會隨實作細節改變'],
+          ['設定檔、對照表、路由表', 'satisfies', '檢查 + 保留精確鍵名'],
+          ['已經驗證過、但 TS 推不出來的值', 'as（附註解）', '唯一不做檢查的選項'],
+        ] },
+      ],
+    },
+    mistakes: [
+      { wrong: '用 `as Config` 代替 satisfies。', why: 'as 不檢查，少了屬性也不報錯。', right: '`satisfies Config`。' },
+      { wrong: '定義 `type Size = "S" | "M" | "L"` 又另外寫 `const SIZES = ["S", "M", "L"]`。', why: '兩份資料要手動同步。', right: '從 as const 陣列推出型別。' },
+      { wrong: '`as const` 之後想 push。', why: '已經是 readonly tuple。', right: '需要修改就複製一份 `[...SIZES]`。' },
+    ],
+    practice: [
+      { level: '深入思考', type: 'reveal', q: ['Vite、ESLint 等工具的設定檔常寫成 `export default { … } satisfies UserConfig`。和 `defineConfig({ … })` 相比，satisfies 的好處是什麼？'], answer: [
+        '兩者都能檢查設定格式並提供自動完成。defineConfig 是工具提供的函式（執行時也會被呼叫）；satisfies 純粹是型別層面的檢查，不需要額外函式。',
+        'satisfies 還保留設定物件的精確型別，其他檔案 import 這份設定時能拿到實際的值型別，而不是寬鬆的 UserConfig。',
+      ] },
+    ],
+    keypoints: [
+      'as const 讓字面值變成最精確的唯讀型別。',
+      'satisfies 檢查型別，同時保留精確推斷；as 不檢查。',
+      '用 `(typeof ARR)[number]` 從常數陣列產生聯合型別。',
+    ],
+    sources: ['ts-satisfies', 'ts-typeof'],
+  },
+});
+</script>

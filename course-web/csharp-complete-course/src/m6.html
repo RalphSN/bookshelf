@@ -1,0 +1,322 @@
+<script>
+/* ==========================================================================
+   模組 6：委派與事件
+   ========================================================================== */
+defineTerms({
+  '委派': { en: 'delegate', def: '可以裝「方法」的型別。有了它，方法就能當參數傳、存進變數、晚一點再呼叫。', example: '`Func<int, int> twice = x => x * 2;`' },
+  'Func': { en: 'Func<…, TResult>', def: '.NET 內建的泛型委派：有回傳值，最後一個型別參數是回傳型別。', example: '`Func<int, int, int> add = (a, b) => a + b;`' },
+  'Action': { en: 'Action<…>', def: '.NET 內建的泛型委派：沒有回傳值（void）。', example: '`Action<string> log = Console.WriteLine;`' },
+  'Predicate': { en: 'Predicate<T>', def: '回傳 bool 的委派，等同 `Func<T, bool>`，List 的 Find、RemoveAll 使用它。', example: '`list.RemoveAll(x => x < 0);`' },
+  '閉包': { en: 'closure', def: 'lambda 用到外面的變數時，會「捕捉」那個變數本身（不是當下的值），之後變數改了 lambda 也看到新的值。', example: '`int n = 1; Func<int> f = () => n; n = 5; f()` 得到 5。' },
+  '方法群組': { en: 'method group', def: '直接寫方法名稱（不加括號）來指定給委派。', example: '`names.ForEach(Console.WriteLine);`' },
+  '事件': { en: 'event', def: '類別對外公開的「通知點」：外面只能 += 訂閱或 -= 取消，只有類別自己能觸發。', example: '`public event EventHandler? Clicked;`' },
+  'EventHandler': { en: 'EventHandler<TEventArgs>', def: '.NET 事件的標準委派形式：`(object? sender, TEventArgs e)`。', example: '`event EventHandler<OrderEventArgs>? Paid;`' },
+  '訂閱': { en: 'subscribe', def: '用 `+=` 把處理方法加到事件上；用 `-=` 取消。', example: '`button.Clicked += OnClicked;`' },
+  '擴充區塊': { en: 'extension block', def: 'C# 14 起的寫法：`extension(型別 參數) { … }`，可以定義擴充方法、擴充屬性，以及「靜態」擴充成員。', example: '`extension(string s) { public bool IsBlank => string.IsNullOrWhiteSpace(s); }`' },
+});
+
+defineLessons({
+  '6-1': {
+    goals: [
+      '用 Func、Action 把方法當成參數',
+      '讀懂 lambda 與閉包',
+      '寫一個接收「策略」的方法，讓呼叫端決定行為',
+    ],
+    analogy: {
+      text: ['委派像便利商店的「代收服務單」：單子上不寫怎麼處理，只寫一個電話號碼。店員拿到單子就照號碼撥出去，接電話的是誰（哪個方法）由你決定。'],
+      limit: ['電話號碼是固定的；閉包捕捉的是「變數本身」，變數之後被改，lambda 執行時讀到的是新值，像電話那頭換了人接。'],
+    },
+    model: {
+      svg: `<svg viewBox="0 0 560 260" role="img" aria-label="委派是方法的容器：Func of int, int 型別的變數 op 可以裝 Double、Square 或一個 lambda；呼叫 Apply(op, 5) 時才執行裝在裡面的方法">
+        <rect x="190" y="20" width="180" height="80" style="fill:var(--m2)" class="stroke-ink" stroke-width="4"/>
+        <text x="280" y="55" text-anchor="middle" font-size="18" font-weight="900" class="on-color mono">Func&lt;int,int&gt;</text>
+        <text x="280" y="85" text-anchor="middle" font-size="16" class="on-color mono">op</text>
+        <rect x="10" y="160" width="160" height="70" style="fill:var(--m1)" class="stroke-ink" stroke-width="4"/>
+        <text x="90" y="202" text-anchor="middle" font-size="17" font-weight="900" class="on-color mono">Double</text>
+        <rect x="200" y="160" width="160" height="70" style="fill:var(--m3)" class="stroke-ink" stroke-width="4"/>
+        <text x="280" y="202" text-anchor="middle" font-size="17" font-weight="900" class="on-color mono">Square</text>
+        <rect x="390" y="160" width="160" height="70" style="fill:var(--m4)" class="stroke-ink" stroke-width="4"/>
+        <text x="470" y="202" text-anchor="middle" font-size="17" font-weight="900" class="on-color mono">x =&gt; x + 1</text>
+        <path d="M280 100 V130 H90 V160 M280 130 V160 M280 130 H470 V160" class="stroke-ink" stroke-width="4" fill="none"/>
+        <text x="300" y="125" font-size="14">裝其中一個</text>
+      </svg>`,
+      caption: '委派變數裝的是「一個方法」；同樣的呼叫，裝不同方法就做不同的事。',
+      blocks: [
+        '[[委派]]讓方法變成值。日常幾乎只用兩個內建的：[[Func]]（有回傳值）和 [[Action]]（沒有回傳值）。lambda 用到外部變數時會形成[[閉包]]。',
+        { type: 'table', caption: '讀懂 Func 與 Action 的型別參數', head: ['型別', '參數', '回傳', 'lambda 範例'], rows: [
+          ['`Action`', '無', '無', '`() => Console.WriteLine("hi")`'],
+          ['`Action<string>`', 'string', '無', '`s => Console.WriteLine(s)`'],
+          ['`Func<int>`', '無', 'int', '`() => 42`'],
+          ['`Func<int, bool>`', 'int', 'bool', '`n => n > 0`'],
+          ['`Func<int, int, int>`', 'int, int', 'int（最後一個）', '`(a, b) => a + b`'],
+        ] },
+      ],
+    },
+    define: [
+      { term: '委派', en: 'delegate', def: '型別安全的方法參考；可以指向靜態方法、實例方法或 lambda。', example: '`delegate int Op(int x);`（自訂委派，現在多半用 Func 取代）' },
+      { term: '閉包', en: 'closure', def: 'lambda 捕捉外部變數，延長那個變數的生命期；捕捉的是變數，不是值。', example: '`int count = 0; Action inc = () => count++;`' },
+      { term: '方法群組', en: 'method group', def: '不加括號的方法名稱，可以直接轉成相容的委派。', example: '`Func<string, int> parse = int.Parse;`' },
+    ],
+    examples: {
+      compare: [{
+        title: '同一份計算，不同的折扣規則',
+        kind: '寫死 vs 傳入策略',
+        code: true,
+        badLabel: '每種規則一個方法',
+        goodLabel: '把規則當參數',
+        bad: 'decimal TotalVip(decimal[] p) => p.Sum() * 0.8m;\ndecimal TotalNormal(decimal[] p) => p.Sum();\ndecimal TotalSale(decimal[] p) => p.Sum() - 100m;',
+        good: 'decimal Total(decimal[] p, {{1:Func<decimal, decimal> rule}})\n    => rule(p.Sum());\n\nTotal(prices, s => s * 0.8m);\nTotal(prices, s => s - 100m);',
+        badResult: '每加一種折扣就多一個幾乎一樣的方法。',
+        goodResult: '計算骨架一份，規則由呼叫端決定。',
+        why: ['LINQ 就是這個設計：Where 不知道條件，條件由你傳入'],
+      }],
+      blocks: [
+        { type: 'widget', name: 'csrun', props: {
+          code: 'var actions = new List<Action>();\nfor (int i = 0; i < 3; i++)\n{\n    int copy = i;\n    actions.Add(() => Console.Write(copy));\n}\nforeach (var a in actions) a();\nConsole.WriteLine();\n\nint n = 1;\nFunc<int> get = () => n;\nn = 5;\nConsole.WriteLine(get());',
+          output: '012\n5',
+        } },
+        { type: 'table', head: ['情境', '分類', '為什麼'], rows: [
+          ['`s => Console.WriteLine(s)`', 'Action<…>', 'WriteLine 回傳 void。'],
+          ['`x => x * x`', 'Func<…>', '有回傳值。'],
+          ['`() => DateTime.Now`', 'Func<…>', '沒有參數但有回傳值：`Func<DateTime>`。'],
+          ['`(a, b) => list.Add(a + b)`', 'Action<…>', 'List.Add 回傳 void。'],
+          ['`p => p.Age >= 18`', 'Func<…>', '回傳 bool：`Func<Person, bool>`。']
+        ] },
+        { type: 'svg', svg: `<svg viewBox="0 0 560 180" role="img" aria-label="閉包捕捉的是變數本身：lambda get 和外面的 n 指向同一個變數，n 改成 5 之後呼叫 get 得到 5">
+          <rect x="20" y="40" width="160" height="80" class="fill-surface stroke-ink" stroke-width="4"/>
+          <text x="100" y="88" text-anchor="middle" font-size="18" class="mono">外面的 n</text>
+          <rect x="380" y="40" width="160" height="80" style="fill:var(--m3)" class="stroke-ink" stroke-width="4"/>
+          <text x="460" y="88" text-anchor="middle" font-size="18" class="on-color mono">() =&gt; n</text>
+          <rect x="220" y="50" width="120" height="60" style="fill:var(--m4)" class="stroke-ink" stroke-width="4"/>
+          <text x="280" y="88" text-anchor="middle" font-size="20" font-weight="900" class="on-color mono">n = 5</text>
+          <g class="stroke-ink" stroke-width="4"><path d="M180 80 H220"/><path d="M340 80 H380"/></g>
+          <text x="280" y="160" text-anchor="middle" font-size="15">兩邊共用同一個變數，不是複製當下的值</text>
+        </svg>`, caption: '要固定當下的值，就先複製到迴圈內的區域變數（像上面的 copy）。' },
+        { type: 'heading', id: 'deep-delegates', text: '深入：閉包的成本與 lambda 的演進' },
+        'lambda 捕捉外部變數時，編譯器產生一個隱藏類別裝那些變數，建立 lambda 時可能配置一個物件；沒有捕捉任何東西的 lambda 會被快取重用。C# 9 起可以寫 `static x => x * 2`，保證不捕捉，不小心用到外部變數就是編譯錯誤。',
+        'foreach 的迴圈變數從 C# 5 起每一圈都是新的變數，所以在 foreach 裡捕捉不會出現「全部印最後一個」；但 for 的 `i` 從頭到尾只有一個，捕捉後全部看到迴圈結束時的值，這就是上面範例要先複製到 `copy` 的原因。',
+        { type: 'table', head: ['寫法', '版本', '例子'], rows: [
+          ['自訂 delegate 型別', 'C# 1', '`delegate int Op(int x);`'],
+          ['Func／Action', '.NET 3.5', '`Func<int, int> f = x => x * 2;`'],
+          ['lambda 自然型別', 'C# 10', '`var f = (int x) => x * 2;` 推斷為 `Func<int, int>`'],
+          ['lambda 參數預設值', 'C# 12', '`var greet = (string name = "朋友") => …;`'],
+          ['參數修飾詞不必寫型別', 'C# 14', '`(text, out result) => int.TryParse(text, out result)`（指定給有 out 參數的自訂委派）'],
+        ] },
+      ],
+    },
+    mistakes: [
+      { wrong: '把 `Func<int, bool>` 的參數順序讀反，以為 bool 是參數。', why: 'Func 的最後一個型別參數永遠是回傳值。', right: '從左讀：前面全是參數，最後一個是回傳。' },
+      { wrong: '委派變數可能是 null 就直接呼叫 `callback(x)`。', why: '沒指定時是 null，拋 NullReferenceException。', right: '`callback?.Invoke(x);`' },
+      { wrong: '在 lambda 裡捕捉一個之後還會改的變數，以為記住了當時的值。', why: '閉包捕捉的是變數。', right: '先複製到新的區域變數再捕捉。' },
+    ],
+    practice: [
+      { level: '深入思考', type: 'reveal', q: ['為什麼 ASP.NET Core 的 `app.MapGet("/", () => "Hello")` 可以直接傳一個 lambda？這跟本課的哪個概念有關？'], answer: [
+        'MapGet 的參數是一個 Delegate：框架把「收到請求時要執行什麼」當成值保存起來，等請求真的來了才呼叫。',
+        '就是本課的策略模式：框架負責路由、序列化等骨架，行為由你傳入。模組 9 會實際寫一個。',
+      ] },
+    ],
+    keypoints: [
+      '委派讓方法變成可以傳遞的值；Func 有回傳、Action 沒有。',
+      'Func 的最後一個型別參數是回傳型別。',
+      '閉包捕捉的是變數本身，要固定值就先複製。',
+    ],
+    sources: ['cs-delegates', 'cs-lambdas'],
+  },
+
+  '6-2': {
+    goals: [
+      '宣告並觸發一個事件',
+      '用 += 訂閱、-= 取消訂閱',
+      '說出事件比公開委派欄位安全在哪裡',
+    ],
+    analogy: {
+      text: ['事件像 YouTube 頻道的「訂閱」：你按訂閱（+=），頻道發新片時（觸發事件）所有訂閱者都收到通知。觀眾只能訂閱或取消，不能替頻道發影片。'],
+      limit: ['YouTube 取消訂閱很容易忘了也沒關係；C# 的事件會讓發布者一直握著訂閱者的參考，忘了 -= 可能讓訂閱者無法被回收（記憶體洩漏）。'],
+    },
+    model: {
+      svg: `<svg viewBox="0 0 560 280" role="img" aria-label="事件的流程：Order 類別有 Paid 事件；EmailService 與 Inventory 透過加等於訂閱；Order 呼叫 Pay 時觸發 Paid，兩個訂閱者依序收到通知">
+        <rect x="190" y="20" width="180" height="90" style="fill:var(--m2)" class="stroke-ink" stroke-width="4"/>
+        <text x="280" y="55" text-anchor="middle" font-size="19" font-weight="900" class="on-color mono">Order</text>
+        <text x="280" y="88" text-anchor="middle" font-size="16" class="on-color mono">event Paid</text>
+        <rect x="20" y="180" width="200" height="80" style="fill:var(--m3)" class="stroke-ink" stroke-width="4"/>
+        <text x="120" y="215" text-anchor="middle" font-size="17" font-weight="900" class="on-color mono">EmailService</text>
+        <text x="120" y="243" text-anchor="middle" font-size="15" class="on-color">寄收據</text>
+        <rect x="340" y="180" width="200" height="80" style="fill:var(--m4)" class="stroke-ink" stroke-width="4"/>
+        <text x="440" y="215" text-anchor="middle" font-size="17" font-weight="900" class="on-color mono">Inventory</text>
+        <text x="440" y="243" text-anchor="middle" font-size="15" class="on-color">扣庫存</text>
+        <path d="M280 110 V145 H120 V180 M280 145 H440 V180" class="stroke-ink" stroke-width="4" fill="none"/>
+        <text x="290" y="138" font-size="15">Paid 觸發 → 通知</text>
+      </svg>`,
+      caption: 'Order 不需要知道誰在聽；新增一個「發推播」的訂閱者，Order 一行都不用改。',
+      blocks: [
+        '[[事件]]是加了保護的委派：外面只能 [[訂閱]]（`+=`）與取消（`-=`），只有宣告的類別能觸發。標準形式是 [[EventHandler]]。',
+        { type: 'code', lang: 'csharp', title: 'events.cs', code: 'var order = new Order();\norder.Paid += (sender, e) => Console.WriteLine($"寄收據：{e.Amount}");\norder.Paid += (sender, e) => Console.WriteLine("扣庫存");\norder.Pay(500m);\n\nclass Order\n{\n    public event EventHandler<PaidEventArgs>? Paid;\n\n    public void Pay(decimal amount)\n    {\n        // ……付款邏輯……\n        Paid?.Invoke(this, new PaidEventArgs(amount));\n    }\n}\n\nrecord PaidEventArgs(decimal Amount);' },
+      ],
+    },
+    define: [
+      { term: '事件', en: 'event', def: '以 `event` 修飾的委派成員；外部只能 += 與 -=，不能直接呼叫或用 = 覆蓋。', example: '`public event EventHandler? Changed;`' },
+      { term: 'EventHandler', en: 'EventHandler<T>', def: '`void (object? sender, T e)` 形式的委派；sender 是觸發事件的物件。', example: '`EventHandler<PaidEventArgs>`' },
+      { term: '訂閱', en: 'subscribe', def: '`+=` 加入處理方法；可以有多個，依加入順序呼叫。', example: '`order.Paid += OnPaid;` 與 `order.Paid -= OnPaid;`' },
+    ],
+    examples: {
+      compare: [{
+        title: '對外公開通知點',
+        kind: '公開委派欄位 vs 事件',
+        code: true,
+        badLabel: 'public Action',
+        goodLabel: 'public event',
+        bad: 'class Order { public Action? Paid; }\n\norder.Paid = Log;        // 把別人的訂閱整個蓋掉\norder.Paid?.Invoke();    // 外面也能假裝付款',
+        good: 'class Order { public {{1:event}} Action? Paid; }\n\norder.Paid += Log;       // 只能加\n// order.Paid = Log;     // 編譯錯誤 CS0070\n// order.Paid();         // 編譯錯誤',
+        badResult: '任何人都能清空訂閱或觸發通知。',
+        goodResult: '外部只能訂閱與取消，觸發權只在 Order 自己。',
+        why: ['event 關鍵字就是在委派上加了這兩道保護'],
+      }],
+      blocks: [
+        { type: 'widget', name: 'csrun', props: {
+          code: 'var b = new Button();\nvoid Hello(object? s, EventArgs e) => Console.WriteLine("Hello");\nb.Clicked += Hello;\nb.Clicked += Hello;\nb.Clicked -= Hello;\nb.Click();\n\nclass Button\n{\n    public event EventHandler? Clicked;\n    public void Click() => Clicked?.Invoke(this, EventArgs.Empty);\n}',
+          output: 'Hello',
+        } },
+        { type: 'svg', svg: `<svg viewBox="0 0 560 180" role="img" aria-label="忘記取消訂閱的記憶體問題：長壽的發布者握著短命訂閱者的參考，訂閱者關閉後仍無法被回收">
+          <rect x="20" y="40" width="200" height="90" style="fill:var(--m2)" class="stroke-ink" stroke-width="4"/>
+          <text x="120" y="78" text-anchor="middle" font-size="17" font-weight="900" class="on-color">長壽的發布者</text>
+          <text x="120" y="108" text-anchor="middle" font-size="15" class="on-color">（整個 App 期間）</text>
+          <rect x="340" y="40" width="200" height="90" class="fill-surface stroke-ink" stroke-width="4" stroke-dasharray="8 6"/>
+          <text x="440" y="78" text-anchor="middle" font-size="17" font-weight="900">已關閉的視窗</text>
+          <text x="440" y="108" text-anchor="middle" font-size="15">回收不了</text>
+          <path d="M220 85 H340" class="stroke-ink" stroke-width="4"/>
+          <text x="280" y="160" text-anchor="middle" font-size="15">事件握著參考 → 視窗關了還留在記憶體</text>
+        </svg>`, caption: '訂閱者比發布者短命時，在關閉或 Dispose 時記得 -=。' },
+        { type: 'table', head: ['情境', '分類', '為什麼'], rows: [
+          ['檔案下載完成時，不確定有幾個地方想知道', '適合用事件', '一對多、發布者不該認識訂閱者。'],
+          ['計算訂單總價', '直接呼叫方法就好', '需要回傳值，而且呼叫者就是要結果的人。'],
+          ['使用者按下按鈕', '適合用事件', 'UI 框架的典型事件。'],
+          ['把一筆資料存進資料庫', '直接呼叫方法就好', '一對一、需要知道成功與否。']
+        ] },
+        { type: 'heading', id: 'deep-events', text: '深入：事件的執行緒安全與替代方案' },
+        '委派是不可變的，`+=` 其實是建立一個新的組合委派再換上去；編譯器產生的 add／remove 用原子操作保證同時訂閱不會遺失。`Paid?.Invoke(…)` 先把委派讀進暫存再呼叫，所以多執行緒下也不會在檢查與呼叫之間變成 null。',
+        '事件處理器是同步依序呼叫的：一個訂閱者跑很久，觸發的那一行就卡住。async void 的處理器不會被等待，例外也接不到；需要非同步通知時，改成自己保存 `Func<T, Task>` 清單逐一 await，或用 `System.Threading.Channels` 把事件排進佇列。',
+        { type: 'table', head: ['方式', '適合'], rows: [
+          ['`event`', '同一個程式內、一對多、同步通知'],
+          ['`IObservable<T>`（Rx）', '需要過濾、合併、節流的事件串流'],
+          ['`Channel<T>`', '生產者與消費者速度不同、要非同步處理'],
+          ['訊息佇列（RabbitMQ、Azure Service Bus）', '跨服務、程式重啟也不能遺失'],
+        ] },
+        '靜態事件（`static event`）會讓所有訂閱者活到程式結束，是記憶體洩漏的常見來源，幾乎都該避免。',
+      ],
+    },
+    mistakes: [
+      { wrong: '直接 `Paid(this, e);` 觸發事件。', why: '沒有訂閱者時是 null，拋 NullReferenceException。', right: '`Paid?.Invoke(this, e);`' },
+      { wrong: '訂閱時用 lambda，取消時再寫一次同樣的 lambda。', why: '兩個 lambda 是不同的委派實例，-= 移除不了。', right: '要取消的訂閱用具名方法，或把 lambda 存進變數。' },
+      { wrong: '訂閱者的處理方法拋例外，結果後面的訂閱者都沒收到。', why: '事件依序同步呼叫，一個拋例外就中斷。', right: '處理方法內自行 try/catch，或發布端逐一呼叫 `GetInvocationList()`。' },
+    ],
+    keypoints: [
+      '事件 = 加了保護的委派：外面只能 += 與 -=，只有自己能觸發。',
+      '觸發用 `?.Invoke`，沒有訂閱者時才不會拋例外。',
+      '短命的訂閱者記得 -=；要取消的訂閱別用匿名 lambda。',
+    ],
+    sources: ['cs-events', 'cs-delegates'],
+  },
+
+  '6-3': {
+    goals: [
+      '寫一個擴充方法，讓既有型別多一個方法',
+      '用 C# 14 的 extension 區塊寫擴充屬性',
+      '判斷什麼時候適合用擴充、什麼時候不適合',
+    ],
+    analogy: {
+      text: ['擴充像幫手機加一個保護殼，殼上多了支架和卡夾：手機本身沒被拆開改造，但用起來好像它本來就有支架。'],
+      limit: ['保護殼可以裝很多個功能，但碰不到手機內部；擴充成員也一樣，只能用型別的公開成員，讀不到 private 欄位。而且同名時，型別自己的方法優先，擴充會被忽略。'],
+    },
+    model: {
+      svg: `<svg viewBox="0 0 560 260" role="img" aria-label="擴充成員的兩種寫法：傳統擴充方法在靜態類別裡用 this 參數；C# 14 的 extension 區塊把接收者寫在區塊開頭，裡面可以放方法、屬性與靜態成員；呼叫端看起來都像型別本身的成員">
+        <rect x="10" y="20" width="260" height="150" style="fill:var(--m1)" class="stroke-ink" stroke-width="4"/>
+        <text x="140" y="52" text-anchor="middle" font-size="17" font-weight="900" class="on-color">傳統（C# 3 起）</text>
+        <text x="25" y="92" font-size="14" class="on-color mono">static bool IsBlank(</text>
+        <text x="25" y="116" font-size="14" class="on-color mono">  this string s) =&gt; …</text>
+        <text x="25" y="150" font-size="14" class="on-color">只能寫方法</text>
+        <rect x="290" y="20" width="260" height="150" style="fill:var(--m4)" class="stroke-ink" stroke-width="4"/>
+        <text x="420" y="52" text-anchor="middle" font-size="17" font-weight="900" class="on-color">extension 區塊（C# 14）</text>
+        <text x="305" y="92" font-size="14" class="on-color mono">extension(string s) {</text>
+        <text x="305" y="116" font-size="14" class="on-color mono">  bool IsBlank =&gt; … }</text>
+        <text x="305" y="150" font-size="14" class="on-color">方法、屬性、靜態成員</text>
+        <path d="M270 95 H290" class="stroke-ink" stroke-width="4"/>
+        <rect x="130" y="200" width="300" height="50" class="fill-surface stroke-ink" stroke-width="4"/>
+        <text x="280" y="232" text-anchor="middle" font-size="17" class="mono">"  ".IsBlank  // 呼叫端</text>
+        <path d="M140 170 V185 H280 V200 M420 170 V185 H280" class="stroke-ink" stroke-width="3" fill="none"/>
+      </svg>`,
+      caption: '兩種寫法可以並存；新程式要寫擴充屬性或靜態擴充時才需要 extension 區塊。',
+      blocks: [
+        '[[擴充方法]]讓你替無法修改的型別（string、別人的函式庫）加方法。C# 14 的[[擴充區塊]]把接收者宣告在區塊開頭，還能加入擴充屬性、靜態擴充方法與運算子。LINQ 的 Where、Select 就是 IEnumerable 的擴充方法。',
+        { type: 'code', lang: 'csharp', title: 'StringExtensions.cs（C# 14）', code: 'public static class StringExtensions\n{\n    extension(string s)\n    {\n        public bool IsBlank => string.IsNullOrWhiteSpace(s);\n        public string Truncate(int max) => s.Length <= max ? s : s[..max] + "…";\n    }\n}\n\nConsole.WriteLine("   ".IsBlank);            // True\nConsole.WriteLine("Hello world".Truncate(5)); // Hello…' },
+      ],
+    },
+    define: [
+      { term: '擴充方法', en: 'extension method', def: '定義在靜態類別中、第一個參數加 `this` 的靜態方法；呼叫時像實例方法。', example: '`public static int WordCount(this string s) => s.Split(\' \').Length;`' },
+      { term: '擴充區塊', en: 'extension block', def: 'C# 14：`extension(接收者) { 成員 }`；接收者不具名時（`extension(string)`）只能放靜態擴充成員。', example: '`extension(IEnumerable<int> seq) { public int Total => seq.Sum(); }`' },
+      { term: '擴充屬性', en: 'extension property', def: 'C# 14 新增：像屬性一樣讀取的擴充成員，不能有背後欄位（不能存狀態）。', example: '`list.IsEmpty`' },
+    ],
+    examples: {
+      compare: [{
+        title: '判斷集合是否為空',
+        kind: '工具類別 vs 擴充屬性',
+        code: true,
+        badLabel: '靜態工具方法',
+        goodLabel: 'C# 14 擴充屬性',
+        bad: 'if (CollectionHelper.IsEmpty(orders)) …',
+        good: 'if (orders.{{1:IsEmpty}}) …\n\n// 定義：\nextension<T>(IEnumerable<T> source)\n{\n    public bool IsEmpty => !source.Any();\n}',
+        badResult: '要記得工具類別的名字，讀起來是「誰對誰做什麼」倒過來。',
+        goodResult: '讀起來就像 orders 本身的屬性，IDE 打點就看得到。',
+        why: ['擴充屬性不能存資料，只能根據接收者計算'],
+      }],
+      blocks: [
+        { type: 'widget', name: 'csrun', props: {
+          code: 'int[] scores = [80, 95, 60];\nConsole.WriteLine(scores.Average());\nConsole.WriteLine(scores.Spread);\nConsole.WriteLine(42.IsEven);\n\npublic static class Ext\n{\n    extension(int[] a)\n    {\n        public int Spread => a.Max() - a.Min();\n    }\n    extension(int n)\n    {\n        public bool IsEven => n % 2 == 0;\n    }\n}',
+          output: '78.33333333333333\n35\nTrue',
+        } },
+        { type: 'table', head: ['情境', '分類', '為什麼'], rows: [
+          ['幫 string 加 `ToSlug()`（轉成網址用的格式）', '適合寫成擴充', '無法修改 string，而且是純計算、沒有副作用。'],
+          ['幫自己寫的 Order 類別加 `CalculateTotal()`', '不適合', '自己的類別直接加方法就好，擴充反而分散了程式碼。'],
+          ['幫 IEnumerable<T> 加 `IsEmpty`', '適合寫成擴充', '介面不能加實作，擴充讓所有實作都能用。'],
+          ['幫 object 加 `SaveToDatabase()`', '不適合', '每個型別都多一個不相關的方法，IDE 提示被汙染，而且有副作用。']
+        ] },
+        { type: 'svg', svg: `<svg viewBox="0 0 560 170" role="img" aria-label="名稱衝突時的優先順序：型別本身的成員優先於擴充成員，擴充同名時會被忽略">
+          <rect x="20" y="40" width="220" height="80" style="fill:var(--m4)" class="stroke-ink" stroke-width="4"/>
+          <text x="130" y="75" text-anchor="middle" font-size="17" font-weight="900" class="on-color">型別自己的成員</text>
+          <text x="130" y="103" text-anchor="middle" font-size="15" class="on-color">優先</text>
+          <rect x="320" y="40" width="220" height="80" class="fill-surface stroke-ink" stroke-width="4" stroke-dasharray="8 6"/>
+          <text x="430" y="75" text-anchor="middle" font-size="17" font-weight="900">同名的擴充</text>
+          <text x="430" y="103" text-anchor="middle" font-size="15">被忽略</text>
+          <path d="M240 80 H320" class="stroke-ink" stroke-width="4"/>
+          <text x="280" y="155" text-anchor="middle" font-size="15">函式庫升級後新增同名方法，你的擴充就默默失效</text>
+        </svg>`, caption: '替別人的型別取擴充名稱時，避開它未來可能會加的通用名字。' },
+        { type: 'heading', id: 'deep-extension', text: '深入：擴充在編譯時決定，不是多型' },
+        '擴充成員在編譯時依變數的宣告型別解析：變數宣告成 `IEnumerable<int>` 時，呼叫的就是 IEnumerable 的擴充版本，即使實際物件是 List。所以 LINQ 的 `Count()` 要在方法內部檢查來源是不是 `ICollection<T>`，才能直接讀 Count 而不是一個個數。',
+        '擴充方法的接收者可以是 null：`string? s = null; s.IsBlank` 不會拋例外，因為它只是一次靜態呼叫。寫擴充時要自己處理 null，這點和實例方法相反。C# 14 的 extension 區塊和舊的 `this` 寫法編譯結果相容，可以逐步改寫，不會破壞既有呼叫端。',
+        { type: 'table', head: ['能不能擴充', '狀態'], rows: [
+          ['實例方法', '可以（C# 3 起）'],
+          ['屬性、靜態方法、運算子', '可以（C# 14 起，要用 extension 區塊）'],
+          ['索引子', 'C# 15 預計加入'],
+          ['欄位、事件、建構子', '不行：擴充不能新增狀態'],
+        ] },
+      ],
+    },
+    mistakes: [
+      { wrong: '擴充區塊寫在一般 class 裡。', why: '擴充成員必須宣告在頂層的 static class。', right: '`public static class XxxExtensions { extension(...) { … } }`' },
+      { wrong: '想用擴充屬性「存」一個值，例如 `user.Tag = "VIP"`。', why: '擴充成員不能新增欄位，沒有地方存。', right: '真的要附加資料，用 ConditionalWeakTable 或改設計（包一層類別）。' },
+      { wrong: '擴充方法寫好了卻呼叫不到。', why: '擴充所在的命名空間沒有 using。', right: '加 `using 命名空間;`，或放在全域 using。' },
+    ],
+    practice: [
+      { level: '深入思考', type: 'reveal', q: ['LINQ 的 `Where` 為什麼要設計成 IEnumerable<T> 的擴充方法，而不是寫在 List、陣列等每個類別裡？'], answer: [
+        'IEnumerable<T> 是介面，在 C# 8 以前介面不能有實作；就算現在可以，在介面加成員也會影響所有實作者。',
+        '寫成擴充方法，任何實作 IEnumerable<T> 的型別（包括你自己寫的）自動擁有 Where、Select，而且 System.Linq 只要寫一次。',
+      ] },
+    ],
+    keypoints: [
+      '擴充讓你替改不了的型別加成員，呼叫時像它本來就有。',
+      'C# 14 的 extension 區塊還能寫擴充屬性與靜態擴充。',
+      '型別自己的成員優先；擴充不能存資料、不能讀 private。',
+    ],
+    sources: ['cs-extension', 'cs-whatsnew-14'],
+  },
+});
+</script>

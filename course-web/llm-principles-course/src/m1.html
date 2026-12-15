@@ -1,0 +1,364 @@
+<script>
+/* ==========================================================================
+   模組 1：Tokenization：文字怎麼被切成 token
+   ========================================================================== */
+defineTerms({
+  'tokenizer': { en: 'tokenizer', def: '把文字切成 token、再換成編號的程式；每個模型有自己的一套，和模型一起決定好、之後不變。', example: '同一句話在不同模型的 token 數不同。', lesson: '1-1' },
+  '詞彙表': { en: 'vocabulary', def: 'tokenizer 認得的所有 token 清單，每個 token 有一個固定編號。', example: '常見模型的詞彙表大約幾萬到幾十萬個。', lesson: '1-1' },
+  '子詞': { en: 'subword', def: '介於「字母」和「整個詞」之間的片段；常見詞是一整塊，罕見詞拆成幾塊。', example: 'tokenization → token ＋ ization。', lesson: '1-1' },
+  'UTF-8': { en: 'UTF-8', def: '把文字存成位元組的標準編碼；英文字母 1 個位元組，中文字通常 3 個。', example: '「台」在 UTF-8 是 3 個位元組。', lesson: '1-1' },
+  'BPE': { en: 'Byte Pair Encoding', def: '從單一字元開始，反覆把資料中最常一起出現的相鄰兩塊合併成新 token，直到詞彙表夠大。', example: 'e＋s → es，es＋t → est。', lesson: '1-2' },
+  '合併規則': { en: 'merge rule', def: 'BPE 訓練時記下的「哪兩塊要黏起來」清單，切新文字時照順序套用。', example: '第 1 條：e＋s；第 2 條：es＋t。', lesson: '1-2' },
+  '特殊 token': { en: 'special token', def: '不代表一般文字、用來標記結構的 token，例如開頭、結尾、誰在說話。', example: '「這一輪結束」的標記；模型產生它就停。', lesson: '1-4' },
+  '對話格式': { en: 'chat template', def: '把多輪對話（system、user、assistant）攤平成一條 token 序列的固定格式，中間用特殊 token 分隔。', example: 'API 的 messages 會先變成這種序列才進模型。', lesson: '1-4' },
+});
+
+
+const SPLIT_SVG = `<svg viewBox="0 0 560 250" role="img" aria-label="三種切法對照：用字母切太長，用整個詞切會遇到沒看過的詞，用子詞切兩邊折衷">
+  <text x="20" y="28" font-size="15" font-weight="900">同一個詞「unhappiness」</text>
+  <text x="20" y="72" font-size="14" font-weight="900">字母</text>
+  ${[...'unhappiness'].map((c, i) => `<rect x="${110 + i * 30}" y="52" width="26" height="30" class="fill-surface stroke-ink" stroke-width="2"/><text x="${123 + i * 30}" y="73" text-anchor="middle" font-size="14" class="mono">${c}</text>`).join('')}
+  <text x="450" y="73" font-size="13">11 段，太長</text>
+  <text x="20" y="132" font-size="14" font-weight="900">整個詞</text>
+  <rect x="110" y="112" width="200" height="30" class="fill-bg stroke-ink" stroke-width="2" stroke-dasharray="6 4"/><text x="210" y="133" text-anchor="middle" font-size="14" class="mono">unhappiness ?</text>
+  <text x="330" y="133" font-size="13">詞彙表沒有就無法表示</text>
+  <text x="20" y="192" font-size="14" font-weight="900">子詞</text>
+  <rect x="110" y="172" width="50" height="30" style="fill:var(--m1)" class="stroke-ink" stroke-width="2"/><text x="135" y="193" text-anchor="middle" font-size="14" class="mono on-color">un</text>
+  <rect x="164" y="172" width="80" height="30" style="fill:var(--m2)" class="stroke-ink" stroke-width="2"/><text x="204" y="193" text-anchor="middle" font-size="14" class="mono on-color">happi</text>
+  <rect x="248" y="172" width="60" height="30" style="fill:var(--m3)" class="stroke-ink" stroke-width="2"/><text x="278" y="193" text-anchor="middle" font-size="14" class="mono on-color">ness</text>
+  <text x="330" y="193" font-size="13">3 段，而且每段都認得</text>
+  <text x="20" y="236" font-size="13">子詞的切點是示意；真正怎麼切由各模型的 tokenizer 決定</text>
+</svg>`;
+
+defineTerms({
+  '預先切段': { en: 'pre-tokenization', def: 'BPE 訓練前先用規則把文字切成詞、數字、標點、空白，合併只在每一段內部發生。', example: '「dog.」先切成 dog 和 .。', lesson: '1-2' },
+  '共用向量表': { en: 'weight tying', def: '讓輸入的向量表和輸出層使用同一份 V × d 數字，參數少一半。', example: 'Press、Wolf 2016。', lesson: '1-3' },
+});
+
+defineLessons({
+  '1-1': {
+    goals: [
+      '說出「用字母切」和「用整個詞切」各自的問題',
+      '解釋子詞為什麼是折衷',
+      '知道為什麼現代 tokenizer 不會遇到「不認得的字」',
+    ],
+    analogy: {
+      text: ['寄東西用的箱子：全部用小盒子裝（字母），一台卡車要裝幾千盒，搬很久；全部用訂製大箱（整個詞），遇到形狀沒看過的東西就沒有箱子可裝。', '物流公司的做法是準備幾種常用尺寸：常寄的東西剛好一箱，奇怪的東西拆成幾箱。這就是[[子詞]]切法。'],
+      limit: ['箱子尺寸是人設計的，子詞是從資料統計出來的（1-2）。而且箱子只影響運費，token 切法還會影響模型「看到」的東西：切得怪，模型就比較難處理（1-3 的數字例子）。'],
+    },
+    model: { svg: SPLIT_SVG, caption: '字母切法序列太長，整詞切法會遇到沒看過的詞；子詞兩邊折衷。' },
+    define: [
+      { term: 'tokenizer', en: 'tokenizer', def: '切段＋換編號的程式。', example: '和模型一起訓練好，之後固定。' },
+      { term: '詞彙表', en: 'vocabulary', def: '所有 token 與編號的清單。', example: '幾萬到幾十萬個。' },
+      { term: '子詞', en: 'subword', def: '介於字母和整詞之間的片段。', example: 'un＋happi＋ness。' },
+      { term: 'UTF-8', en: 'UTF-8', def: '把文字存成位元組的標準。', example: '英文 1 位元組，中文通常 3 位元組。' },
+    ],
+    examples: {
+      blocks: [
+        { type: 'table', head: ['切法', '序列長度', '沒看過的詞', '詞彙表大小'], rows: [
+          ['字母（或位元組）', '很長，attention 計算量大', '不會有問題', '很小（幾十到 256）'],
+          ['整個詞', '短', '無法表示，只能用「未知」代替', '非常大，而且永遠不夠'],
+          ['子詞', '中等', '拆成認得的小塊', '幾萬到幾十萬'],
+        ] },
+        { type: 'widget', name: 'tokenmeter', props: { presets: [
+          { label: '常見英文', text: 'The weather is nice today.' },
+          { label: '罕見英文', text: 'Antidisestablishmentarianism' },
+          { label: '中文', text: '今天天氣很好。' },
+          { label: '混合', text: '用 Python 寫一個 fibonacci 函式' },
+        ] } },
+        { type: 'svg', svg: `<svg viewBox="0 0 560 200" role="img" aria-label="位元組當最後防線：中文字台在 UTF-8 是三個位元組，就算詞彙表沒有台，也能用三個位元組 token 表示">
+          <text x="20" y="28" font-size="15" font-weight="900">最後防線：位元組</text>
+          <rect x="20" y="50" width="90" height="60" style="fill:var(--m0)" class="stroke-ink" stroke-width="3"/><text x="65" y="90" text-anchor="middle" font-size="26" font-weight="900" class="on-color">台</text>
+          <line x1="110" y1="80" x2="150" y2="80" class="stroke-ink" stroke-width="3"/>
+          <rect x="150" y="50" width="100" height="60" class="fill-surface stroke-ink" stroke-width="3"/><text x="200" y="86" text-anchor="middle" font-size="15" class="mono">E5</text>
+          <rect x="256" y="50" width="100" height="60" class="fill-surface stroke-ink" stroke-width="3"/><text x="306" y="86" text-anchor="middle" font-size="15" class="mono">8F</text>
+          <rect x="362" y="50" width="100" height="60" class="fill-surface stroke-ink" stroke-width="3"/><text x="412" y="86" text-anchor="middle" font-size="15" class="mono">B0</text>
+          <text x="20" y="146" font-size="14">「台」的 UTF-8 是 3 個位元組。詞彙表裡先放好全部 256 種位元組，</text>
+          <text x="20" y="170" font-size="14">任何文字最差也能拆成位元組，所以不會有「不認得的字」。</text>
+          <text x="20" y="192" font-size="13">常見的字會被合併成一整塊（1-2），罕見的字才會拆到位元組。</text>
+        </svg>`, caption: '在位元組上做子詞切分是許多現代 tokenizer 的通用做法；各家細節不同。' },
+        { type: 'heading', id: 'deep-space-case', text: '深入：空格、大小寫也會改變 token' },
+        '很多 tokenizer 把空格當成 token 的一部分：「 hello」（前面有空格）和「hello」常常是兩個不同的 token，大寫的「Hello」又是另一個。SentencePiece 甚至把空格換成一個看得見的符號（▁）再切，所以中文、日文這種不用空格分詞的語言也能用同一套做法。',
+        { type: 'table', head: ['你以為一樣的', '在 tokenizer 眼裡', '實務影響'], rows: [
+          ['hello、 hello、Hello', '常常是三個不同編號', 'prompt 裡多一個空格，模型看到的序列就不同'],
+          ['全形「，」與半形「,」', '不同的 token', '中英混排時標點不一致會多花 token'],
+          ['同一個詞在句首或句中', '可能切法不同', '計數要用實際內容量，不要用單字數換算'],
+        ], caption: '原理見 Kudo、Richardson 2018（SentencePiece）。各模型的實際切法不同，用該模型的 token 計數確認。' },
+        '子詞切法不是唯一選擇。也有直接在位元組上訓練、完全不用 tokenizer 的研究模型，好處是沒有切法的怪現象，代價是序列長好幾倍；目前主流的大型模型仍用子詞（未查證各家最新內部做法）。',
+      ],
+    },
+    mistakes: [
+      { wrong: '以為 token 就是一個字或一個單字。', why: 'token 是子詞：可能比一個詞小，也可能是一整個常見詞。', right: '把 token 想成「tokenizer 認得的片段」。' },
+      { wrong: '以為遇到罕見字、表情符號，模型就看不到。', why: '位元組當最後防線，任何文字都能表示。', right: '罕見的東西只是被切成更多塊，不是消失。' },
+      { wrong: '以為 tokenizer 會隨著使用慢慢學新詞。', why: 'tokenizer 和模型一起定好，之後固定。', right: '新名詞會被拆成舊的片段組合。' },
+    ],
+    practice: [
+      { level: '深入思考', type: 'reveal', q: ['你的產品名稱是自創字「Zyntrova」。推測它會被怎麼切，以及這對模型有什麼影響。'], answer: [
+        '詞彙表裡不會有它，會被拆成幾個常見片段（例如 Z、yn、tro、va，切點是示意）。',
+        '影響：多花幾個 token；模型對這個詞沒有現成的「意思」，要靠上下文推斷。所以在 prompt 裡第一次出現時，最好說明它是什麼。',
+      ] },
+    ],
+    keypoints: [
+      '字母切太長，整詞切會卡住，子詞是折衷。',
+      '位元組是最後防線：任何文字都切得出來。',
+      'tokenizer 和模型一起定好，之後不變。',
+    ],
+    sources: ['bpe', 'sentencepiece'],
+  },
+
+  '1-2': {
+    goals: [
+      '手算 BPE 的一次合併',
+      '說出「合併規則」怎麼用來切新的文字',
+      '解釋為什麼常見的詞最後會變成一整塊',
+    ],
+    analogy: {
+      text: ['打字常用縮寫：你發現自己老是打「謝謝你」，就設一個快捷鍵；之後又發現「謝謝你的幫忙」也很常出現，再設一個更長的。', '[[BPE]] 就是這樣自動找快捷鍵：一開始每個字元一塊，每一步把資料裡最常相鄰出現的兩塊黏成一塊新 token，記下這條[[合併規則]]，重複幾萬次。'],
+      limit: ['你設快捷鍵會考慮意思，BPE 只看次數：它可能把兩個沒有意義的片段黏在一起，只因為它們很常相鄰。所以 token 的切點常常不在字根上。'],
+    },
+    model: {
+      svg: `<svg viewBox="0 0 560 250" role="img" aria-label="BPE 一次合併：數出所有相鄰配對的次數，e 加 s 出現 9 次最多，把 e 和 s 合併成 es，記下規則，重複">
+        <rect x="10" y="20" width="250" height="90" class="fill-surface stroke-ink" stroke-width="3"/>
+        <text x="26" y="48" font-size="14" font-weight="900">① 數相鄰配對</text>
+        <text x="26" y="74" font-size="14" class="mono">e+s 9・s+t 9・l+o 7</text>
+        <text x="26" y="96" font-size="14" class="mono">o+w 7・w+e 8 …</text>
+        <line x1="260" y1="65" x2="300" y2="65" class="stroke-ink" stroke-width="3"/>
+        <rect x="300" y="20" width="250" height="90" style="fill:var(--m1)" class="stroke-ink" stroke-width="3"/>
+        <text x="316" y="48" font-size="14" font-weight="900" class="on-color">② 合併最多的那對</text>
+        <text x="316" y="74" font-size="14" class="mono on-color">e + s → es</text>
+        <text x="316" y="96" font-size="13" class="on-color">同分時依固定順序挑</text>
+        <line x1="425" y1="110" x2="425" y2="140" class="stroke-ink" stroke-width="3"/>
+        <rect x="300" y="140" width="250" height="70" class="fill-surface stroke-ink" stroke-width="3"/>
+        <text x="316" y="168" font-size="14" font-weight="900">③ 記下規則，詞彙表 +1</text>
+        <text x="316" y="194" font-size="13">規則 1：e+s</text>
+        <path d="M300 175 L135 175 L135 116" fill="none" class="stroke-ink" stroke-width="3"/><path d="M127 124 L135 112 L143 124 Z" class="stroke-ink" style="fill:var(--ink)"/>
+        <text x="150" y="200" font-size="14" font-weight="900">重複到詞彙表夠大</text>
+        <text x="20" y="240" font-size="13">次數來自下方互動的小語料；同分時互動元件依字母順序挑。</text>
+      </svg>`,
+      caption: '訓練 tokenizer 只做這三步，重複幾萬次。注意：這是訓練 tokenizer，不是訓練模型。',
+    },
+    define: [
+      { term: 'BPE', en: 'Byte Pair Encoding', def: '反覆合併最常相鄰的兩塊。', example: 'Sennrich 等 2015 用在翻譯模型處理罕見詞。' },
+      { term: '合併規則', en: 'merge rule', def: '依序記下的合併清單。', example: '切新文字時從第 1 條套到最後一條。' },
+      { term: '語料', en: 'corpus', def: '用來訓練的一大堆文字。', example: '下面互動用的是 4 個英文詞的小語料。' },
+    ],
+    examples: {
+      blocks: [
+        { type: 'svg', svg: `<svg viewBox="0 0 560 220" role="img" aria-label="用學到的規則切新詞 lowest：從字母開始，依序套用 e 加 s、es 加 t、est 加結尾、l 加 o、lo 加 w，最後得到 low 與 est 結尾">
+  <text x="20" y="26" font-size="15" font-weight="900">切新詞「lowest」：照規則順序套用</text>
+  ${[['開始', 'l o w e s t _'], ['規則 1：e＋s', 'l o w es t _'], ['規則 2：es＋t', 'l o w est _'], ['規則 3：est＋_', 'l o w est_'], ['規則 4、5：l＋o、lo＋w', 'low est_']].map(([a, b], i) => `<text x="20" y="${60 + i * 34}" font-size="14" font-weight="900">${a}</text><text x="250" y="${60 + i * 34}" font-size="15" class="mono">${b}</text>`).join('')}
+</svg>`, caption: '規則順序固定，同一個詞每次都切成一樣的結果。' },
+        { type: 'widget', name: 'bpe', props: { title: '小語料：low×5、lower×2、newest×6、widest×3', words: [{ w: 'low', n: 5 }, { w: 'lower', n: 2 }, { w: 'newest', n: 6 }, { w: 'widest', n: 3 }], steps: 8 } },
+        { type: 'callout', variant: 'tip', title: '看互動時注意三件事', body: ['一、最先合併的是 `e`＋`s`、`es`＋`t` 這種在很多詞裡都出現的片段，不是某一個詞。', '二、每合併一次，詞彙表多一個 token，整份資料切出來的段數變少。', '三、`_` 是詞尾標記：讓 `est_`（詞尾的 est）和詞中間的 est 分開，原論文的做法也類似。'] },
+        { type: 'code', lang: 'python', title: '用學到的規則切一個新詞（示意）', code: 'merges = [("e","s"), ("es","t"), ("est","_"), ("l","o"), ("lo","w")]\n\ndef tokenize(word):\n    parts = list(word) + ["_"]\n    for a, b in merges:          # 依學到的順序套用\n        i = 0\n        while i < len(parts) - 1:\n            if parts[i] == a and parts[i + 1] == b:\n                parts[i:i + 2] = [a + b]\n            else:\n                i += 1\n    return parts\n\nprint(tokenize("lowest"))   # [\'low\', \'est_\']' },
+        { type: 'heading', id: 'deep-bpe-limits', text: '深入：實際的 BPE 比互動多兩道手續' },
+        '第一道是[[預先切段]]（pre-tokenization）：訓練前先用規則把文字切成詞、數字、標點、空白幾類，BPE 只在每段內部合併。這樣「dog.」和「dog!」不會各自長出一個 token，數字也不會和字母黏在一起。',
+        '第二道是在位元組上做 BPE：起點不是字元，而是 256 種位元組（1-1 的最後防線）。中文字的 3 個位元組會先被合併成一整個字，常見的詞再往上合併。',
+        { type: 'table', head: ['做法', '怎麼長出詞彙表', '代表'], rows: [
+          ['BPE', '從小塊開始，反覆合併最常見的一對', 'Sennrich 等 2015；GPT 系列的位元組版'],
+          ['WordPiece', '也是合併，但挑「合併後讓資料機率提升最多」的一對', 'BERT'],
+          ['Unigram', '從很大的候選表開始，反覆刪掉最不重要的 token', 'SentencePiece 的選項之一'],
+        ], caption: '三種做法的結果都是一張子詞詞彙表；差別在怎麼挑。' },
+        'BPE 只看次數，所以會留下一種怪 token：在 tokenizer 的語料裡常見、在模型的訓練資料裡卻幾乎沒出現。它在詞彙表裡有一個向量，但這個向量幾乎沒被訓練過，模型讀到它時可能出現奇怪的行為。這是 tokenizer 和模型分開訓練時要對齊語料的原因之一。',
+      ],
+    },
+    mistakes: [
+      { wrong: '數配對時忘了乘上詞出現的次數。', why: '一個詞出現 6 次，它裡面的配對也算 6 次。', right: '配對次數 ＝ 在詞裡出現幾次 × 詞出現幾次。' },
+      { wrong: '以為 BPE 會依意思切，例如切在字根。', why: 'BPE 只看次數。', right: '切點常常和字根不同，這很正常。' },
+      { wrong: '以為切新文字時是「找最長的 token 去配」。', why: 'BPE 是依學到的合併順序一條一條套用。', right: '照規則順序合併（上面的程式碼）。' },
+    ],
+    practice: [
+      { level: '深入思考', type: 'reveal', q: ['如果訓練 tokenizer 的語料幾乎都是英文，用它切中文會怎樣？對使用者有什麼實際影響？'], answer: [
+        '中文的常見組合沒機會被合併，很多字會停在位元組或很小的片段，同樣意思要花更多 token。',
+        '影響：中文使用者同樣內容付更多錢、更快碰到 context 上限，而且模型處理起來也比較吃力。這就是為什麼 tokenizer 的訓練語料要涵蓋多種語言（1-3）。',
+      ] },
+    ],
+    keypoints: [
+      'BPE：數相鄰配對 → 合併最多的 → 記規則 → 重複。',
+      '只看次數，不看意思；同分依固定順序。',
+      '切新文字時，照規則順序一條一條套用。',
+    ],
+    sources: ['bpe', 'sentencepiece'],
+  },
+
+  '1-3': {
+    goals: [
+      '說出詞彙表變大的好處與代價',
+      '用數字算出詞彙表大小對參數量的影響',
+      '解釋數字、程式碼、不同語言為什麼被切得不一樣',
+    ],
+    analogy: {
+      text: ['字典越厚，查到整個詞的機會越高，句子拆得越少；但字典越厚越重，而且很少用到的詞條，你也不太記得意思。', '[[詞彙表]]也一樣：越大，序列越短；但每個 token 都要一個向量（2-1），輸出時也要對每個 token 打分，參數和計算都跟著變多，罕見 token 也練不熟。'],
+      limit: ['字典的頁數不影響你讀書的速度，詞彙表大小會直接影響模型輸入與輸出兩端的計算量。不過詞彙表在整個模型的參數裡佔多少，要看模型多大（下面的拉桿）。'],
+    },
+    model: {
+      svg: `<svg viewBox="0 0 560 220" role="img" aria-label="蹺蹺板：詞彙表大，序列短但向量表和輸出層大；詞彙表小，表小但序列長">
+        <text x="280" y="28" text-anchor="middle" font-size="15" font-weight="900">詞彙表大小的取捨</text>
+        <rect x="20" y="50" width="250" height="140" class="fill-surface stroke-ink" stroke-width="3"/>
+        <text x="145" y="78" text-anchor="middle" font-size="15" font-weight="900">詞彙表小</text>
+        <text x="40" y="108" font-size="14">＋ 向量表、輸出層小</text>
+        <text x="40" y="134" font-size="14">＋ 每個 token 練得熟</text>
+        <text x="40" y="160" font-size="14">－ 序列長，計算多</text>
+        <rect x="290" y="50" width="250" height="140" style="fill:var(--m1)" class="stroke-ink" stroke-width="3"/>
+        <text x="415" y="78" text-anchor="middle" font-size="15" font-weight="900" class="on-color">詞彙表大</text>
+        <text x="310" y="108" font-size="14" class="on-color">＋ 序列短，context 裝得多</text>
+        <text x="310" y="134" font-size="14" class="on-color">－ 向量表、輸出層大</text>
+        <text x="310" y="160" font-size="14" class="on-color">－ 罕見 token 練不熟</text>
+        <text x="280" y="212" text-anchor="middle" font-size="13">實際模型大約幾萬到幾十萬，各家不同</text>
+      </svg>`,
+      caption: '沒有最好的大小，只有對目標語言與模型大小最划算的大小。',
+    },
+    define: [
+      { term: '詞彙表大小', en: 'vocabulary size', def: '詞彙表裡 token 的數量，常寫成 V。', example: 'V ＝ 50,000。' },
+      { term: '向量維度', en: 'embedding dimension', def: '每個 token 的向量有幾個數字，常寫成 d。', example: 'd ＝ 4,096。' },
+      { term: '輸出層', en: 'output layer', def: '把最後的向量變成「每個 token 一個分數」的那一層，大小也是 V × d。', example: '有些模型和向量表共用同一份數字。' },
+    ],
+    examples: {
+      blocks: [
+        { type: 'svg', svg: `<svg viewBox="0 0 560 230" role="img" aria-label="詞彙表大小影響模型兩端：輸入端的向量表 V 乘 d，輸出端的輸出層 d 乘 V，中間的 Transformer 層和 V 無關">
+  <rect x="20" y="170" width="520" height="44" style="fill:var(--m1)" class="stroke-ink" stroke-width="3"/><text x="280" y="198" text-anchor="middle" font-size="14" font-weight="900" class="on-color">輸入端：向量表 V × d</text>
+  <rect x="20" y="100" width="520" height="56" class="fill-surface stroke-ink" stroke-width="3"/><text x="280" y="134" text-anchor="middle" font-size="14" font-weight="900">中間：Transformer 層（大小和 V 無關）</text>
+  <rect x="20" y="30" width="520" height="56" style="fill:var(--m4)" class="stroke-ink" stroke-width="3"/><text x="280" y="56" text-anchor="middle" font-size="14" font-weight="900" class="on-color">輸出端：輸出層 d × V</text><text x="280" y="76" text-anchor="middle" font-size="13" class="on-color">每個 token 一個分數，每一步都要算 V 個</text>
+</svg>`, caption: '詞彙表只影響頭尾兩端；模型越大，兩端佔的比例越小。' },
+        { type: 'widget', name: 'knobs', props: { title: '詞彙表與向量表的大小（實際計算）', sliders: [
+          { id: 'v', label: '詞彙表大小 V', min: 8, max: 256, step: 8, value: 64, unit: '千個 token' },
+          { id: 'd', label: '向量維度 d', min: 512, max: 8192, step: 512, value: 4096 },
+          { id: 'total', label: '整個模型的參數', min: 1, max: 100, step: 1, value: 8, unit: '十億' },
+        ], compute: (v) => {
+          const table = v.v * 1000 * v.d;
+          const both = table * 2;
+          const total = v.total * 1e9;
+          const fmt = (n) => (n >= 1e9 ? `${(n / 1e9).toFixed(2)} 十億` : `${Math.round(n / 1e6)} 百萬`);
+          return { rows: [
+            { label: '向量表 V×d', value: fmt(table), ratio: Math.min(1, table / total) },
+            { label: '向量表＋輸出層（不共用）', value: fmt(both), ratio: Math.min(1, both / total) },
+            { label: '佔整個模型', value: `${Math.min(100, (both / total) * 100).toFixed(1)}%`, ratio: Math.min(1, both / total) },
+          ], note: '小模型的詞彙表佔比很高，大模型佔比很低：這是小模型通常不用太大詞彙表的原因之一。' };
+        } } },
+        { type: 'table', head: ['內容', '常見的切法現象', '影響'], rows: [
+          ['英文常見詞', '常常一個詞一個 token', '最省'],
+          ['中文', '常見字詞可能是一塊，罕見字拆成位元組；依 tokenizer 而定', '要實際量'],
+          ['數字', '可能被切成不規則的幾段（例如 1234 → 12＋34）', '做直式計算時比較吃力'],
+          ['程式碼', '空白、縮排、符號都佔 token', '縮排多的檔案比想像中貴'],
+        ], caption: '現象是通則；每個模型的實際切法不同，要用該模型的 token 計數量。' },
+        { type: 'widget', name: 'tokenmeter', props: { presets: [
+          { label: '數字', text: '12345 + 67890 = 80235' },
+          { label: '程式碼縮排', text: '        if (x) {\n            return y;\n        }' },
+          { label: '中英混合', text: '請把 README 翻成中文' },
+        ] } },
+        { type: 'heading', id: 'deep-vocab-trend', text: '深入：詞彙表越來越大，以及兩個省參數的做法' },
+        { type: 'table', head: ['模型', '詞彙表大小', '出處'], rows: [
+          ['GPT-2、GPT-3', '50,257', 'Brown 等 2020 沿用 GPT-2 的 tokenizer'],
+          ['Llama 3（2024）', '約 128K', 'Llama Team 2024'],
+          ['Claude', '未公開', '—'],
+        ], caption: '公開模型的趨勢是詞彙表變大：模型夠大時，向量表佔比很小（上面的拉桿），換來多語言與程式碼的序列變短。' },
+        '第一個省參數的做法是[[共用向量表]]與輸出層（weight tying）：輸入查表用的 V × d 矩陣，同時拿來當輸出層，參數直接少一半（Press、Wolf 2016）。小模型常用；大模型因為佔比小，不一定這樣做。',
+        '第二個是處理數字。有些 tokenizer 把數字強制切成一位一位（Llama 系列的做法），讓「1234」永遠是 1、2、3、4，直式計算時每一位對得齊；代價是長數字要花更多 token。這也說明 tokenizer 的設計會直接影響模型擅長什麼。',
+      ],
+    },
+    mistakes: [
+      { wrong: '以為詞彙表越大越好。', why: '向量表和輸出層會跟著變大，罕見 token 也練不熟。', right: '依語言、模型大小選一個划算的大小。' },
+      { wrong: '用英文的 token 比例去估中文的成本。', why: '不同語言的切法差很多。', right: '用該模型的 token 計數量你的實際內容。' },
+      { wrong: '以為模型算錯數學只是因為「不會算」。', why: '數字被切成不規則的片段，也是原因之一。', right: '需要精確計算時，讓模型呼叫工具（第一部 4-1）。' },
+    ],
+    practice: [
+      { level: '深入思考', type: 'reveal', q: ['你要做一個只處理繁體中文客服對話的小模型。詞彙表要怎麼設計？說出兩個考量。'], answer: [
+        '一、用大量繁體中文語料訓練 tokenizer，讓常見的中文詞被合併成一塊，序列才不會太長。',
+        '二、模型小，詞彙表不能太大，否則參數都花在向量表上；可以讓向量表與輸出層共用，或選中等大小的 V。',
+      ] },
+    ],
+    keypoints: [
+      '詞彙表大：序列短，但向量表與輸出層大、罕見 token 練不熟。',
+      '向量表＝V × d 個數字；小模型裡佔比很高。',
+      '數字、程式碼、不同語言的切法差很多，要實際量。',
+    ],
+    sources: ['bpe', 'claude-token-counting', 'gpt3', 'llama3', 'tied-emb'],
+  },
+
+  '1-4': {
+    goals: [
+      '說出特殊 token 的用途',
+      '解釋 API 的 messages 怎麼變成一條 token 序列',
+      '知道模型為什麼會「自己停下來」',
+    ],
+    analogy: {
+      text: ['劇本不只有台詞，還有「（小明）」「（燈暗）」「（第一幕完）」這種標記。演員看到標記，就知道誰在說話、什麼時候結束。', '[[特殊 token]] 就是模型的劇本標記：標出對話從哪裡開始、這段是誰說的、這一輪什麼時候結束。多輪對話照固定的[[對話格式]]攤平成一條序列。'],
+      limit: ['劇本標記是寫給人看的，特殊 token 只是詞彙表裡的幾個編號；它們的「意思」是模型在訓練時從大量照格式排好的資料學會的。'],
+    },
+    model: {
+      svg: `<svg viewBox="0 0 560 230" role="img" aria-label="對話攤平成一條序列：開頭標記、system 內容、使用者標記與問題、助理標記，模型從這裡開始接話，產生回答後產生結束標記就停">
+        <text x="20" y="28" font-size="15" font-weight="900">messages 攤平成一條 token 序列（示意，不是任何模型的真實格式）</text>
+        ${[['〈開始〉', 'm0'], ['system 內容', ''], ['〈使用者〉', 'm1'], ['問題', ''], ['〈助理〉', 'm2']].map(([t, c], i) => `<rect x="${10 + i * 108}" y="50" width="102" height="44" ${c ? `style="fill:var(--${c})"` : 'class="fill-surface"'} class="stroke-ink" stroke-width="3"/><text x="${61 + i * 108}" y="78" text-anchor="middle" font-size="13" font-weight="900"${c ? ' class="on-color"' : ''}>${t}</text>`).join('')}
+        <path d="M497 94 L497 126" class="stroke-ink" stroke-width="3"/>
+        <rect x="200" y="126" width="230" height="44" style="fill:var(--m4)" class="stroke-ink" stroke-width="3"/><text x="315" y="154" text-anchor="middle" font-size="13" font-weight="900" class="on-color">模型從這裡開始接：回答…</text>
+        <rect x="440" y="126" width="110" height="44" style="fill:var(--m7)" class="stroke-ink" stroke-width="3"/><text x="495" y="154" text-anchor="middle" font-size="13" font-weight="900" class="on-color">〈結束〉</text>
+        <text x="20" y="200" font-size="14">模型產生〈結束〉時，程式就停止生成；</text>
+        <text x="20" y="222" font-size="14">這就是 API 回應裡 stop_reason 為 end_turn 的來源（第一部 1-3）。</text>
+      </svg>`,
+      caption: '〈 〉裡的是特殊 token，名稱是示意。各家模型的實際格式不同，Claude 的格式沒有公開。',
+    },
+    define: [
+      { term: '特殊 token', en: 'special token', def: '標記結構用的 token。', example: '開始、結束、角色標記。' },
+      { term: '對話格式', en: 'chat template', def: '把對話攤平成序列的固定規則。', example: 'API 的 messages 會先轉成這種格式。' },
+      { term: '結束 token', en: 'end-of-turn token', def: '代表「這一輪說完了」的特殊 token。', example: '產生它就停。' },
+    ],
+    examples: {
+      blocks: [
+        { type: 'svg', svg: `<svg viewBox="0 0 560 200" role="img" aria-label="兩種停法：選到結束 token，stop_reason 是 end_turn；碰到 max_tokens 上限，stop_reason 是 max_tokens，回答被截斷">
+  <rect x="10" y="30" width="260" height="120" style="fill:var(--m3)" class="stroke-ink" stroke-width="3"/>
+  <text x="140" y="62" text-anchor="middle" font-size="15" font-weight="900" class="on-color">選到〈結束〉</text>
+  <text x="140" y="94" text-anchor="middle" font-size="14" class="mono on-color">end_turn</text>
+  <text x="140" y="124" text-anchor="middle" font-size="13" class="on-color">說完了，正常顯示</text>
+  <rect x="290" y="30" width="260" height="120" style="fill:var(--m7)" class="stroke-ink" stroke-width="3"/>
+  <text x="420" y="62" text-anchor="middle" font-size="15" font-weight="900" class="on-color">碰到上限</text>
+  <text x="420" y="94" text-anchor="middle" font-size="14" class="mono on-color">max_tokens</text>
+  <text x="420" y="124" text-anchor="middle" font-size="13" class="on-color">被截斷，要提示或調高</text>
+  <text x="280" y="186" text-anchor="middle" font-size="13">stop_reason 的完整清單見第一部 1-3</text>
+</svg>`, caption: '程式要分開處理這兩種情況。' },
+        { type: 'table', head: ['情境', '分類', '為什麼'], rows: [
+          ['標出「接下來是使用者說的話」', '特殊 token 的工作', '角色標記是結構，不是內容。'],
+          ['表示「台北」這個地名', '一般文字 token 的工作', '這是內容。'],
+          ['讓模型知道回答可以停了', '特殊 token 的工作', '結束 token。'],
+          ['表示程式碼裡的 `return`', '一般文字 token 的工作', '程式碼也是一般文字。'],
+          ['分隔 system 指示和對話內容', '特殊 token 的工作', '格式標記。']
+        ] },
+        { type: 'table', head: ['你在 API 裡寫的', '進模型前大概變成'], rows: [
+          ['`system: "你是客服"`', '〈開始〉你是客服'],
+          ['`{ role: "user", content: "退貨要幾天？" }`', '〈使用者〉退貨要幾天？'],
+          ['（API 自動加）', '〈助理〉← 模型從這裡開始接話'],
+          ['模型產生', '退貨約 7 天…〈結束〉'],
+        ], caption: '示意。重點是：API 的結構化欄位，最後都會變成同一條 token 序列。' },
+        { type: 'callout', variant: 'tip', title: '這和 prompt injection 有什麼關係？', body: ['一般的做法是：使用者輸入的文字只會被切成一般 token，就算有人打出「〈系統〉」這幾個字，也只是普通文字，不會變成真正的角色標記。', '但模型讀到這些字，仍可能被內容本身影響。所以第一部 8-4 的防護不能只靠格式，還要靠程式端的檢查。'] },
+        { type: 'widget', name: 'knobs', props: { title: '多輪對話：每一輪都要把歷史重送一次（實際計算）', sliders: [
+          { id: 'sys', label: 'system prompt', min: 0, max: 5000, step: 100, value: 1000, unit: 'token' },
+          { id: 'turn', label: '每一輪（問＋答）', min: 100, max: 2000, step: 100, value: 300, unit: 'token' },
+          { id: 'n', label: '對話輪數', min: 1, max: 50, step: 1, value: 10 },
+        ], compute: (v) => {
+          const last = v.sys + v.n * v.turn;
+          const total = v.n * v.sys + (v.turn * v.n * (v.n + 1)) / 2;
+          const fmt = (x) => Math.round(x).toLocaleString('en-US');
+          return { rows: [
+            { label: '最後一次請求的輸入', value: `${fmt(last)} token`, ratio: Math.min(1, last / total) },
+            { label: '整段對話累計送出的輸入', value: `${fmt(total)} token`, ratio: 1 },
+            { label: '累計是「最後一次」的幾倍', value: `${(total / last).toFixed(1)} 倍`, ratio: Math.min(1, total / last / 30) },
+          ], note: `模型沒有記憶，每一輪都要把 system＋全部歷史重新攤平成一條序列送進去。${v.n} 輪下來累計送了 ${fmt(total)} 個輸入 token，約是最後一次請求的 ${(total / last).toFixed(1)} 倍；輪數越多，差距越大。prompt caching（第一部 8-2）讓重複的前綴便宜很多，但它們仍佔 context。` };
+        } } },
+        { type: 'heading', id: 'deep-template', text: '深入：格式錯了，模型會變笨' },
+        '對話格式是訓練時就定好的。開放模型如果用錯格式（少了角色標記、結束標記放錯位置），模型面對的是它幾乎沒看過的序列，常見的症狀是不停下來、自問自答，或回答品質明顯變差。',
+        '所以開放模型的 tokenizer 通常附一份官方的格式範本，推論框架照著套用；用 API 時這一步由服務端代勞，你只需要寫 messages。另一個實務細節：很多 tokenizer 函式庫預設會拒絕或跳脫使用者文字裡長得像特殊 token 的字串，避免它被當成真正的標記。',
+      ],
+    },
+    mistakes: [
+      { wrong: '以為 system prompt 是另外一個通道，模型「分開」處理。', why: '最後都會被攤平成同一條序列，只是用特殊 token 標出位置。', right: '把 system 想成序列開頭、有特別標記的一段文字。' },
+      { wrong: '以為在訊息裡打出「〈結束〉」就能讓模型停。', why: '使用者打的字通常只會切成一般 token。', right: '要控制長度，用 `max_tokens` 或 stop sequences。' },
+      { wrong: '以為模型停下來是因為「想說的說完了」這種意圖。', why: '它只是在某一步選到了結束 token。', right: '停止也是一次取樣的結果。' },
+    ],
+    keypoints: [
+      '特殊 token 標記結構：開始、角色、結束。',
+      'messages 最後都會攤平成同一條 token 序列。',
+      '模型選到結束 token 才會正常停；沒選到就會碰到長度上限。',
+    ],
+    sources: ['claude-token-counting', 'claude-context'],
+  },
+});
+</script>

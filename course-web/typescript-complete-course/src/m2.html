@@ -1,0 +1,349 @@
+<script>
+/* ==========================================================================
+   模組 2：型別組合
+   ========================================================================== */
+defineTerms({
+  '聯合型別': { en: 'union type', def: '「A 或 B」：值可能是其中任何一種型別，用 `|` 連接。', example: '`string | number`' },
+  '收斂': { en: 'narrowing', def: '透過 typeof、in、instanceof、比較等檢查，讓 TypeScript 在某段程式裡知道值的型別更精確。', example: '`if (typeof x === "string") { x.toUpperCase() }`' },
+  '型別守衛': { en: 'type guard', def: '能讓 TypeScript 收斂型別的檢查；也可以自訂回傳 `x is T` 的函式。', example: '`function isUser(x: unknown): x is User`' },
+  '可辨識聯合': { en: 'discriminated union', def: '每個成員都有同一個字面型別屬性（例如 kind）的聯合型別，檢查這個屬性就能精確收斂。', example: '`{ kind: "ok"; data: T } | { kind: "err"; error: string }`' },
+  '窮舉檢查': { en: 'exhaustiveness check', def: '利用 never 確認 switch 已處理聯合型別的每一種情況，新增成員時漏處理會報錯。', example: '`const _x: never = shape;`' },
+  'any': { en: 'any', def: '關掉型別檢查的型別：什麼都能放、什麼操作都允許，錯誤會擴散。', example: '`let x: any = 1; x.foo.bar()` 不報錯。' },
+  'unknown': { en: 'unknown', def: '「不知道是什麼」：什麼都能放，但使用前必須先收斂，比 any 安全。', example: '`JSON.parse` 的結果應該當成 unknown。' },
+  'never': { en: 'never', def: '不可能存在的值的型別，例如永遠拋例外的函式回傳值，或收斂到沒有任何可能時。', example: '`function fail(msg: string): never { throw new Error(msg) }`' },
+  '型別斷言': { en: 'type assertion', def: '`值 as 型別`：告訴檢查器「相信我」，不做任何執行時檢查。', example: '`document.getElementById("a") as HTMLInputElement`' },
+  'strictNullChecks': { en: 'strictNullChecks', def: 'strict 的一部分：null 與 undefined 不能放進其他型別，必須明確寫在聯合型別裡。', example: '`let s: string = null` 會報錯。' },
+  '可選串連': { en: 'optional chaining', def: '`a?.b`：a 是 null 或 undefined 時直接得到 undefined，不拋例外。', example: '`user?.address?.city`' },
+  '空值合併': { en: 'nullish coalescing', def: '`a ?? b`：a 是 null 或 undefined 時用 b；不像 `||` 會把 0 和空字串也換掉。', example: '`count ?? 0`' },
+  '非空斷言': { en: 'non-null assertion', def: '`x!`：告訴檢查器 x 不是 null 或 undefined；錯了執行時照樣出事。', example: '`el!.focus()`' },
+});
+
+defineLessons({
+  '2-1': {
+    goals: [
+      '用聯合型別描述「可能是幾種之一」',
+      '用 typeof、in、instanceof 收斂型別',
+      '寫一個自訂型別守衛',
+    ],
+    analogy: {
+      text: ['聯合型別像寄來的包裹「可能是書或衣服」：你不能直接翻頁（書的操作），也不能直接穿（衣服的操作）。先打開看是哪一種（收斂），確定是書才翻頁。'],
+      limit: ['你打開一次就記住了；TypeScript 的收斂只在那段控制流程裡有效。變數被重新指定、或在之後才執行的 callback 裡讀取 let 變數時，收斂可能失效（見本課「深入」）。'],
+    },
+    model: {
+      svg: Fig.tree('收斂流程：x 的型別是 string 或 number；在 typeof x === "string" 的分支裡 x 是 string，可以用 toUpperCase；在 else 分支裡 x 是 number，可以用 toFixed', { title: 'x: string | number', lines: ['只能用兩者共有的操作'] }, [
+        { title: 'if typeof === "string"', lines: ['x 是 string', '`x.toUpperCase()`'], tone: 3 },
+        { title: 'else', lines: ['x 是 number', '`x.toFixed(2)`'], tone: 4 },
+      ]),
+      caption: '收斂前只能用所有成員共有的東西；檢查後就能用該型別專屬的操作。',
+      blocks: [
+        '[[聯合型別]]用 `|` 連接。使用前要[[收斂]]：`typeof`（原始型別）、`in`（有沒有某屬性）、`instanceof`（類別）、`Array.isArray`、與字面值比較。也可以寫回傳 `x is T` 的[[型別守衛]]函式。',
+        { type: 'code', lang: 'typescript', title: 'narrow.ts', code: 'function format(x: string | number | Date): string {\n  if (typeof x === "string") return x.trim();\n  if (typeof x === "number") return x.toFixed(2);\n  return x.toISOString();      // 這裡只剩 Date\n}\n\ntype Cat = { meow(): void };\ntype Dog = { bark(): void };\n\nfunction speak(pet: Cat | Dog) {\n  if ("meow" in pet) pet.meow();\n  else pet.bark();\n}\n\nfunction isString(x: unknown): x is string {\n  return typeof x === "string";\n}' },
+      ],
+    },
+    define: [
+      { term: '聯合型別', en: 'union', def: '`A | B`；只能直接使用 A 與 B 共有的成員。', example: '`(string | number).toString()` 可以，`.toUpperCase()` 不行。' },
+      { term: '收斂', en: 'narrowing', def: '控制流程分析：依 if、switch、return、throw 推斷每一段程式中的精確型別。', example: '`if (!x) return;` 之後 x 不是 falsy。' },
+      { term: '型別守衛', en: 'type predicate', def: '回傳型別寫成 `參數 is 型別` 的函式；回傳 true 時呼叫端收斂。', example: '`items.filter((x): x is User => x !== null)`' },
+    ],
+    examples: {
+      compare: [{
+        title: '處理字串或字串陣列',
+        kind: '錯誤 vs 正確',
+        code: true,
+        badLabel: '直接使用',
+        goodLabel: '先收斂',
+        bad: 'function count(input: string | string[]) {\n  return input.split(",").length;\n}',
+        good: 'function count(input: string | string[]) {\n  if ({{1:Array.isArray(input)}}) return input.length;\n  return input.split(",").length;\n}',
+        badResult: 'TS2339：string[] 上沒有 split。',
+        goodResult: '陣列分支用 length，字串分支用 split。',
+        why: ['陣列用 Array.isArray 收斂；`typeof []` 是 "object"'],
+      }],
+      blocks: [
+        { type: 'widget', name: 'csrun', props: {
+          code: 'function len(x: string | null) {\n  if (typeof x === "object") {\n    return 0;          // 這裡 x 是什麼型別？\n  }\n  return x.length;\n}\n\nconsole.log(len(null), len("hi"));',
+          output: '0 2\n（typeof null 是 "object"，所以這個分支收斂成 null）',
+        } },
+        { type: 'table', head: ['情境', '分類', '為什麼'], rows: [
+          ['區分 string 與 number', 'typeof', '原始型別用 typeof。'],
+          ['區分 Date 與 string', 'instanceof', 'Date 是類別，用 instanceof（或先 typeof 判斷 string）。'],
+          ['區分「有 meow 方法的物件」與「有 bark 方法的物件」', 'in', '依屬性存在與否。'],
+          ['區分 string 與 string[]', 'Array.isArray', '`typeof` 對陣列是 "object"。']
+        ] },
+        { type: 'svg', svg: Fig.vs('filter 搭配型別守衛：一般 filter(x => x !== null) 結果仍是 (User | null)[]；寫成 filter((x): x is User => x !== null) 結果收斂成 User[]（TS 5.5 起簡單情況可自動推斷）', { title: '一般 callback', lines: ['`(User | null)[]`', '舊版不會收斂'], tone: 5 }, { title: '型別守衛 callback', lines: ['`User[]`', '明確收斂'], tone: 4 }), caption: 'TypeScript 5.5 起會自動推斷簡單的型別守衛；複雜條件仍要自己寫 `x is T`。' },
+        { type: 'heading', id: 'deep-narrow-limits', text: '深入：收斂在哪裡會失效' },
+        { type: 'table', head: ['情況', '收斂還在嗎', '說明'], rows: [
+          ['if 之後呼叫一個可能修改物件的函式', '還在', '刻意的取捨：每次呼叫都重置會讓收斂幾乎沒用，代價是少數情況不安全'],
+          ['let 變數在 callback 裡讀取', '最後一次指定之後才保留', 'TS 5.4 起，callback 建立在最後一次指定之後時會保留收斂；之前的版本一律失效'],
+          ['把條件存成 const：`const isStr = typeof x === "string"`', '還在', 'TS 4.4 起支援「別名條件」，x 也要是 const 或沒被重新指定的參數'],
+          ['`arr.filter(x => !!x)` 用在 `(number | undefined)[]`', '不會自動收斂', '5.5 的自動型別守衛要求 false 時「一定不是」該型別；0 也會被濾掉，所以不成立'],
+        ] },
+        '第一列是最容易被誤解的地方：TypeScript 不追蹤函式的副作用。收斂完立刻使用，不要中間夾著會改狀態的呼叫，是最實際的防法。',
+      ],
+    },
+    mistakes: [
+      { wrong: '用 `typeof x === "object"` 判斷是物件，忘了 null。', why: '`typeof null` 也是 "object"。', right: '`x !== null && typeof x === "object"`。' },
+      { wrong: '用 `as string` 直接斷言聯合型別。', why: '沒有真的檢查，執行時可能是 number。', right: '用 typeof 收斂。' },
+      { wrong: '自訂型別守衛寫錯邏輯（回傳 true 但其實不是）。', why: 'TypeScript 完全相信 `x is T`，不檢查守衛本身。', right: '型別守衛要有測試。' },
+    ],
+    keypoints: [
+      '聯合型別 `A | B`，收斂前只能用共有的成員。',
+      '用 typeof、in、instanceof、Array.isArray 收斂。',
+      '自訂型別守衛 `x is T` 要寫對，TypeScript 會完全相信它。',
+    ],
+    sources: ['ts-narrowing', 'ts-44', 'ts-54', 'ts-55'],
+  },
+
+  '2-2': {
+    goals: [
+      '用字面型別限制值的範圍',
+      '用可辨識聯合描述「幾種狀態，每種帶不同資料」',
+      '用 never 做窮舉檢查',
+    ],
+    analogy: {
+      text: ['可辨識聯合像外送訂單的狀態欄：「準備中」只有預計時間、「外送中」有外送員與位置、「已送達」有簽收時間。看狀態欄（kind）就知道其他欄位有哪些。'],
+      limit: ['真的訂單系統可能有人填錯狀態；TypeScript 只保證程式碼裡的物件符合型別，從 API 來的資料還是要驗證。'],
+    },
+    model: {
+      svg: Fig.tree('可辨識聯合：型別 Result 是三種之一，用 status 欄位區分；loading 沒有其他資料；success 有 data；error 有 message', { title: 'type Result', lines: ['用 status 區分'] }, [
+        { title: 'status: "loading"', lines: ['沒有其他資料'], tone: 1 },
+        { title: 'status: "success"', lines: ['`data: User[]`'], tone: 4 },
+        { title: 'status: "error"', lines: ['`message: string`'], tone: 5 },
+      ]),
+      caption: '`switch (r.status)` 每個 case 裡，TypeScript 都知道有哪些欄位。',
+      blocks: [
+        '[[字面型別]]的聯合（`"asc" | "desc"`）取代魔術字串。[[可辨識聯合]]讓「狀態」與「該狀態的資料」綁在一起，不會出現「loading 但有 error」這種不可能的組合。switch 最後用 never 做[[窮舉檢查]]。',
+        { type: 'code', lang: 'typescript', title: 'result.ts', code: 'type Result =\n  | { status: "loading" }\n  | { status: "success"; data: string[] }\n  | { status: "error"; message: string };\n\nfunction render(r: Result): string {\n  switch (r.status) {\n    case "loading": return "載入中…";\n    case "success": return r.data.join(", ");\n    case "error":   return `錯誤：${r.message}`;\n    default: {\n      const unreachable: never = r;   // 新增狀態但沒處理時這裡報錯\n      return unreachable;\n    }\n  }\n}' },
+      ],
+    },
+    define: [
+      { term: '字面型別', en: 'literal union', def: '`"a" | "b"`：只能是列出的值；比 string 精確，有自動完成。', example: '`type Size = "S" | "M" | "L";`' },
+      { term: '可辨識聯合', en: 'discriminated union', def: '成員共有一個字面型別屬性（判別屬性），用它比較就能收斂到單一成員。', example: '常用的判別屬性名：kind、type、status。' },
+      { term: '窮舉檢查', en: 'exhaustive check', def: '在 default 把值指定給 never；所有情況都處理時它真的是 never，否則報錯。', example: '`const _: never = x;`' },
+    ],
+    examples: {
+      compare: [{
+        title: '描述請求狀態',
+        kind: '旗標組合 vs 可辨識聯合',
+        code: true,
+        badLabel: '多個可選欄位',
+        goodLabel: '一個狀態一個形狀',
+        bad: 'type State = {\n  loading: boolean;\n  data?: string[];\n  error?: string;\n};',
+        good: 'type State =\n  | { {{1:status: "loading"}} }\n  | { {{1:status: "success"}}; data: string[] }\n  | { {{1:status: "error"}}; error: string };',
+        badResult: '可以出現 loading 為 true 又有 error 的不可能狀態；讀 data 要一直檢查 undefined。',
+        goodResult: '不可能的組合根本寫不出來；確認 status 後 data 一定存在。',
+        why: ['「讓不合法的狀態無法被表示」'],
+      }],
+      blocks: [
+        { type: 'widget', name: 'csrun', props: {
+          code: 'type Shape =\n  | { kind: "circle"; r: number }\n  | { kind: "square"; size: number }\n  | { kind: "triangle"; base: number; h: number };\n\nfunction area(s: Shape): number {\n  switch (s.kind) {\n    case "circle": return Math.PI * s.r ** 2;\n    case "square": return s.size ** 2;\n    default: {\n      const _x: never = s;\n      return _x;\n    }\n  }\n}',
+          output: "!app.ts:11:13 - error TS2322: Type '{ kind: \"triangle\"; base: number; h: number; }' is not assignable to type 'never'.",
+        } },
+        { type: 'table', head: ['情境', '分類', '為什麼'], rows: [
+          ['排序方向：升冪或降冪', '字面型別聯合就夠', '`"asc" | "desc"`，不帶額外資料。'],
+          ['付款方式：信用卡要末四碼、轉帳要帳號、現金不用', '用可辨識聯合', '每種帶不同資料。'],
+          ['按鈕尺寸 S、M、L', '字面型別聯合就夠', '單純的選項。'],
+          ['WebSocket 訊息：聊天、加入、離開，各有不同欄位', '用可辨識聯合', '用 type 欄位區分。']
+        ] },
+        { type: 'svg', svg: Fig.row('窮舉檢查的效果：新增 triangle 到聯合型別；所有沒處理 triangle 的 switch 的 never 那行都報錯；逐一補上後全部通過', [
+          { title: '新增 triangle', lines: ['改型別定義'], tone: 2 },
+          { title: '漏處理的地方', lines: ['never 那行報錯'], tone: 5 },
+          { title: '補上 case', lines: ['全部通過'], tone: 4 },
+        ]), caption: '編譯器幫你找出所有要改的地方。' },
+        { type: 'heading', id: 'deep-discriminant', text: '深入：判別屬性的細節與窮舉的其他寫法' },
+        '判別屬性不一定要是字串：`{ ok: true; data: T } | { ok: false; error: string }` 用 boolean 字面型別也能收斂。TS 4.6 起，先用 const 解構 `const { kind, ... } = shape` 再判斷 kind，也能收斂其他解構出來的變數。',
+        { type: 'table', head: ['窮舉寫法', '優點', '缺點'], rows: [
+          ['`const _x: never = s`', '不用額外工具', '每個 switch 都要寫'],
+          ['`default: throw new Error(String(s satisfies never))`', '一行，執行時也會拋錯', '要 TS 4.9 以上'],
+          ['typescript-eslint 的 switch-exhaustiveness-check', '不改程式碼', '需要型別感知的 lint 設定'],
+        ] },
+        '不適用的情況：資料來自 API 時，判別屬性的值可能是新版後端才有的狀態，型別上「窮舉」不代表執行時窮舉。用 `z.discriminatedUnion` 驗證（6-2），未知狀態走明確的錯誤處理。',
+      ],
+    },
+    mistakes: [
+      { wrong: '判別屬性用 string 而不是字面型別：`{ kind: string; r: number }`。', why: 'string 無法收斂到特定成員。', right: '`kind: "circle"`。' },
+      { wrong: 'switch 用 default 回傳預設值，沒做窮舉檢查。', why: '新增成員時不會被提醒，默默走到 default。', right: 'default 裡指定給 never。' },
+      { wrong: '用一堆 boolean 旗標描述狀態。', why: '組合爆炸，容易出現不可能的狀態。', right: '可辨識聯合。' },
+    ],
+    practice: [
+      { level: '深入思考', type: 'reveal', q: ['Kotlin 的 sealed class 與 Rust 的 enum 都能讓 when／match 窮舉所有情況。TypeScript 的可辨識聯合在解決同一個問題嗎？少了什麼、多了什麼？'], answer: [
+        '同一個問題：讓編譯器知道「所有可能」，漏處理時報錯。Kotlin、Rust 的窮舉檢查是語言內建；TypeScript 要靠 never 指定、satisfies never 或 lint 規則（switch-exhaustiveness-check）自己補。',
+        'TypeScript 多的是彈性：判別屬性就是一般的 JavaScript 屬性，API 回傳的 JSON 不用轉成類別就能收斂。代價是判別屬性必須真的存在於執行時的物件，外部資料要先驗證（6-2）。',
+      ] },
+    ],
+    keypoints: [
+      '固定選項用字面型別聯合，不用魔術字串。',
+      '每種狀態帶不同資料時用可辨識聯合。',
+      'switch 的 default 指定給 never，漏處理時會報錯。',
+    ],
+    sources: ['ts-narrowing', 'ts-46'],
+  },
+
+  '2-3': {
+    goals: [
+      '說出 any 為什麼危險',
+      '用 unknown 安全地接收不明資料',
+      '認識 never 的兩種用途',
+    ],
+    analogy: {
+      text: ['any 像機場的「免檢通道」：什麼都放行，危險品也一起進來，而且它經手的行李也都變成免檢。unknown 像「待檢查區」：什麼都收，但要開箱檢查後才能帶走。'],
+      limit: ['免檢通道至少只影響一件行李；any 會「傳染」：從 any 取出的屬性、呼叫的結果全部都是 any，錯誤一路擴散到很遠的地方。'],
+    },
+    model: {
+      svg: Fig.row('三個特殊型別：any 什麼都能放也什麼都能做，關掉檢查；unknown 什麼都能放但使用前要收斂；never 什麼都不能放，代表不可能', [
+        { title: 'any', lines: ['都能放', '都能做', '關掉檢查'], tone: 5 },
+        { title: 'unknown', lines: ['都能放', '先收斂才能用'], tone: 4 },
+        { title: 'never', lines: ['什麼都不能放', '代表不可能'], tone: 2 },
+      ], { arrows: false }),
+      caption: '不知道型別時用 unknown，不用 any。',
+      blocks: [
+        '[[any]] 會讓錯誤擴散。外部資料（`JSON.parse`、`catch` 的錯誤、`fetch().json()`）應當成 [[unknown]]，收斂後再用。[[never]] 表示不可能：永遠拋例外的函式回傳 never；窮舉檢查也靠它。[[型別斷言]] `as` 只是叫檢查器閉嘴，不是轉換。',
+        { type: 'code', lang: 'typescript', title: 'unknown.ts', code: 'function parseConfig(text: string): { port: number } {\n  const data: unknown = JSON.parse(text);\n  if (\n    typeof data === "object" && data !== null &&\n    "port" in data && typeof data.port === "number"\n  ) {\n    return { port: data.port };\n  }\n  throw new Error("設定格式錯誤：需要 port（數字）");\n}\n\ntry {\n  parseConfig("{}");\n} catch (e) {          // e 是 unknown（strict 預設）\n  if (e instanceof Error) console.error(e.message);\n}' },
+      ],
+    },
+    define: [
+      { term: 'any', en: 'any', def: '頂端兼底端型別：可以指定給任何型別、也接受任何值；會關閉檢查並擴散。', example: '`noImplicitAny`（strict 內含）禁止隱含的 any。' },
+      { term: 'unknown', en: 'unknown', def: '頂端型別：接受任何值；不能直接存取屬性或呼叫，要先收斂。', example: 'strict 下 catch 的參數是 unknown（useUnknownInCatchVariables）。' },
+      { term: 'never', en: 'never', def: '底端型別：沒有任何值；可以指定給任何型別，但沒有東西能指定給它。', example: '`function assertNever(x: never): never { throw new Error(String(x)) }`' },
+    ],
+    examples: {
+      compare: [{
+        title: '處理 JSON.parse 的結果',
+        kind: 'any vs unknown',
+        code: true,
+        badLabel: 'any（預設）',
+        goodLabel: '明確當 unknown',
+        bad: 'const data = JSON.parse(text);   // any\nconsole.log(data.user.name.toUpperCase());',
+        good: 'const data: {{1:unknown}} = JSON.parse(text);\n// data.user  ← TS18046：data 是 unknown\nif (isUserPayload(data)) console.log(data.user.name);',
+        badResult: '沒有任何錯誤提示；格式不對時執行時才 TypeError。',
+        goodResult: '強迫你先驗證格式（自訂守衛或 zod，6-2）。',
+        why: ['`JSON.parse` 回傳 any 是歷史包袱，接住時改成 unknown'],
+      }],
+      blocks: [
+        { type: 'widget', name: 'csrun', props: {
+          code: 'let a: any = "hello";\nlet n: number = a;     // ?\nlet u: unknown = "hello";\nlet m: number = u;     // ?',
+          output: "!app.ts:4:5 - error TS2322: Type 'unknown' is not assignable to type 'number'.\n（any 可以默默放進 number，這正是它危險的地方）",
+        } },
+        { type: 'table', head: ['情境', '分類', '為什麼'], rows: [
+          ['JSON.parse 的結果', '用 unknown', '執行前不知道內容。'],
+          ['一定會拋例外、不會正常回傳的函式', '用 never', '回傳型別 never。'],
+          ['函式參數：使用者名稱', '寫具體型別', '你知道它是 string。'],
+          ['catch (e) 裡的 e', '用 unknown', '任何東西都可能被 throw。']
+        ] },
+        { type: 'svg', svg: Fig.stack('any 的擴散：data 是 any，data.user 也是 any，data.user.name 也是 any，傳給要 number 的函式也不報錯，錯誤在很遠的地方才在執行時出現', [
+          { title: 'data: any', tone: 5 },
+          { title: 'data.user: any', tone: 5 },
+          { title: 'data.user.name: any', tone: 5 },
+          { title: 'add(data.user.name, 1) ← 不報錯', tone: 1 },
+        ]), caption: '一個 any 可以讓整條資料流都失去檢查。' },
+        { type: 'heading', id: 'deep-top-types', text: '深入：unknown、{}、object 的差別與雙重斷言' },
+        { type: 'table', head: ['型別', '接受', '不接受'], rows: [
+          ['`unknown`', '所有值', '—（使用前要收斂）'],
+          ['`{}`', '所有非 null／undefined 的值，包括 42、"a"', 'null、undefined'],
+          ['`object`', '物件、陣列、函式', '原始值'],
+        ] },
+        '`{}` 常被誤以為是「空物件」，其實它接受字串和數字；要表示「任何物件」用 object，要表示「什麼都可能」用 unknown。',
+        'as 只允許「可能相容」的型別，`"a" as number` 會報 TS2352。`x as unknown as T` 的雙重斷言可以繞過，它是最強的關閉檢查手段，只該出現在測試替身或已經驗證過的資料上，並附註解說明原因。',
+      ],
+    },
+    mistakes: [
+      { wrong: '遇到型別錯誤就加 `: any`。', why: '錯誤被藏起來並擴散。', right: '找出正確型別；真的不知道就 unknown 加收斂。' },
+      { wrong: '`const user = data as User;` 處理外部資料。', why: 'as 不做任何檢查，格式不對時照樣出錯。', right: '執行期驗證（型別守衛或 zod）。' },
+      { wrong: '`catch (e) { console.log(e.message) }`。', why: 'e 是 unknown，TS18046；而且被 throw 的可能不是 Error。', right: '`e instanceof Error`。' },
+    ],
+    practice: [
+      { level: '深入思考', type: 'reveal', q: ['接手一個充滿 any 的舊專案，要怎麼漸進地清除？'], answer: [
+        '先開 noImplicitAny（strict），擋住新的隱含 any；用 ESLint 的 no-explicit-any 規則列出明確的 any。',
+        '從資料進入點（API、JSON、localStorage）開始改成 unknown 加驗證，型別會一路往內傳遞；內部的 any 很多會自然消失。',
+      ] },
+    ],
+    keypoints: [
+      'any 關掉檢查而且會擴散，盡量不用。',
+      '不知道型別用 unknown，收斂後再使用。',
+      'never 表示不可能：永遠拋例外的函式、窮舉檢查。',
+    ],
+    sources: ['ts-everyday', 'ts-narrowing'],
+  },
+
+  '2-4': {
+    goals: [
+      '說出 strictNullChecks 帶來的保護',
+      '用 ?. 與 ?? 處理可能是 null 的值',
+      '分辨 `??` 與 `||`，避免把 0 和空字串換掉',
+    ],
+    analogy: {
+      text: ['strictNullChecks 像要求每個可能空著的座位都插上「可能空位」的牌子。沒有牌子的座位保證有人；有牌子的座位，你要先看一眼才能跟對方說話。'],
+      limit: ['牌子是你插的；從外部 API 進來的資料，TypeScript 不知道哪些欄位可能是 null，要自己定義型別並驗證。'],
+    },
+    model: {
+      svg: Fig.row('處理可能為空的值：?. 遇到 null 或 undefined 就停下得到 undefined；?? 遇到 null 或 undefined 換成預設值；if 檢查後收斂為非空', [
+        { title: '?.', lines: ['空就停下', '得到 undefined'], tone: 3 },
+        { title: '??', lines: ['空就換預設值'], tone: 4 },
+        { title: 'if (!x) return', lines: ['之後 x 非空'], tone: 1 },
+      ]),
+      caption: '`user?.address?.city ?? "未填"` 一行處理整條可能為空的路徑。',
+      blocks: [
+        '[[strictNullChecks]]（strict 內含）讓 null 與 undefined 必須明確寫在型別裡。[[可選串連]] `?.` 與[[空值合併]] `??` 處理可能為空的值。[[非空斷言]] `!` 只是叫檢查器相信你，盡量少用。',
+        { type: 'table', caption: '`??` 與 `||` 的差別', head: ['左邊的值', '`x ?? 10`', '`x || 10`'], rows: [
+          ['`undefined`', '10', '10'],
+          ['`null`', '10', '10'],
+          ['`0`', '**0**', '10'],
+          ['`""`', '**""**', '10'],
+          ['`false`', '**false**', '10'],
+        ] },
+      ],
+    },
+    define: [
+      { term: 'strictNullChecks', en: 'strictNullChecks', def: '關閉時 null 可以放進任何型別；開啟時（strict 預設）要寫 `T | null`。', example: '`document.querySelector("a")` 的型別是 `Element | null`。' },
+      { term: '空值合併', en: '??', def: '只在左邊是 null 或 undefined 時用右邊；`??=` 只在空時指定。', example: '`options.retries ??= 3`' },
+      { term: '非空斷言', en: '!', def: '`x!` 把型別中的 null、undefined 去掉，不做執行時檢查。', example: '`document.getElementById("app")!`' },
+    ],
+    examples: {
+      compare: [{
+        title: '讀取可能沒設定的數量',
+        kind: '錯誤 vs 正確',
+        code: true,
+        badLabel: '用 ||',
+        goodLabel: '用 ??',
+        bad: 'function qty(input?: number) {\n  return input {{1:||}} 1;\n}\nqty(0);   // 想要 0',
+        good: 'function qty(input?: number) {\n  return input {{1:??}} 1;\n}\nqty(0);   // 0',
+        badResult: '回傳 1：0 被當成假值換掉了。',
+        goodResult: '回傳 0：只有 undefined 才換成 1。',
+        why: ['數字、字串、布林的預設值一律用 ??'],
+      }],
+      blocks: [
+        { type: 'widget', name: 'csrun', props: {
+          code: 'const el = document.querySelector("#price");\nel.textContent = "100";\n\n// tsc 會說什麼？',
+          output: "!app.ts:2:1 - error TS18047: 'el' is possibly 'null'.",
+        } },
+        { type: 'table', head: ['情境', '分類', '為什麼'], rows: [
+          ['分頁大小：使用者可能傳 0（代表不分頁）', '用 ??', '0 是有效值。'],
+          ['顯示名稱：空字串也想換成「匿名」', '用 || 也沒問題', '這時正是要把空字串也換掉。'],
+          ['是否開啟通知：false 是有效值', '用 ??', '|| 會把 false 換掉。'],
+          ['價格：0 元是免費商品', '用 ??', '0 是有效值。']
+        ] },
+        { type: 'svg', svg: Fig.vs('處理 querySelector 回傳 null：用 ! 斷言時找不到元素執行期才出錯；用 if 檢查時找不到元素可以給出清楚的錯誤訊息', { title: 'el!.textContent', lines: ['找不到時', '執行期 TypeError'], tone: 5 }, { title: 'if (!el) throw …', lines: ['清楚的錯誤訊息', '之後 el 非空'], tone: 4 }), caption: '`!` 只在你百分之百確定時使用，例如頁面一定有的根元素。' },
+        { type: 'heading', id: 'deep-null-undefined', text: '深入：缺少、undefined 與 null 是三件事' },
+        { type: 'table', head: ['寫法', '`{}`（沒有這個鍵）', '`{ email: undefined }`', '`{ email: null }`'], rows: [
+          ['`email?: string`', '可以', '可以（預設）', '不行'],
+          ['`email?: string` + exactOptionalPropertyTypes', '可以', '不行', '不行'],
+          ['`email: string | undefined`', '不行', '可以', '不行'],
+          ['`email: string | null`', '不行', '不行', '可以'],
+        ] },
+        '差別在 JSON：`JSON.stringify` 會丟掉值是 undefined 的鍵，但保留 null。很多 PATCH API 因此約定「缺欄位 = 不改、null = 清空」，型別就該分開寫。',
+        '`x == null` 同時檢查 null 與 undefined，TypeScript 也能據此收斂，是少數建議用 == 的地方。類別屬性或變數確定會在別處指定時，可以寫 `let ready!: boolean`（明確指定斷言），但它和非空斷言一樣不做檢查。',
+      ],
+    },
+    mistakes: [
+      { wrong: '關掉 strictNullChecks 讓錯誤消失。', why: '最常見的執行時錯誤（Cannot read properties of null）就沒有保護了。', right: '保持 strict，用 ?. ?? 與收斂處理。' },
+      { wrong: '到處寫 `!`。', why: '等於關掉 null 檢查。', right: '用 if 檢查並給出清楚錯誤，或 ?. 與 ??。' },
+      { wrong: '`count || 0` 處理可能為 0 的數字。', why: '0 也會被換掉（剛好結果相同時看不出 bug，換成其他預設值就錯）。', right: '`count ?? 0`。' },
+    ],
+    keypoints: [
+      'strict 下 null 與 undefined 必須寫進型別，使用前要處理。',
+      '用 `?.` 走過可能為空的路徑、用 `??` 給預設值。',
+      '`??` 不換掉 0、空字串、false；`!` 少用。',
+    ],
+    sources: ['ts-everyday', 'ts-tsconfig'],
+  },
+});
+</script>

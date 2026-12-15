@@ -1,0 +1,35 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {
+      "name": "bookshelf-home",
+      "runtimeExecutable": "node",
+      "runtimeArgs": ["tools/serve.mjs", ".", "8770"],
+      "port": 8770
+    },
+    {
+      "name": "ai-course",
+      "runtimeExecutable": "node",
+      "runtimeArgs": ["tools/serve.mjs", "course-web/ai-chat-prompt-agent-course", "8765"],
+      "port": 8765
+    },
+    {
+      "name": "secure-dev-course",
+      "runtimeExecutable": "node",
+      "runtimeArgs": ["tools/serve.mjs", "course-web/claude-code-secure-dev-course", "8766"],
+      "port": 8766
+    },
+    {
+      "name": "terminal-course",
+      "runtimeExecutable": "node",
+      "runtimeArgs": ["tools/serve.mjs", "course-web/terminal-commands-course", "8767"],
+      "port": 8767
+    },
+    {
+      "name": "karpathy-course",
+      "runtimeExecutable": "node",
+      "runtimeArgs": ["tools/serve.mjs", "course-web/karpathy-output-formats-course", "8768"],
+      "port": 8768
+    }
+  ]
+}
